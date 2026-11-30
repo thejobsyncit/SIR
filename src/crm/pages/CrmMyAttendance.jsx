@@ -796,14 +796,14 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
 
 
       {/* Auto-Logout at 12:00 AM Notice */}
-      {(dashboardData?.autoLogoutNotice || ctxAutoLogoutNotice) && (
+      {(dashboard?.autoLogoutNotice || ctxAutoLogoutNotice) && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 rounded-xl p-4 text-sm text-amber-900 dark:text-amber-200 flex items-start justify-between gap-3 shadow-xs">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold text-amber-950 dark:text-amber-100">Auto-Logged Out at 12:00 AM IST</p>
               <p className="text-xs text-amber-800 dark:text-amber-200/90 mt-0.5">
-                {(dashboardData?.autoLogoutNotice || ctxAutoLogoutNotice)?.message}
+                {(dashboard?.autoLogoutNotice || ctxAutoLogoutNotice)?.message}
               </p>
             </div>
           </div>
