@@ -196,7 +196,7 @@ export const CrmSuperAdmin = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         fetchLateApprovalsAndLogins();
       }
-    }, 12000);
+    }, 30000);
     return () => clearInterval(interval);
   }, [crmToken]);
 

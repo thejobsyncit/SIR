@@ -1128,6 +1128,7 @@ const createFallbackDb = () => {
   };
 
   return {
+    isSupabaseBacked: false,
     exec: async () => { },
     close: async () => { },
     refreshTable: async () => { },
@@ -1753,8 +1754,15 @@ export const createSupabaseDb = async (client) => {
   const loadedTables = new Set();
   const lastRefreshedAt = {};
   const inFlightLoads = new Map();
+  const HEAVY_EGRESS_TABLES = new Set([
+    'candidates',
+    'candidate_applications',
+    'candidate_profiles',
+    'candidate_documents',
+    'attendance_audit_logs'
+  ]);
 
-  const loadTableFromSupabase = async (table, { force = false, maxAgeMs = 2500 } = {}) => {
+  const loadTableFromSupabase = async (table, { force = false, maxAgeMs = 30000 } = {}) => {
     const tbl = String(table || '').toLowerCase();
     if (!tbl || missingTablesSet.has(tbl)) return;
     if (!store[tbl]) store[tbl] = [];
@@ -1769,7 +1777,13 @@ export const createSupabaseDb = async (client) => {
 
     const job = (async () => {
       try {
-        const { data, error } = await client.from(tbl).select('*').limit(1000);
+        let query = client.from(tbl).select('*');
+        if (tbl === 'attendance_audit_logs') {
+          query = query.order('createdat', { ascending: false }).limit(200);
+        } else {
+          query = query.limit(1000);
+        }
+        const { data, error } = await query;
         if (!error && Array.isArray(data)) {
           store[tbl] = data.map(r => normalizeSupabaseRow(r));
           loadedTables.add(tbl);
@@ -1942,10 +1956,16 @@ export const createSupabaseDb = async (client) => {
   };
 
   return {
+    isSupabaseBacked: true,
     exec: async () => { },
     close: async () => { },
-    refreshTable: async (table, maxAgeMs = 2500) => {
-      await loadTableFromSupabase(table, { force: maxAgeMs === 0, maxAgeMs });
+    refreshTable: async (table, maxAgeMs = 15000) => {
+      const tbl = String(table || '').toLowerCase();
+      // Guard against tight polling loops bypassing cache on every HTTP request;
+      // local db.run() writes already keep in-memory store[tbl] up-to-date.
+      const minCooldown = HEAVY_EGRESS_TABLES.has(tbl) ? 30000 : 5000;
+      const effectiveMaxAge = Math.max(Number(maxAgeMs) || 0, minCooldown);
+      await loadTableFromSupabase(tbl, { force: false, maxAgeMs: effectiveMaxAge });
     },
     run: async (sql, params = []) => {
       const s = sql.trim();

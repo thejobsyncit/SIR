@@ -2039,7 +2039,11 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         bcTask.onmessage = handleSync;
       } catch (_) { }
     }
-    const timer = setInterval(handleSync, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 30000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('sir-shifts-updated', handleSync);

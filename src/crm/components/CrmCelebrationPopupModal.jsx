@@ -165,7 +165,11 @@ export const CrmCelebrationPopupModal = () => {
 
   useEffect(() => {
     fetchActivePopups();
-    const interval = setInterval(fetchActivePopups, 30000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchActivePopups();
+      }
+    }, 60000);
     const handleUpdate = () => fetchActivePopups();
     window.addEventListener('crm-popup-updated', handleUpdate);
     return () => {
