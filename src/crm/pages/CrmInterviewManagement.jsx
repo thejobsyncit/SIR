@@ -105,9 +105,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     );
   }, [employees]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const params = new URLSearchParams();
       if (currentRole === 'Interviewer') {
         params.set('role', 'Interviewer');
@@ -119,8 +119,8 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         }
       }
       const [candRes, actRes] = await Promise.all([
-        fetch(`/api/interview-placement/candidates?${params.toString()}`),
-        fetch('/api/interview-placement/activity')
+        fetch(`/api/interview-placement/candidates?${params.toString()}`, { cache: 'no-store' }),
+        fetch('/api/interview-placement/activity', { cache: 'no-store' })
       ]);
       const candData = await candRes.json();
       const actData = await actRes.json();
@@ -134,12 +134,42 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     } catch (err) {
       console.error('Failed to load Interview Management data:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [currentRole, currentEmployee, user]);
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const handleSync = () => loadData(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') handleSync();
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_interview_queue_updated_at') handleSync();
+    };
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('sir-interview-queue-updated', handleSync);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    let bc = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('sir_interview_queue');
+        bc.onmessage = handleSync;
+      } catch (_) {}
+    }
+    const timer = setInterval(handleSync, 10000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('sir-interview-queue-updated', handleSync);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (bc) bc.close();
+    };
   }, [loadData]);
 
   // Real DB KPI counts

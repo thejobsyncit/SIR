@@ -380,6 +380,7 @@ const CrmAppContent = () => {
         return <CrmHrLeadDashboard initialSection={activeModule} />;
       }
 
+      case 'hr-interview-assign':
       case 'hr-documents':
       case 'hr-grievances':
       case 'hr-approvals':

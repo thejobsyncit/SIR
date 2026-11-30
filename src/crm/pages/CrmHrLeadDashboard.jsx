@@ -12,6 +12,7 @@ import {
 import jsPDF from 'jspdf';
 import ScrollReveal from '../../components/ScrollReveal';
 import CrmHrTaskAssignment from '../components/CrmHrTaskAssignment';
+import CrmHrInterviewAssign from '../components/CrmHrInterviewAssign';
 import { SharedAnnouncementCalendar } from '../components/SharedAnnouncementCalendar';
 import { ShiftLateArrivalApprovalSection } from '../components/ShiftLateArrivalApprovalSection';
 
@@ -360,6 +361,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
     if (readOnlyMode) return 'shifts';
     switch (sec) {
       case 'hr-tasks': return 'tasks';
+      case 'hr-interview-assign': return 'interview-assign';
       case 'hr-attendance': return 'attendance';
       case 'hr-leave': return 'leave';
       case 'hr-employees': return 'employees';
@@ -1194,55 +1196,62 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
     showToast(`✓ Employee ${item.name} (${item.id}) added to workforce directory.`);
   };
 
-  // 2. LEAVE REQUESTS STATE (Feature 3)
-  const [leaveRequests, setLeaveRequests] = useState([
-    {
-      id: 'LEV-501',
-      employeeId: 'REV-EMP-106',
-      name: 'Arjun Venkatesh',
-      role: 'Full Stack Cloud Engineer',
-      department: 'Engineering',
-      type: 'Sick Leave',
-      startDate: '2026-11-07',
-      endDate: '2026-11-08',
-      days: 2,
-      reason: 'Viral fever and prescribed medical rest by physician.',
-      submittedAt: 'Today at 07:30 AM',
-      status: 'Pending HR Sign-off'
-    },
-    {
-      id: 'LEV-502',
-      employeeId: 'REV-EMP-102',
-      name: 'Diviya R.',
-      role: 'Senior Talent Acquisition Specialist',
-      department: 'Talent Acquisition',
-      type: 'Casual Leave',
-      startDate: '2026-11-12',
-      endDate: '2026-11-13',
-      days: 2,
-      reason: 'Family wedding function in Coimbatore.',
-      submittedAt: 'Yesterday at 04:15 PM',
-      status: 'Pending HR Sign-off'
-    },
-    {
-      id: 'LEV-503',
-      employeeId: 'REV-EMP-105',
-      name: 'Sreeja Nair',
-      role: 'Campus Placement Head',
-      department: 'Placement Cell',
-      type: 'Paid / Earned Leave',
-      startDate: '2026-11-20',
-      endDate: '2026-11-24',
-      days: 5,
-      reason: 'Annual family vacation travel.',
-      submittedAt: 'Nov 05, 2026',
-      status: 'Approved'
-    }
-  ]);
+  // 2. LEAVE REQUESTS STATE (Backed by /api/hr-ops/leaves)
+  const [leaveRequests, setLeaveRequests] = useState([]);
 
-  const handleLeaveDecision = (leaveId, decision) => {
-    setLeaveRequests(prev => prev.map(l => l.id === leaveId ? { ...l, status: decision } : l));
-    showToast(`✓ Leave request ${leaveId} has been marked as ${decision.toUpperCase()}.`);
+  const fetchHrLeadLeaves = useCallback(async () => {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        'x-crm-role': currentRole || 'HR Lead',
+        'x-employee-email': user?.email || 'priya.lead@revivalinternational.com',
+        'x-employee-id': user?.employeeId || '',
+        ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+      };
+      const res = await fetch('/api/hr-ops/leaves', { headers, cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setLeaveRequests(
+          (data.leaves || []).map((l) => ({
+            ...l,
+            submittedAt: l.createdAt ? new Date(l.createdAt).toLocaleDateString() : l.startDate
+          }))
+        );
+      }
+    } catch (_) {}
+  }, [currentRole, user?.email, user?.employeeId, crmToken]);
+
+  useEffect(() => {
+    fetchHrLeadLeaves();
+  }, [fetchHrLeadLeaves]);
+
+  const handleLeaveDecision = async (leaveId, decision) => {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        'x-crm-role': currentRole || 'HR Lead',
+        'x-employee-email': user?.email || 'priya.lead@revivalinternational.com',
+        'x-employee-id': user?.employeeId || '',
+        ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+      };
+      const res = await fetch(`/api/hr-ops/leaves/${encodeURIComponent(leaveId)}/decision`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          decision: decision === 'Rejected' ? 'Declined' : decision,
+          notes: `Sanctioned by ${currentRole || 'HR Lead'}`
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        await fetchHrLeadLeaves();
+        showToast(`✓ Leave request ${leaveId} has been marked as ${decision.toUpperCase()}.`);
+      } else {
+        showToast(data?.message || 'Failed to update leave request.');
+      }
+    } catch (_) {
+      showToast('Network error processing leave decision.');
+    }
   };
 
   // 3. COMPANY ANNOUNCEMENTS STATE & BACKEND DATABASE INTEGRATION
@@ -3292,6 +3301,12 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         {activeTab === 'tasks' && (
           <div className="space-y-6 animate-in fade-in duration-200">
             <CrmHrTaskAssignment />
+          </div>
+        )}
+
+        {activeTab === 'interview-assign' && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            <CrmHrInterviewAssign />
           </div>
         )}
 

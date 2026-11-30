@@ -1726,6 +1726,9 @@ export const CrmProvider = ({ children }) => {
     if (moduleName === 'hr-tasks') {
       return currentRole === 'HR Lead' || currentRole === 'Super Admin' || currentRole === 'Admin' || currentRole === 'HR Operations' || currentRole === 'HR & Talent Manager';
     }
+    if (moduleName === 'hr-interview-assign') {
+      return currentRole === 'HR Lead' || currentRole === 'Super Admin' || currentRole === 'Admin' || currentRole === 'HR & Talent Manager';
+    }
     if (moduleName === 'hr-shifts') {
       const normRole = (currentRole || user?.role || user?.designation || '').toLowerCase().replace(/[-_]/g, ' ').trim();
       return normRole === 'hr lead' || normRole === 'super admin' || normRole === 'admin' || normRole === 'hr operations' || normRole.includes('hr') || normRole.includes('operations');

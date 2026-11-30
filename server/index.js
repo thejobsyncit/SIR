@@ -223,6 +223,33 @@ const requireEmployerOrAdmin = (req, res, next) => {
   });
 };
 
+// Role-based authorization for deleting job postings (Recruiter, HR Lead, Admin, Super Admin)
+const requireJobDeleteAuthorized = (req, res, next) => {
+  const roleHeader = (
+    req.headers['x-crm-role'] ||
+    req.headers['role'] ||
+    req.headers['x-user-role'] ||
+    ''
+  ).trim().toLowerCase();
+
+  const authHeader = (req.headers['authorization'] || '').trim().toLowerCase();
+
+  const isAuthorizedRole = [
+    'super admin', 'superadmin', 'admin', 'hr lead', 'recruiter', 'hr manager', 'employer'
+  ].includes(roleHeader);
+
+  const isAuthorizedBearer = authHeader === 'bearer superadmin' || authHeader === 'bearer super admin';
+
+  if (!isAuthorizedRole && !isAuthorizedBearer) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden',
+      message: 'Access denied: Only authorized recruitment or admin roles can delete job postings.'
+    });
+  }
+  next();
+};
+
 
 // Operational Health & Performance Check Endpoint
 app.get('/api/health', async (req, res) => {
@@ -3436,8 +3463,10 @@ const matchesExperienceYears = (job, years) => {
 
 app.get('/api/jobs', async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     await seedJobs();
     const db = await getDb();
+    await db.refreshTable?.('jobs');
     let query = 'SELECT * FROM jobs WHERE 1=1';
     const params = [];
 
@@ -3673,7 +3702,7 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
       educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
       contractType, contractDuration, contractRenewal,
       accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate
+      visaSponsorship, visaSupportDetails, closingDate, status
     } = req.body;
 
     // Validate application closing date
@@ -3690,8 +3719,8 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
     }
 
     const jobId = id || `job-${Date.now()}`;
-    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()) : ['Management']));
-    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()) : ['Tax-free salary', 'Visa Sponsorship']));
+    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()).filter(Boolean) : ['Management']));
+    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()).filter(Boolean) : ['Tax-free salary', 'Visa Sponsorship']));
 
     const todayDateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const db = await getDb();
@@ -3701,17 +3730,17 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
         educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
         contractType, contractDuration, contractRenewal,
         accommodation, transportation, livingAllowancesDetails,
-        visaSponsorship, visaSupportDetails, closingDate
+        visaSponsorship, visaSupportDetails, closingDate, status
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
-      jobId, title || 'Untitled', company || 'Revival International', country || 'UAE', location || '',
+      jobId, title || 'Untitled', company || 'Revival International', country || (/india/i.test(location || '') ? 'India' : 'UAE'), location || '',
       salary || 'Negotiable', experience || '2-5 Years', jobType || 'Full-time', category || 'General',
       description || '', vacancies || '1', skillsStr, qualification || "Bachelor's Degree", benefitsStr, todayDateStr,
       educationLevel || "Bachelor's Degree", requiredDegree || qualification || '', academicQualifications || '', mandatoryLicences || '',
       contractType || jobType || 'Permanent', contractDuration || 'Indefinite', contractRenewal || 'Yes, Renewable upon mutual agreement',
       accommodation || 'Allowance Provided', transportation || 'Allowance Provided', livingAllowancesDetails || '',
-      visaSponsorship || 'Visa sponsorship provided', visaSupportDetails || 'Full visa sponsorship assistance provided.', closingDate || null
+      visaSponsorship || 'Visa sponsorship provided', visaSupportDetails || 'Full visa sponsorship assistance provided.', closingDate || null, status || 'Active'
     ]);
 
     const newJob = await db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
@@ -3728,13 +3757,19 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
 app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
   try {
     const db = await getDb();
+    await db.refreshTable?.('jobs');
+    const existingJob = await db.get('SELECT * FROM jobs WHERE id = ?', [req.params.id]);
+    if (!existingJob) {
+      return res.status(404).json({ success: false, message: 'Job posting not found.' });
+    }
+
     const {
       title, company, country, location, salary, experience, jobType, category, description, vacancies, skills, qualification, benefits,
       educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
       contractType, contractDuration, contractRenewal,
       accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate
-    } = req.body;
+      visaSponsorship, visaSupportDetails, closingDate, status
+    } = req.body || {};
 
     // Validate application closing date if provided
     if (closingDate) {
@@ -3749,8 +3784,12 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
       }
     }
 
-    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()) : []));
-    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()) : []));
+    const skillsStr = skills !== undefined
+      ? JSON.stringify(Array.isArray(skills) ? skills : String(skills).split(',').map(s => s.trim()).filter(Boolean))
+      : existingJob.skills;
+    const benefitsStr = benefits !== undefined
+      ? JSON.stringify(Array.isArray(benefits) ? benefits : String(benefits).split(',').map(b => b.trim()).filter(Boolean))
+      : existingJob.benefits;
 
     await db.run(`
       UPDATE jobs SET 
@@ -3758,14 +3797,36 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
         educationLevel = ?, requiredDegree = ?, academicQualifications = ?, mandatoryLicences = ?,
         contractType = ?, contractDuration = ?, contractRenewal = ?,
         accommodation = ?, transportation = ?, livingAllowancesDetails = ?,
-        visaSponsorship = ?, visaSupportDetails = ?, closingDate = ?
+        visaSponsorship = ?, visaSupportDetails = ?, closingDate = ?, status = ?
       WHERE id = ?
     `, [
-      title, company, country, location, salary, experience, jobType, category, description, vacancies, skillsStr, qualification, benefitsStr,
-      educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
-      contractType, contractDuration, contractRenewal,
-      accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate,
+      title ?? existingJob.title,
+      company ?? existingJob.company,
+      country ?? existingJob.country,
+      location ?? existingJob.location,
+      salary ?? existingJob.salary,
+      experience ?? existingJob.experience,
+      jobType ?? existingJob.jobType ?? existingJob.jobtype,
+      category ?? existingJob.category,
+      description ?? existingJob.description,
+      vacancies ?? existingJob.vacancies,
+      skillsStr,
+      qualification ?? existingJob.qualification,
+      benefitsStr,
+      educationLevel ?? existingJob.educationLevel ?? existingJob.educationlevel,
+      requiredDegree ?? existingJob.requiredDegree ?? existingJob.requireddegree,
+      academicQualifications ?? existingJob.academicQualifications ?? existingJob.academicqualifications,
+      mandatoryLicences ?? existingJob.mandatoryLicences ?? existingJob.mandatorylicences,
+      contractType ?? existingJob.contractType ?? existingJob.contracttype,
+      contractDuration ?? existingJob.contractDuration ?? existingJob.contractduration,
+      contractRenewal ?? existingJob.contractRenewal ?? existingJob.contractrenewal,
+      accommodation ?? existingJob.accommodation,
+      transportation ?? existingJob.transportation,
+      livingAllowancesDetails ?? existingJob.livingAllowancesDetails ?? existingJob.livingallowancesdetails,
+      visaSponsorship ?? existingJob.visaSponsorship ?? existingJob.visasponsorship,
+      visaSupportDetails ?? existingJob.visaSupportDetails ?? existingJob.visasupportdetails,
+      closingDate !== undefined ? closingDate : (existingJob.closingDate ?? existingJob.closingdate ?? null),
+      status ?? existingJob.status ?? 'Active',
       req.params.id
     ]);
 
@@ -3783,15 +3844,19 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
   }
 });
 
-app.delete('/api/jobs/:id', requireSuperAdmin, async (req, res) => {
+app.delete('/api/jobs/:id', requireJobDeleteAuthorized, async (req, res) => {
   try {
     const db = await getDb();
+    await db.refreshTable?.('jobs');
     const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
     const crmUser = req.headers['x-crm-user'] || 'Super Admin';
     const crmUserId = req.headers['x-crm-user-id'] || 'usr-superadmin';
     const crmRole = req.headers['x-crm-role'] || 'Super Admin';
 
     const existingJob = await db.get('SELECT * FROM jobs WHERE id = ?', [req.params.id]);
+    if (!existingJob) {
+      return res.status(404).json({ success: false, message: 'Job posting not found' });
+    }
     await db.run('DELETE FROM jobs WHERE id = ?', [req.params.id]);
 
     await logAuditTrail(db, {
@@ -6211,7 +6276,12 @@ app.post('/api/hr-operations/assign', async (req, res) => {
 // GET /api/hr-operations/tasks & GET /api/hr-ops/tasks - Authenticated Employee Tasks Endpoint
 app.get(['/api/hr-operations/tasks', '/api/hr-ops/tasks'], async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+
     const db = await getDb();
+    await db.refreshTable?.('hr_task_assignments');
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     let decoded = token ? verifyCrmSessionToken(token) : null;
@@ -6222,93 +6292,131 @@ app.get(['/api/hr-operations/tasks', '/api/hr-ops/tasks'], async (req, res) => {
     const reqEmployeeName = req.headers['x-employee-name'] || decoded?.name || req.query.employeeName;
 
     const isHrOps = reqUserRole === 'HR Operations';
-    const isLeadOrAdmin = ['HR Lead', 'Super Admin', 'Admin'].includes(reqUserRole);
 
-    let query = 'SELECT * FROM hr_task_assignments WHERE 1=1';
-    const params = [];
+    const allTasks = await db.all('SELECT * FROM hr_task_assignments').catch(() => []);
+    const allLeads = await db.all('SELECT id, referenceNumber, status, taskStatus, updatedAt FROM leads').catch(() => []);
+    const leadByKey = new Map();
+    for (const l of allLeads || []) {
+      if (l.id) leadByKey.set(l.id, l);
+      if (l.referenceNumber) leadByKey.set(l.referenceNumber, l);
+    }
+
+    // Reconcile any task whose linked enquiry is already marked Completed in leads
+    for (const t of allTasks || []) {
+      const linkedLead = leadByKey.get(t.enquiryId) || (t.referenceNumber ? leadByKey.get(t.referenceNumber) : null);
+      if (linkedLead && (linkedLead.status === 'Completed' || linkedLead.taskStatus === 'Completed') && t.taskStatus !== 'Completed') {
+        t.taskStatus = 'Completed';
+        t.assignmentStatus = 'Completed';
+        t.isCompleted = 1;
+        t.completedAt = t.completedAt || linkedLead.updatedAt || new Date().toISOString();
+        db.run(
+          'UPDATE hr_task_assignments SET taskStatus = ?, assignmentStatus = ?, isCompleted = 1, completedAt = ? WHERE id = ?',
+          ['Completed', 'Completed', t.completedAt, t.id]
+        ).catch(() => {});
+      }
+    }
+
+    const allEmployees = await db.all('SELECT id, employeeId, name, email, altEmail FROM employees').catch(() => []);
+
+    let rows = (allTasks || []).slice();
 
     if (isHrOps) {
-      // Strict Employee Isolation: Employee A sees ONLY their tasks
-      let employee = null;
-      if (reqEmployeeId || reqEmployeeEmail) {
-        employee = await db.get(
-          'SELECT * FROM employees WHERE employeeId = ? OR id = ? OR LOWER(email) = ? OR LOWER(COALESCE(altEmail, "")) = ?',
-          [reqEmployeeId || '', reqEmployeeId || '', (reqEmployeeEmail || '').toLowerCase().trim(), (reqEmployeeEmail || '').toLowerCase().trim()]
-        );
-      }
-      const canonicalEmpId = employee?.employeeId || reqEmployeeId || '';
-      const canonicalEmpEmail = (employee?.email || reqEmployeeEmail || '').toLowerCase();
-      const canonicalEmpName = (employee?.name || reqEmployeeName || '').toLowerCase();
+      const idLower = String(reqEmployeeId || '').trim().toLowerCase();
+      const emailLower = String(reqEmployeeEmail || '').trim().toLowerCase();
+      const nameLower = String(reqEmployeeName || '').trim().toLowerCase();
+      const matchedEmp = (allEmployees || []).find((e) => {
+        const eId = String(e.employeeId || '').toLowerCase();
+        const eRecId = String(e.id || '').toLowerCase();
+        const eEmail = String(e.email || '').toLowerCase();
+        const eAlt = String(e.altEmail || '').toLowerCase();
+        return (idLower && (eId === idLower || eRecId === idLower)) || (emailLower && (eEmail === emailLower || eAlt === emailLower));
+      });
+      const candIds = new Set([
+        idLower,
+        String(matchedEmp?.employeeId || '').toLowerCase(),
+        String(matchedEmp?.id || '').toLowerCase()
+      ].filter(Boolean));
+      const candEmails = new Set([
+        emailLower,
+        String(matchedEmp?.email || '').toLowerCase(),
+        String(matchedEmp?.altEmail || '').toLowerCase()
+      ].filter(Boolean));
+      const candName = String(matchedEmp?.name || nameLower || '').toLowerCase().trim();
 
-      query += ` AND (
-        assignedEmployeeId = ? OR
-        assignedEmployeeId = ? OR
-        LOWER(assignedEmployeeEmail) = ? OR
-        LOWER(assignedEmployeeName) = ? OR
-        LOWER(assignedEmployeeName) LIKE ?
-      )`;
-      params.push(
-        canonicalEmpId,
-        employee?.id || canonicalEmpId,
-        canonicalEmpEmail,
-        canonicalEmpName,
-        `%${canonicalEmpName}%`
-      );
+      rows = rows.filter((t) => {
+        const tEmpId = String(t.assignedEmployeeId || '').trim().toLowerCase();
+        const tEmail = String(t.assignedEmployeeEmail || '').trim().toLowerCase();
+        const tName = String(t.assignedEmployeeName || t.assignedemployeename || '').trim().toLowerCase();
+        if (tEmpId && candIds.has(tEmpId)) return true;
+        if (tEmail && candEmails.has(tEmail)) return true;
+        if (candName && tName && (tName === candName || tName.includes(candName) || candName.includes(tName))) return true;
+        return false;
+      });
     } else if (req.query.employeeId && req.query.employeeId !== 'all') {
-      const empParam = req.query.employeeId;
-      query += ` AND (
-        assignedEmployeeId = ? OR 
-        assignedEmployeeId IN (SELECT employeeId FROM employees WHERE id = ? OR LOWER(name) LIKE ? OR LOWER(email) = LOWER(?)) OR
-        LOWER(assignedEmployeeName) LIKE ?
-      )`;
-      const empLike = `%${empParam.toLowerCase()}%`;
-      params.push(empParam, empParam, empLike, empParam, empLike);
+      const empParam = String(req.query.employeeId).trim().toLowerCase();
+      const matchedEmp = (allEmployees || []).find((e) =>
+        String(e.id || '').toLowerCase() === empParam ||
+        String(e.employeeId || '').toLowerCase() === empParam ||
+        String(e.email || '').toLowerCase() === empParam ||
+        String(e.name || '').toLowerCase().includes(empParam)
+      );
+      rows = rows.filter((t) => {
+        const tEmpId = String(t.assignedEmployeeId || '').trim().toLowerCase();
+        const tName = String(t.assignedEmployeeName || t.assignedemployeename || '').trim().toLowerCase();
+        return tEmpId === empParam || (matchedEmp && tEmpId === String(matchedEmp.employeeId || '').toLowerCase()) || tName.includes(empParam);
+      });
     }
 
     if (req.query.category && req.query.category !== 'all') {
-      const cat = req.query.category.toLowerCase();
-      if (cat.includes('intl') || cat.includes('international')) {
-        query += " AND (operationTeam = 'International HR Operations' OR serviceId IN ('intl-adm', 'intl-consult') OR referenceNumber LIKE 'REV-INT%' OR referenceNumber LIKE 'REV-ADM%')";
-      } else if (cat.includes('domestic') || cat.includes('enquiry')) {
-        query += " AND (operationTeam = 'Enquiry HR Operations' OR serviceId IN ('school-career', 'school-academy', 'college-adm') OR referenceNumber LIKE 'REV-CAR%' OR referenceNumber LIKE 'REV-ACA%' OR referenceNumber LIKE 'REV-COL%')";
-      } else if (cat.includes('job') || cat.includes('applicant')) {
-        query += " AND (operationTeam LIKE '%Jobs%' OR serviceId LIKE '%job%' OR serviceId = 'intl-recruitment' OR referenceNumber LIKE 'RI-APP%' OR enquiryId LIKE 'RI-APP%')";
-      }
+      const cat = String(req.query.category).toLowerCase();
+      rows = rows.filter((t) => {
+        const team = String(t.operationTeam || '').toLowerCase();
+        const sId = String(t.serviceId || '').toLowerCase();
+        const ref = String(t.referenceNumber || t.enquiryId || t.id || '').toUpperCase();
+        if (cat.includes('intl') || cat.includes('international')) {
+          return team.includes('international') || sId === 'intl-adm' || sId === 'intl-consult' || ref.startsWith('REV-INT') || ref.startsWith('REV-ADM');
+        }
+        if (cat.includes('domestic') || cat.includes('enquiry')) {
+          return team.includes('enquiry') || ['school-career', 'school-academy', 'college-adm'].includes(sId) || ref.startsWith('REV-CAR') || ref.startsWith('REV-ACA') || ref.startsWith('REV-COL');
+        }
+        if (cat.includes('job') || cat.includes('applicant')) {
+          return team.includes('job') || sId.includes('job') || sId === 'intl-recruitment' || ref.startsWith('RI-APP') || String(t.enquiryId || '').startsWith('RI-APP');
+        }
+        return true;
+      });
     }
 
     if (req.query.search && req.query.search.trim()) {
-      const s = `%${req.query.search.trim().toLowerCase()}%`;
-      query += ` AND (
-        LOWER(COALESCE(customerName, '')) LIKE ? OR
-        LOWER(COALESCE(customerEmail, '')) LIKE ? OR
-        COALESCE(customerPhone, '') LIKE ? OR
-        id LIKE ? OR
-        enquiryId LIKE ? OR
-        referenceNumber LIKE ? OR
-        LOWER(COALESCE(assignedEmployeeName, '')) LIKE ? OR
-        LOWER(COALESCE(serviceTitle, '')) LIKE ?
-      )`;
-      params.push(s, s, s, s, s, s, s, s);
+      const s = req.query.search.trim().toLowerCase();
+      rows = rows.filter((t) =>
+        String(t.customerName || t.customername || '').toLowerCase().includes(s) ||
+        String(t.customerEmail || t.customeremail || '').toLowerCase().includes(s) ||
+        String(t.customerPhone || t.customerphone || '').toLowerCase().includes(s) ||
+        String(t.id || '').toLowerCase().includes(s) ||
+        String(t.enquiryId || '').toLowerCase().includes(s) ||
+        String(t.referenceNumber || '').toLowerCase().includes(s) ||
+        String(t.assignedEmployeeName || t.assignedemployeename || '').toLowerCase().includes(s) ||
+        String(t.serviceTitle || '').toLowerCase().includes(s)
+      );
     }
 
     if (req.query.enquiryId) {
-      query += ' AND (enquiryId = ? OR referenceNumber = ?)';
-      params.push(req.query.enquiryId, req.query.enquiryId);
+      const targetEnq = String(req.query.enquiryId).trim();
+      rows = rows.filter((t) => t.enquiryId === targetEnq || t.referenceNumber === targetEnq);
     }
 
     if (req.query.status && req.query.status !== 'all') {
-      if (req.query.status === 'completed') {
-        query += " AND (taskStatus = 'Completed' OR isCompleted = 1)";
-      } else if (req.query.status === 'pending') {
-        query += " AND (taskStatus != 'Completed' AND (isCompleted IS NULL OR isCompleted = 0))";
+      const st = String(req.query.status).toLowerCase();
+      if (st === 'completed') {
+        rows = rows.filter((t) => t.taskStatus === 'Completed' || Number(t.isCompleted) === 1);
+      } else if (st === 'pending') {
+        rows = rows.filter((t) => t.taskStatus !== 'Completed' && Number(t.isCompleted || 0) === 0);
       } else {
-        query += ' AND taskStatus = ?';
-        params.push(req.query.status);
+        rows = rows.filter((t) => String(t.taskStatus || '').toLowerCase() === st);
       }
     }
 
-    query += ' ORDER BY createdAt DESC';
-    const rows = await db.all(query, params);
+    rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
     res.json({
       success: true,
@@ -6370,14 +6478,10 @@ app.patch(['/api/hr-operations/tasks/:taskId', '/api/hr-ops/tasks/:taskId'], asy
           status = ?,
           assignmentStatus = ?,
           taskStatus = ?,
-          internalNotes = CASE
-            WHEN ? IS NOT NULL THEN COALESCE(internalNotes, '') || char(10) || '📌 Status Update (' || ? || '): ' || ?
-            ELSE internalNotes
-          END,
           updatedAt = CURRENT_TIMESTAMP
          WHERE id = ? OR referenceNumber = ?`,
-        [leadStatus, leadStatus, nextStatus, noteText, nextStatus, noteText, existing.enquiryId, existing.referenceNumber || existing.enquiryId]
-      );
+        [leadStatus, leadStatus, nextStatus, existing.enquiryId, existing.referenceNumber || existing.enquiryId]
+      ).catch(() => {});
     }
 
     const updatedTask = await db.get('SELECT * FROM hr_task_assignments WHERE id = ?', [existing.id]);

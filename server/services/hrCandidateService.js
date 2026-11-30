@@ -929,20 +929,62 @@ export const getCanonicalEnquiryType = (enquiry) => {
   return null;
 };
 
-export const resolveCandidateEnquiryTypes = (candidate) => {
-  const set = new Set();
+export const classifyEnquiryCategory = (enquiry, canonicalType) => {
+  const sId = (enquiry?.serviceId || '').toLowerCase().trim();
+  const sTitle = (enquiry?.serviceTitle || '').toLowerCase().trim();
+  const category = (enquiry?.category || '').toLowerCase().trim();
+  const enqType = (enquiry?.enquiryType || '').toLowerCase().trim();
+  const sourceTable = (enquiry?.sourceTable || '').toLowerCase().trim();
+  const label = (canonicalType || '').toLowerCase().trim();
+
+  if (
+    label === 'job seeker' ||
+    sId === 'intl-recruitment' ||
+    sId.includes('recruit') ||
+    sId.includes('job') ||
+    sId.includes('staff') ||
+    sTitle.includes('job') ||
+    sTitle.includes('recruitment') ||
+    sTitle.includes('candidate registration') ||
+    sTitle.includes('staffing') ||
+    category.includes('job') ||
+    category.includes('recruitment') ||
+    enqType.includes('job') ||
+    enqType.includes('recruitment') ||
+    sourceTable === 'candidates' ||
+    sourceTable === 'candidate_profiles' ||
+    sourceTable.includes('candidate')
+  ) {
+    return 'job';
+  }
+  return 'service';
+};
+
+export const resolveCandidateEnquiryItems = (candidate) => {
+  const itemsByLabel = new Map();
   for (const e of candidate.enquiries || []) {
     const t = getCanonicalEnquiryType(e);
-    if (t) set.add(t);
+    if (t && !itemsByLabel.has(t)) {
+      itemsByLabel.set(t, {
+        label: t,
+        category: classifyEnquiryCategory(e, t)
+      });
+    }
   }
   if (
-    set.size === 0 &&
+    itemsByLabel.size === 0 &&
     ((candidate.candidateProfileIds && candidate.candidateProfileIds.length > 0) ||
       (candidate.candidateRecordIds && candidate.candidateRecordIds.length > 0))
   ) {
-    set.add('Job Seeker');
+    itemsByLabel.set('Job Seeker', { label: 'Job Seeker', category: 'job' });
   }
-  return set.size > 0 ? Array.from(set) : ['Not specified'];
+  return itemsByLabel.size > 0
+    ? Array.from(itemsByLabel.values())
+    : [{ label: 'Not specified', category: 'none' }];
+};
+
+export const resolveCandidateEnquiryTypes = (candidate) => {
+  return resolveCandidateEnquiryItems(candidate).map((item) => item.label);
 };
 
 export const resolveCandidateUniqueId = (candidate) => {
@@ -991,13 +1033,17 @@ export const listHrCandidateDirectory = async (db, employee, { search = '', page
   const paged = filtered.slice(offset, offset + safeLimit);
 
   return {
-    candidates: paged.map((c) => ({
-      candidateKey: c.candidateKey,
-      candidateId: resolveCandidateUniqueId(c),
-      candidateReferenceNumber: c.candidateReferenceNumber,
-      fullName: c.fullName,
-      enquiryTypes: resolveCandidateEnquiryTypes(c)
-    })),
+    candidates: paged.map((c) => {
+      const enquiryItems = resolveCandidateEnquiryItems(c);
+      return {
+        candidateKey: c.candidateKey,
+        candidateId: resolveCandidateUniqueId(c),
+        candidateReferenceNumber: c.candidateReferenceNumber,
+        fullName: c.fullName,
+        enquiryTypes: enquiryItems.map((item) => item.label),
+        enquiryItems
+      };
+    }),
     pagination: {
       page: safePage,
       limit: safeLimit,
@@ -1045,6 +1091,7 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
   let followUpRows = [];
   let activityRows = [];
   let auditRows = [];
+  let recruitmentActivityRows = [];
 
   if (enquiryKeys.length > 0) {
     const placeholders = enquiryKeys.map(() => '?').join(', ');
@@ -1064,6 +1111,12 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
       `SELECT * FROM audit_logs WHERE entityId IN (${auditPlaceholders}) ORDER BY createdAt ASC`,
       entityAuditIds
     );
+    recruitmentActivityRows = await db
+      .all(
+        `SELECT * FROM recruitment_activity_logs WHERE candidateId IN (${auditPlaceholders}) ORDER BY createdAt ASC`,
+        entityAuditIds
+      )
+      .catch(() => []);
   }
 
   const followUps = (followUpRows || []).map((f) => {
@@ -1307,6 +1360,27 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
     });
   }
 
+  // 5. Recruitment & Interview assignment activities (HR Lead -> Interviewer, etc.)
+  for (const r of recruitmentActivityRows || []) {
+    const actLower = (r.action || '').toLowerCase();
+    const eventType =
+      actLower.includes('assign') || actLower.includes('interview')
+        ? 'ENQUIRY_ASSIGNED'
+        : 'AUDIT_EVENT';
+    pushTimelineEvent({
+      id: `rec-act-${r.id}`,
+      eventType,
+      title: cleanStr(r.action) || 'Recruitment Activity',
+      description: cleanStr(r.remarks) || (r.newStatus ? `Moved to ${r.newStatus}` : cleanStr(r.action)),
+      enquiryId: null,
+      enquiryReference: candidate.candidateReferenceNumber,
+      serviceTitle: 'Interview & Placement',
+      actorName: r.employeeName || 'HR Lead',
+      actorRole: r.employeeRole || 'HR Lead',
+      timestamp: toIsoTimestamp(r.createdAt)
+    });
+  }
+
   // Sort timeline in chronological order (oldest -> newest) so lifecycle flows top-to-bottom cleanly
   timeline.sort((a, b) => compareAsc(a.timestamp, b.timestamp));
 
@@ -1535,6 +1609,163 @@ const verifyEnquiryMutationAccess = async (db, employee, enquiryId) => {
 /**
  * Update enquiry status (strictly blocking employee reassignment by HR Operations).
  */
+/**
+ * Promote a Completed HR Operations enquiry into `candidates` + `recruitment_pipeline_records`
+ * idempotently so it enters the Interviewer Candidate Queue without duplicates.
+ */
+export const promoteCompletedEnquiryToInterviewQueue = async (db, enquiry, employee, resolutionNotes = '') => {
+  if (!db || !enquiry) return null;
+  const now = new Date().toISOString();
+  const enqEmail = cleanStr(enquiry.email).toLowerCase();
+  const allCandidates = await db.all('SELECT * FROM candidates').catch(() => []);
+
+  let cand =
+    (allCandidates || []).find(
+      (c) =>
+        (enquiry.candidateId && c.id === enquiry.candidateId) ||
+        c.id === enquiry.id ||
+        c.id === `CAN-ENQ-${enquiry.id}` ||
+        (enqEmail && cleanStr(c.email).toLowerCase() === enqEmail)
+    ) || null;
+
+  const candidateId = cand?.id || `CAN-ENQ-${enquiry.id}`;
+  const candName = cleanStr(enquiry.name) || cand?.name || 'Candidate';
+  const candEmail = cleanStr(enquiry.email) || cand?.email || '';
+  const candPhone = cleanStr(enquiry.phone) || cand?.phone || '';
+
+  if (!cand) {
+    await db.run(
+      `INSERT INTO candidates (
+        id, name, email, phone, nationality, currentRole, experience, skills,
+        stage, source, aiSummary, location, createdAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'interview', ?, ?, ?, ?)`,
+      [
+        candidateId,
+        candName,
+        candEmail,
+        candPhone,
+        cleanStr(enquiry.countryInterest) || 'India',
+        cleanStr(enquiry.jobTitle || enquiry.serviceTitle) || 'Applicant',
+        cleanStr(enquiry.experience || enquiry.work_experience) || '1-3 Years',
+        cleanStr(enquiry.skills) || '',
+        cleanStr(enquiry.serviceTitle) || 'HR Operations Enquiry',
+        cleanStr(resolutionNotes || enquiry.internalNotes || enquiry.message) || 'Completed by HR Operations.',
+        cleanStr(enquiry.workLocation || enquiry.countryInterest) || 'India',
+        now
+      ]
+    );
+  } else {
+    const curStage = cleanStr(cand.stage).toLowerCase();
+    if (!curStage || ['lead', 'new', 'screening', 'applied', 'in_progress', 'hr_interview'].includes(curStage)) {
+      await db
+        .run(`UPDATE candidates SET stage = 'interview' WHERE id = ?`, [candidateId])
+        .catch(() => {});
+    }
+  }
+
+  // Also sync candidate_profiles.stage if a matching profile exists so Candidate Status reflects 'interview'
+  if (candEmail) {
+    await db
+      .run(
+        `UPDATE candidate_profiles SET stage = 'interview'
+         WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+           AND (stage IS NULL OR LOWER(TRIM(stage)) IN ('', 'lead', 'new', 'screening', 'applied', 'in_progress', 'hr_interview'))`,
+        [candEmail]
+      )
+      .catch(() => {});
+  }
+
+  const existingPipeline = await db
+    .get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId])
+    .catch(() => null);
+
+  const remarks =
+    cleanStr(resolutionNotes) ||
+    cleanStr(enquiry.internalNotes) ||
+    'Enquiry marked Completed by HR Operations and queued for interview.';
+  const jobTitle = cleanStr(enquiry.jobTitle || enquiry.serviceTitle) || 'International Role';
+  const companyName = cleanStr(enquiry.organizationName || enquiry.company) || 'Revival Partner';
+  const jobLocation = cleanStr(enquiry.workLocation || enquiry.countryInterest) || 'Dubai, UAE';
+
+  if (existingPipeline) {
+    const isAlreadyAssigned = Boolean(
+      cleanStr(existingPipeline.assignedInterviewerId) || cleanStr(existingPipeline.assignedInterviewerName)
+    );
+    const keepStage = isAlreadyAssigned || ['Interview Scheduled', 'Interview Completed', 'Interview Selected', 'Placement In Progress', 'Offer Released', 'Placed', 'HR Operations Approved'].includes(
+      existingPipeline.pipelineStage
+    );
+    const keepInterviewStatus = isAlreadyAssigned || ['Scheduled', 'Confirmed', 'Completed', 'Selected', 'Pending'].includes(
+      existingPipeline.interviewStatus
+    );
+    await db.run(
+      `UPDATE recruitment_pipeline_records SET
+        pipelineStage = ?,
+        hrApprovedAt = ?,
+        hrApprovedBy = ?,
+        hrScreeningResult = 'Approved & Eligible',
+        hrCandidateInterest = 'Confirmed',
+        hrRemarks = ?,
+        hrEligibility = 'Eligible',
+        docVerificationStatus = 'Verified',
+        interviewStatus = ?,
+        updatedAt = ?
+       WHERE candidateId = ?`,
+      [
+        keepStage ? existingPipeline.pipelineStage : 'Pending Interview Assignment',
+        existingPipeline.hrApprovedAt || now,
+        employee?.name || existingPipeline.hrApprovedBy || 'HR Operations',
+        remarks,
+        keepInterviewStatus ? existingPipeline.interviewStatus : 'Pending Assignment',
+        now,
+        candidateId
+      ]
+    );
+  } else {
+    await db.run(
+      `INSERT INTO recruitment_pipeline_records (
+        candidateId, jobId, jobTitle, companyName, jobLocation, pipelineStage,
+        hrApprovedAt, hrApprovedBy, hrScreeningResult, hrCandidateInterest, hrRemarks,
+        hrEligibility, docVerificationStatus, assignedInterviewerId, assignedInterviewerName,
+        interviewStatus, finalPlacementStatus, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, 'Pending Interview Assignment', ?, ?, 'Approved & Eligible', 'Confirmed', ?, 'Eligible', 'Verified', '', '', 'Pending Assignment', 'Placement In Progress', ?, ?)`,
+      [
+        candidateId,
+        cleanStr(enquiry.serviceId) || '',
+        jobTitle,
+        companyName,
+        jobLocation,
+        now,
+        employee?.name || 'HR Operations',
+        remarks,
+        now,
+        now
+      ]
+    );
+
+    const notifId = `NTF-HRLEAD-ASSIGN-${candidateId}`;
+    const existingNotif = await db
+      .get('SELECT id FROM employee_notifications WHERE id = ?', [notifId])
+      .catch(() => null);
+    if (!existingNotif) {
+      await db
+        .run(
+          `INSERT INTO employee_notifications (id, employeeId, title, message, type, isRead, createdAt)
+           VALUES (?, ?, ?, ?, 'info', 0, ?)`,
+          [
+            notifId,
+            'REV-EMP-003',
+            'Completed Enquiry Ready for Interview Assignment',
+            `${candName} (${jobTitle}) was marked Completed by ${employee?.name || 'HR Operations'} and is awaiting Interviewer assignment in Interview Assign.`,
+            now
+          ]
+        )
+        .catch(() => {});
+    }
+  }
+
+  return { candidateId, pipelineStage: existingPipeline?.pipelineStage || 'Pending Interview Assignment' };
+};
+
 export const updateHrEnquiryStatus = async (db, employee, enquiryId, payload, logAuditFn, clientIp) => {
   for (const field of FORBIDDEN_REASSIGN_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(payload || {}, field)) {
@@ -1584,25 +1815,41 @@ export const updateHrEnquiryStatus = async (db, employee, enquiryId, payload, lo
     [status, status.toLowerCase().replace(/\s+/g, '_'), enquiry.id]
   ).catch(() => {});
 
-  await db.run(
-    `UPDATE hr_task_assignments SET
-      taskStatus = ?,
-      assignmentStatus = ?,
-      isCompleted = ?,
-      completedAt = CASE WHEN ? = 1 THEN COALESCE(completedAt, ?) ELSE NULL END,
-      updatedAt = CURRENT_TIMESTAMP
-    WHERE enquiryId = ? OR (? IS NOT NULL AND referenceNumber = ?)`,
-    [status, status, isResolved ? 1 : 0, isResolved ? 1 : 0, nowIso, enquiry.id, enquiry.referenceNumber || null, enquiry.referenceNumber || '']
+  const allTasksForUpdate = await db.all('SELECT id, enquiryId, referenceNumber, completedAt FROM hr_task_assignments').catch(() => []);
+  const matchingTasks = (allTasksForUpdate || []).filter(
+    (t) => t.enquiryId === enquiry.id || (enquiry.referenceNumber && t.referenceNumber === enquiry.referenceNumber)
   );
+  for (const t of matchingTasks) {
+    await db.run(
+      `UPDATE hr_task_assignments SET
+        taskStatus = ?,
+        assignmentStatus = ?,
+        isCompleted = ?,
+        completedAt = ?,
+        updatedAt = CURRENT_TIMESTAMP
+      WHERE id = ?`,
+      [status, status, isResolved ? 1 : 0, isResolved ? (t.completedAt || nowIso) : null, t.id]
+    );
+  }
+
+  if (status === 'Completed') {
+    await promoteCompletedEnquiryToInterviewQueue(db, enquiry, employee, resolutionNotes);
+  }
 
   const activityTitle = wasResolved && !isResolved
     ? `Enquiry Reopened (${status})`
-    : isResolved
-      ? `Enquiry ${status}`
-      : `Status Changed to ${status}`;
-  const activityNote = resolutionNotes
-    ? `Status changed from "${previousStatus}" to "${status}". Note: ${resolutionNotes}`
-    : `Status updated from "${previousStatus}" to "${status}".`;
+    : status === 'Completed'
+      ? 'Enquiry Completed & Forwarded to HR Lead'
+      : isResolved
+        ? `Enquiry ${status}`
+        : `Status Changed to ${status}`;
+  const activityNote = status === 'Completed'
+    ? (resolutionNotes
+        ? `HR Operations completed the enquiry and sent candidate to HR Lead. Note: ${resolutionNotes}`
+        : 'HR Operations completed the enquiry and sent candidate to HR Lead.')
+    : resolutionNotes
+      ? `Status changed from "${previousStatus}" to "${status}". Note: ${resolutionNotes}`
+      : `Status updated from "${previousStatus}" to "${status}".`;
 
   await db.run(
     `INSERT INTO enquiry_activities (id, enquiryId, organizationId, type, title, notes, createdBy)

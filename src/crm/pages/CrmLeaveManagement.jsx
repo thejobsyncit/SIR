@@ -16,6 +16,7 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
   const [balances, setBalances] = useState([]);
   const [stats, setStats] = useState({ pendingCount: 0, approvedCount: 0, declinedCount: 0, totalCount: 0 });
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [toastMsg, setToastMsg] = useState('');
@@ -28,6 +29,7 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
     leaveType: 'Casual Leave',
     startDate: new Date().toISOString().split('T')[0],
     endDate: new Date().toISOString().split('T')[0],
+    isHalfDay: false,
     reason: ''
   });
 
@@ -61,26 +63,28 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
       });
 
       const [leavesRes, balRes] = await Promise.all([
-        fetch(`/api/hr-ops/leaves?${queryParams.toString()}`, { headers: getAuthHeaders() }),
-        fetch('/api/hr-ops/leaves/balances', { headers: getAuthHeaders() })
+        fetch(`/api/hr-ops/leaves?${queryParams.toString()}`, { headers: getAuthHeaders(), cache: 'no-store' }),
+        fetch('/api/hr-ops/leaves/balances', { headers: getAuthHeaders(), cache: 'no-store' })
       ]);
 
-      if (leavesRes.ok) {
-        const data = await leavesRes.json();
-        if (data?.success) {
-          setLeaves(data.leaves || []);
-          if (data.stats) setStats(data.stats);
-        }
+      const data = await leavesRes.json().catch(() => ({}));
+      if (leavesRes.ok && data?.success) {
+        setLeaves(data.leaves || []);
+        if (data.stats) setStats(data.stats);
+        setErrorMsg('');
+      } else if (showSpinner) {
+        setErrorMsg(data?.message || 'Unable to load leave requests.');
       }
 
       if (balRes.ok) {
-        const balData = await balRes.json();
+        const balData = await balRes.json().catch(() => ({}));
         if (balData?.success) {
           setBalances(balData.balances || []);
         }
       }
     } catch (err) {
       console.error('Failed to sync leave data:', err);
+      if (showSpinner) setErrorMsg('Network error loading leave requests.');
     } finally {
       if (showSpinner) setLoading(false);
     }
@@ -98,6 +102,7 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
   // Apply for Leave Submit
   const handleApplySubmit = async (e) => {
     e.preventDefault();
+    if (applySubmitting) return;
     if (!applyForm.reason.trim()) {
       showToast('Please enter a reason or message for your leave request.', 'error');
       return;
@@ -109,7 +114,10 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
       showToast('End date cannot be earlier than start date.', 'error');
       return;
     }
-    const days = Math.max(1, Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+    const isSingleDayHalf = Boolean(applyForm.isHalfDay && applyForm.startDate === applyForm.endDate);
+    const days = isSingleDayHalf
+      ? 0.5
+      : Math.max(1, Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1);
 
     setApplySubmitting(true);
     try {
@@ -121,12 +129,13 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
           startDate: applyForm.startDate,
           endDate: applyForm.endDate,
           days,
+          isHalfDay: isSingleDayHalf,
           reason: applyForm.reason.trim(),
           employeeId: user?.employeeId,
           email: user?.email
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         showToast('✓ Leave application submitted! Awaiting managerial review.');
         setIsApplyOpen(false);
@@ -134,6 +143,7 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
           leaveType: 'Casual Leave',
           startDate: new Date().toISOString().split('T')[0],
           endDate: new Date().toISOString().split('T')[0],
+          isHalfDay: false,
           reason: ''
         });
         await fetchLeavesAndBalances(false);
@@ -241,6 +251,13 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
       )}
 
       {/* Top Header Card */}
+      {errorMsg && (
+        <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       <div className="bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-3xl p-6 shadow-xs flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -582,7 +599,14 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
                     type="date"
                     required
                     value={applyForm.startDate}
-                    onChange={(e) => setApplyForm({ ...applyForm, startDate: e.target.value })}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setApplyForm((prev) => ({
+                        ...prev,
+                        startDate: nextStart,
+                        endDate: prev.endDate < nextStart ? nextStart : prev.endDate
+                      }));
+                    }}
                     className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-800 dark:text-white"
                   />
                 </div>
@@ -593,12 +617,25 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
                   <input
                     type="date"
                     required
+                    min={applyForm.startDate}
                     value={applyForm.endDate}
-                    onChange={(e) => setApplyForm({ ...applyForm, endDate: e.target.value })}
+                    onChange={(e) => setApplyForm({ ...applyForm, endDate: e.target.value, isHalfDay: e.target.value === applyForm.startDate ? applyForm.isHalfDay : false })}
                     className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-800 dark:text-white"
                   />
                 </div>
               </div>
+
+              {applyForm.startDate === applyForm.endDate && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(applyForm.isHalfDay)}
+                    onChange={(e) => setApplyForm({ ...applyForm, isHalfDay: e.target.checked })}
+                    className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>Half-day leave (0.5 Day)</span>
+                </label>
+              )}
 
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">

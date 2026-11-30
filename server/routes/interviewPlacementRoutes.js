@@ -6,6 +6,9 @@
  * Uses standard SQL compatible with PostgreSQL (Supabase) and SQLite.
  */
 
+import { verifyCrmSessionToken } from './attendanceRoutes.js';
+import { promoteCompletedEnquiryToInterviewQueue } from '../services/hrCandidateService.js';
+
 export const PIPELINE_STAGES_ORDER = [
   'HR Operations Approved',
   'Interview Pending',
@@ -421,26 +424,298 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
   // 1. Unified Workflow Candidates Feed
   app.get('/api/interview-placement/candidates', async (req, res) => {
     try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+
       const db = await getDb();
+      await ensureTables(db);
+      await db.refreshTable?.('recruitment_pipeline_records');
+      await db.refreshTable?.('candidates');
       const candidates = await buildEnrichedCandidates(db);
       const { role, employeeId, employeeName } = req.query || {};
 
       let filtered = candidates;
-      if (role === 'Interviewer' && (employeeId || employeeName)) {
-        // Show candidates assigned to this interviewer OR unassigned HR-approved candidates ready for interview
-        filtered = candidates.filter((c) => {
-          if (!c.assignedInterviewerId && !c.assignedInterviewerName) return true;
-          return (
-            (employeeId && c.assignedInterviewerId === employeeId) ||
-            (employeeName && c.assignedInterviewerName?.toLowerCase() === String(employeeName).toLowerCase())
-          );
-        });
+      if (role === 'Interviewer') {
+        const normEmpId = String(employeeId || '').trim().toLowerCase();
+        const normEmpName = String(employeeName || '').trim().toLowerCase();
+        if (!normEmpId && !normEmpName) {
+          filtered = [];
+        } else {
+          // Strict gating: Interviewer ONLY sees candidates explicitly assigned to them by HR Lead
+          filtered = candidates.filter((c) => {
+            const cIntId = String(c.assignedInterviewerId || '').trim().toLowerCase();
+            const cIntName = String(c.assignedInterviewerName || '').trim().toLowerCase();
+            if (!cIntId && !cIntName) return false;
+            return (
+              (normEmpId && cIntId && cIntId === normEmpId) ||
+              (normEmpName && cIntName && cIntName === normEmpName)
+            );
+          });
+        }
       }
 
       res.json({ success: true, candidates: filtered, allCount: candidates.length });
     } catch (err) {
       console.error('Error loading interview/placement candidates:', err);
       res.status(500).json({ success: false, message: 'Failed to load workflow candidates.' });
+    }
+  });
+
+  // Helper: Authorize HR Lead / Super Admin / Admin for Interview Assign actions
+  const requireHrLeadAuth = async (req, res, next) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const decoded = token ? verifyCrmSessionToken(token) : null;
+      const db = await getDb();
+      let actorEmp = null;
+
+      if (decoded?.employeeId || decoded?.id || decoded?.email) {
+        const allEmps = await db.all('SELECT * FROM employees').catch(() => []);
+        actorEmp = (allEmps || []).find(
+          (e) =>
+            (decoded.employeeId && e.employeeId === decoded.employeeId) ||
+            (decoded.id && e.id === decoded.id) ||
+            (decoded.email && String(e.email || '').toLowerCase() === String(decoded.email).toLowerCase())
+        ) || null;
+      }
+
+      if (!actorEmp) {
+        return res.status(401).json({ success: false, message: 'Authentication required. Please sign in as HR Lead.' });
+      }
+      if (!['HR Lead', 'Super Admin', 'Admin'].includes(actorEmp.role)) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Only HR Lead or Admin can assign interviewers.' });
+      }
+      req.hrLeadActor = actorEmp;
+      req.db = db;
+      next();
+    } catch (err) {
+      res.status(500).json({ success: false, message: 'Authorization check failed.' });
+    }
+  };
+
+  // 1b. GET /api/hr-lead/interview-assign/queue - Completed enquiries awaiting HR Lead interviewer assignment
+  app.get('/api/hr-lead/interview-assign/queue', requireHrLeadAuth, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+
+      const db = req.db;
+      await ensureTables(db);
+      await Promise.all([
+        db.refreshTable?.('leads'),
+        db.refreshTable?.('candidates'),
+        db.refreshTable?.('recruitment_pipeline_records')
+      ]);
+
+      // Reconcile any Completed leads that have not yet been registered in recruitment_pipeline_records
+      const allLeads = await db.all('SELECT * FROM leads').catch(() => []);
+      const completedLeads = (allLeads || []).filter(
+        (l) =>
+          String(l.status || '').toLowerCase() === 'completed' ||
+          String(l.taskStatus || '').toLowerCase() === 'completed'
+      );
+
+      for (const lead of completedLeads) {
+        await promoteCompletedEnquiryToInterviewQueue(
+          db,
+          lead,
+          { name: lead.assignedEmployee || 'HR Operations' },
+          lead.internalNotes || lead.assignmentNotes || ''
+        ).catch(() => {});
+      }
+
+      const enriched = await buildEnrichedCandidates(db);
+      const leadByEmail = new Map();
+      const leadByCandId = new Map();
+      for (const l of completedLeads) {
+        if (l.email) leadByEmail.set(String(l.email).toLowerCase().trim(), l);
+        leadByCandId.set(`CAN-ENQ-${l.id}`, l);
+        if (l.id) leadByCandId.set(l.id, l);
+      }
+
+      const withEnquiryMeta = enriched.map((c) => {
+        const linkedLead = leadByCandId.get(c.candidateId) || (c.email ? leadByEmail.get(String(c.email).toLowerCase().trim()) : null);
+        const isAssigned = Boolean(String(c.assignedInterviewerId || '').trim() || String(c.assignedInterviewerName || '').trim());
+        const isJobApp =
+          String(c.candidateId || '').includes('RI-APP') ||
+          String(linkedLead?.id || '').startsWith('RI-APP') ||
+          String(linkedLead?.operationTeam || '').toLowerCase().includes('job') ||
+          linkedLead?.serviceId === 'intl-recruitment' ||
+          String(linkedLead?.serviceId || '').includes('job');
+        return {
+          ...c,
+          enquiryId: linkedLead?.id || '',
+          referenceNumber: linkedLead?.referenceNumber || linkedLead?.id || c.candidateId,
+          completedBy: linkedLead?.assignedEmployee || c.hrApprovedBy || 'HR Operations',
+          completedAt: linkedLead?.updatedAt || c.hrApprovedAt || c.updatedAt,
+          jobType: isJobApp ? 'Job Application' : (c.domesticOrInternational || 'International'),
+          assignmentStatus: isAssigned ? 'Assigned' : 'Pending Assignment'
+        };
+      });
+
+      const pending = withEnquiryMeta
+        .filter((c) => !String(c.assignedInterviewerId || '').trim() && !String(c.assignedInterviewerName || '').trim())
+        .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
+
+      const assigned = withEnquiryMeta
+        .filter((c) => Boolean(String(c.assignedInterviewerId || '').trim() || String(c.assignedInterviewerName || '').trim()))
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({ success: true, pending, assigned });
+    } catch (err) {
+      console.error('Error loading HR Lead interview assign queue:', err);
+      res.status(500).json({ success: false, message: 'Failed to load Interview Assign queue.' });
+    }
+  });
+
+  // 1c. GET /api/hr-lead/interview-assign/interviewers - Real active Interviewer accounts & workload
+  app.get('/api/hr-lead/interview-assign/interviewers', requireHrLeadAuth, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      const db = req.db;
+      await Promise.all([
+        db.refreshTable?.('employees'),
+        db.refreshTable?.('recruitment_pipeline_records')
+      ]);
+
+      const [allEmps, pipelineRows] = await Promise.all([
+        db.all('SELECT id, employeeId, name, email, role, department, designation, status FROM employees').catch(() => []),
+        db.all('SELECT candidateId, assignedInterviewerId, interviewStatus FROM recruitment_pipeline_records').catch(() => [])
+      ]);
+
+      const interviewers = (allEmps || [])
+        .filter((e) => e.role === 'Interviewer' && String(e.status || 'Active').toLowerCase() !== 'inactive')
+        .map((e) => {
+          const activeAssignedCount = (pipelineRows || []).filter(
+            (pr) =>
+              pr.assignedInterviewerId === (e.employeeId || e.id) &&
+              !['Completed', 'Selected', 'Rejected'].includes(pr.interviewStatus)
+          ).length;
+          return {
+            id: e.id,
+            employeeId: e.employeeId || e.id,
+            name: e.name,
+            email: e.email,
+            role: e.role,
+            department: e.department || 'Interview Panel',
+            designation: e.designation || 'Interviewer',
+            status: e.status || 'Active',
+            activeAssignedCount
+          };
+        });
+
+      res.json({ success: true, interviewers });
+    } catch (err) {
+      console.error('Error loading eligible interviewers:', err);
+      res.status(500).json({ success: false, message: 'Failed to load eligible interviewers.' });
+    }
+  });
+
+  // 1d. POST /api/hr-lead/interview-assign - Validated HR Lead assignment of candidate to Interviewer
+  app.post('/api/hr-lead/interview-assign', requireHrLeadAuth, async (req, res) => {
+    try {
+      const db = req.db;
+      await ensureTables(db);
+      const { candidateId, interviewerId, allowReassign = false, remarks = '' } = req.body || {};
+
+      if (!candidateId || !interviewerId) {
+        return res.status(400).json({ success: false, message: 'candidateId and interviewerId are required.' });
+      }
+
+      await Promise.all([
+        db.refreshTable?.('employees'),
+        db.refreshTable?.('recruitment_pipeline_records')
+      ]);
+
+      const allEmps = await db.all('SELECT * FROM employees').catch(() => []);
+      const interviewer = (allEmps || []).find(
+        (e) =>
+          (e.employeeId === interviewerId || e.id === interviewerId) &&
+          e.role === 'Interviewer' &&
+          String(e.status || 'Active').toLowerCase() !== 'inactive'
+      );
+
+      if (!interviewer) {
+        return res.status(400).json({
+          success: false,
+          message: 'Selected account is not an active, eligible Interviewer.'
+        });
+      }
+
+      const existing = await db.get(
+        'SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?',
+        [candidateId]
+      );
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Candidate pipeline record not found.' });
+      }
+
+      if ((existing.assignedInterviewerId || existing.assignedInterviewerName) && !allowReassign) {
+        return res.status(409).json({
+          success: false,
+          message: `Candidate is already assigned to ${existing.assignedInterviewerName || existing.assignedInterviewerId}.`
+        });
+      }
+
+      const cand = await db.get('SELECT * FROM candidates WHERE id = ?', [candidateId]).catch(() => null);
+      const candName = cand?.name || candidateId;
+      const now = new Date().toISOString();
+      const canonicalIntId = interviewer.employeeId || interviewer.id;
+
+      await db.run(
+        `UPDATE recruitment_pipeline_records SET
+          assignedInterviewerId = ?,
+          assignedInterviewerName = ?,
+          pipelineStage = 'HR Operations Approved',
+          interviewStatus = 'Pending',
+          hrRemarks = COALESCE(?, hrRemarks),
+          updatedAt = ?
+         WHERE candidateId = ?`,
+        [canonicalIntId, interviewer.name, remarks ? remarks : null, now, candidateId]
+      );
+
+      await db.run(`UPDATE candidates SET stage = 'hr_interview' WHERE id = ?`, [candidateId]).catch(() => {});
+
+      await addActivityAndNotify(db, {
+        candidateId,
+        candidateName: candName,
+        employeeName: req.hrLeadActor.name,
+        employeeRole: req.hrLeadActor.role,
+        action: 'Assigned to Interviewer — Moved to Interview',
+        previousStatus: existing.pipelineStage || 'Pending Interview Assignment',
+        newStatus: 'HR Operations Approved',
+        remarks: `HR Lead assigned candidate to ${interviewer.name} (${canonicalIntId}) — moved to Interview${remarks ? ` — ${remarks}` : ''}`,
+        notifyTitle: 'New Candidate Assigned for Interview',
+        notifyMessage: `${candName} has been assigned to you by HR Lead (${req.hrLeadActor.name}).`,
+        targetRole: 'Interviewer'
+      });
+
+      await db
+        .run(
+          `INSERT INTO employee_notifications (id, employeeId, title, message, type, isRead, createdAt)
+           VALUES (?, ?, ?, ?, 'info', 0, ?)`,
+          [
+            `NTF-ASSIGN-${candidateId}-${Date.now()}`,
+            canonicalIntId,
+            'New Candidate Assigned for Interview',
+            `${candName} (${existing.jobTitle || 'Role'}) has been assigned to you by HR Lead (${req.hrLeadActor.name}).`,
+            now
+          ]
+        )
+        .catch(() => {});
+
+      const updated = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+      res.json({
+        success: true,
+        message: `${candName} successfully assigned to ${interviewer.name}.`,
+        assignment: updated
+      });
+    } catch (err) {
+      console.error('Error assigning interviewer:', err);
+      res.status(500).json({ success: false, message: 'Failed to assign interviewer.' });
     }
   });
 

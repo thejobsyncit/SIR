@@ -25,7 +25,9 @@ import {
   ShieldAlert,
   X,
   Lock,
-  ArrowUpDown
+  ArrowUpDown,
+  Briefcase,
+  Globe
 } from 'lucide-react';
 import { useCrm } from '../context/CrmContext';
 import {
@@ -598,28 +600,6 @@ export const CrmHrOpsCandidateDirectory = () => {
                       <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
                         {cand.fullName}
                       </h1>
-                      {cand.status && (
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getStatusBadgeClass(cand.status)}`}>
-                          {cand.status}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">
-                        Ref: {cand.candidateReferenceNumber}
-                      </span>
-                      {cand.location && (
-                        <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                          <MapPin className="w-3.5 h-3.5" /> {cand.location}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleMoveToInterview(cand)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors cursor-pointer"
-                      >
-                        <UserCheck className="w-3.5 h-3.5" /> Verify & Move to Interview
-                      </button>
                     </div>
                   </div>
                 </div>
@@ -1542,32 +1522,47 @@ export const CrmHrOpsCandidateDirectory = () => {
                       <td className="px-5 py-4 text-sm font-semibold text-slate-900 dark:text-white">
                         {row.fullName}
                       </td>
-                      <td className="px-5 py-4 text-sm">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {(row.enquiryTypes && row.enquiryTypes.length > 0 ? row.enquiryTypes : ['Not specified']).map((enqType, idx) => (
-                            <span
-                              key={idx}
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                                enqType === 'College Admissions'
-                                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30'
-                                  : enqType === 'Career Guidance'
-                                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30'
-                                  : enqType === 'Student Academy'
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
-                                  : enqType === 'Job Seeker'
-                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
-                                  : enqType === 'International Admissions'
-                                  ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-500/20 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30'
-                                  : enqType === 'International Consulting'
-                                  ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30'
-                                  : enqType === 'Executive Seminars & Language'
-                                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
-                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                              }`}
-                            >
-                              {enqType}
-                            </span>
-                          ))}
+                      <td className="px-5 py-4 align-middle">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                          {(row.enquiryItems && row.enquiryItems.length > 0
+                            ? row.enquiryItems
+                            : (row.enquiryTypes && row.enquiryTypes.length > 0 ? row.enquiryTypes : ['Not specified']).map((label) => {
+                                const lower = String(label || '').toLowerCase();
+                                const category =
+                                  lower === 'not specified'
+                                    ? 'none'
+                                    : lower.includes('job') || lower.includes('recruit') || lower.includes('placement') || lower.includes('vacancy') || lower.includes('staff')
+                                    ? 'job'
+                                    : 'service';
+                                return { label, category };
+                              })
+                          ).map((item, idx) => {
+                            if (item.category === 'none') {
+                              return (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center text-sm font-medium text-slate-400 dark:text-slate-500"
+                                >
+                                  {item.label}
+                                </span>
+                              );
+                            }
+                            const isJob = item.category === 'job';
+                            const IconComponent = isJob ? Briefcase : Globe;
+                            return (
+                              <span
+                                key={idx}
+                                className={`inline-flex items-center gap-2 text-sm font-medium ${
+                                  isJob
+                                    ? 'text-[#D97706] dark:text-amber-400'
+                                    : 'text-[#2563EB] dark:text-blue-400'
+                                }`}
+                              >
+                                <IconComponent className="w-4 h-4 shrink-0" />
+                                <span>{item.label}</span>
+                              </span>
+                            );
+                          })}
                         </div>
                       </td>
                     </tr>
