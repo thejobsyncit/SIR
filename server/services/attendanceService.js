@@ -555,3 +555,147 @@ export const buildAttendanceDataset = ({
   };
 };
 
+/**
+ * Automatically closes any active/open attendance session from a previous IST date
+ * at exactly 12:00 AM IST of the next day (midnight) when the employee did not log out.
+ */
+export const autoCloseMidnightSessionsForEmployee = async (db, employeeId, now = new Date(), shiftConfig = null) => {
+  if (!db || !employeeId) return { closedRecords: [] };
+  const todayIst = getCompanyDateTimeParts(now).dateStr;
+  const allRecords = await db
+    .all(`SELECT * FROM attendance_records WHERE employeeId = ?`, [employeeId])
+    .catch(() => []);
+
+  const unclosedPast = (allRecords || []).filter(
+    (r) =>
+      !r.checkOutAt &&
+      r.checkInAt &&
+      r.workDate &&
+      String(r.workDate).slice(0, 10) < todayIst &&
+      ['In Progress', 'Late', 'Present'].includes(r.status)
+  );
+
+  if (unclosedPast.length === 0) return { closedRecords: [] };
+
+  const closedRecords = [];
+  for (const rec of unclosedPast) {
+    const workDate = String(rec.workDate).slice(0, 10);
+    const nextDayStr = addDaysToDateStr(workDate, 1);
+    const midnightDate = new Date(`${nextDayStr}T00:00:00+05:30`);
+    const midnightIso = midnightDate.toISOString();
+
+    const attBreaks = await db
+      .all(`SELECT * FROM attendance_breaks WHERE attendanceId = ?`, [rec.id])
+      .catch(() => []);
+
+    for (const b of attBreaks || []) {
+      if (!b.breakEndAt && b.breakStartAt) {
+        const bStartMs = new Date(b.breakStartAt).getTime();
+        const bDur = Math.max(0, Math.round((midnightDate.getTime() - bStartMs) / 60000));
+        await db
+          .run(`UPDATE attendance_breaks SET breakEndAt = ?, durationMinutes = ? WHERE id = ?`, [
+            midnightIso,
+            bDur,
+            b.id
+          ])
+          .catch(() => {});
+        b.breakEndAt = midnightIso;
+        b.durationMinutes = bDur;
+      }
+    }
+
+    const totalBreakMinutes = (attBreaks || []).reduce(
+      (sum, b) => sum + (Number(b.durationMinutes) || 0),
+      0
+    );
+
+    const effShift = shiftConfig || {
+      startTime: rec.shiftStart || '09:00',
+      endTime: rec.shiftEnd || '18:00',
+      isOvernight: 0,
+      overtimeEnabled: 1,
+      overtimeThresholdMinutes: 480
+    };
+    const metrics = computeCheckOutMetrics(rec, midnightDate, totalBreakMinutes, effShift);
+    const noteText = `Auto-logged out at 12:00 AM IST (${nextDayStr}) because you did not log out.`;
+
+    await db.run(
+      `UPDATE attendance_records
+       SET checkOutAt = ?, sessionStatus = 'AUTO_LOGOUT_MIDNIGHT', totalBreakMinutes = ?, grossMinutes = ?, netWorkMinutes = ?, overtimeMinutes = ?, status = ?, notes = ?, updatedAt = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [
+        midnightIso,
+        totalBreakMinutes,
+        metrics.grossMinutes,
+        metrics.netWorkMinutes,
+        metrics.overtimeMinutes,
+        metrics.status,
+        noteText,
+        rec.id
+      ]
+    );
+
+    const notifId = `AUTO-LOGOUT-${rec.id}`;
+    const existingNotif = await db
+      .get(`SELECT id FROM employee_notifications WHERE id = ?`, [notifId])
+      .catch(() => null);
+    if (!existingNotif) {
+      await db
+        .run(
+          `INSERT INTO employee_notifications (id, employeeId, title, message, type, isRead, createdAt)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`,
+          [
+            notifId,
+            employeeId,
+            'Auto-Logged Out at 12:00 AM',
+            `Your session on ${workDate} was automatically logged out at 12:00 AM IST because you did not log out.`,
+            'warning',
+            midnightIso
+          ]
+        )
+        .catch(() => {});
+    }
+
+    closedRecords.push({
+      id: rec.id,
+      workDate,
+      checkInAt: rec.checkInAt,
+      checkOutAt: midnightIso,
+      sessionStatus: 'AUTO_LOGOUT_MIDNIGHT',
+      message: `Your session on ${workDate} was automatically logged out at 12:00 AM IST because you did not log out.`
+    });
+  }
+
+  return { closedRecords };
+};
+
+export const getRecentAutoLogoutNotice = (allRecords = [], todayIst) => {
+  const hasTodayRecord = (allRecords || []).some(
+    (r) => String(r.workDate || '').slice(0, 10) === todayIst && Boolean(r.checkInAt)
+  );
+  if (hasTodayRecord) return null;
+
+  const minDate = addDaysToDateStr(todayIst, -3);
+  const autoClosed = (allRecords || [])
+    .filter(
+      (r) =>
+        r.sessionStatus === 'AUTO_LOGOUT_MIDNIGHT' &&
+        r.workDate &&
+        String(r.workDate).slice(0, 10) >= minDate &&
+        String(r.workDate).slice(0, 10) < todayIst
+    )
+    .sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')))[0];
+
+  if (!autoClosed) return null;
+  const workDate = String(autoClosed.workDate).slice(0, 10);
+  const nextDayStr = addDaysToDateStr(workDate, 1);
+  return {
+    id: autoClosed.id,
+    workDate,
+    nextDayStr,
+    checkOutAt: autoClosed.checkOutAt,
+    message: `Your session on ${workDate} was automatically logged out at 12:00 AM IST (${nextDayStr}) because you did not log out.`
+  };
+};
+
+

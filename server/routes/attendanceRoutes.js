@@ -10,8 +10,16 @@ import {
   computeCheckOutMetrics,
   formatMinutesDuration,
   resolveRegularizationTimestamps,
-  buildAttendanceDataset
+  buildAttendanceDataset,
+  autoCloseMidnightSessionsForEmployee,
+  getRecentAutoLogoutNotice
 } from '../services/attendanceService.js';
+import {
+  resolveShiftForDate,
+  getCurrentIstDateStr,
+  getMonthDateList,
+  filterAssignmentsForEmployee
+} from '../services/shiftService.js';
 
 const CRM_SESSION_SECRET =
   process.env.CRM_SESSION_SECRET ||
@@ -120,87 +128,39 @@ export const resolveEmployeeShiftForDate = async (db, employee, targetWorkDate =
     return getFallbackDefaultShift(db);
   }
 
-  // 1. Check employee_shift_assignments active on targetWorkDate
+  // 1. Resolve using shared shiftService (active assignment -> Sunday Weekly Off -> Mon-Sat General Shift)
   try {
+    await db.refreshTable?.('employee_shift_assignments');
     const rawAssignments = await db.all(
       `SELECT * FROM employee_shift_assignments WHERE employeeId = ?`,
       [employeeId]
     );
-    const freqRank = (f) => (f === 'one_day' ? 1 : f === 'weekly' ? 2 : 3);
-    const assignments = (rawAssignments || [])
-      .filter((a) => {
-        if (String(a.status || '').toLowerCase() !== 'active') return false;
-        if (!a.startDate || a.startDate > targetWorkDate) return false;
-        if (a.endDate && String(a.endDate).trim() !== '' && a.endDate < targetWorkDate) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        const rankDiff = freqRank(a.frequency) - freqRank(b.frequency);
-        if (rankDiff !== 0) return rankDiff;
-        const aTime = Date.parse(a.assignedAt || a.updatedAt || a.createdAt || 0) || 0;
-        const bTime = Date.parse(b.assignedAt || b.updatedAt || b.createdAt || 0) || 0;
-        return bTime - aTime;
-      });
-
-    if (assignments && assignments.length > 0) {
-      let targetDayOfWeek = 0;
-      try {
-        const [y, m, d] = targetWorkDate.split('-').map(Number);
-        targetDayOfWeek = new Date(y, m - 1, d).getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
-      } catch (_) {
-        const targetDateObj = new Date(`${targetWorkDate}T00:00:00Z`);
-        targetDayOfWeek = targetDateObj.getUTCDay();
-      }
-
-      for (const asgn of assignments) {
-        let isMatch = false;
-        if (asgn.frequency === 'one_day') {
-          isMatch = asgn.startDate <= targetWorkDate && (!asgn.endDate || asgn.endDate >= targetWorkDate);
-        } else if (asgn.frequency === 'weekly' || asgn.frequency === 'monthly') {
-          let days = [1, 2, 3, 4, 5, 6];
-          try {
-            if (asgn.applicableDays) {
-              days = typeof asgn.applicableDays === 'string' ? JSON.parse(asgn.applicableDays) : asgn.applicableDays;
-            }
-          } catch (_) { }
-          isMatch = Array.isArray(days) && days.includes(targetDayOfWeek);
-        } else {
-          isMatch = true;
-        }
-
-        if (isMatch) {
-          let shift = await db.get('SELECT * FROM shift_configs WHERE id = ?', [asgn.shiftId]);
-          if (!shift) {
-            shift = {
-              id: asgn.shiftId,
-              name: asgn.shiftName,
-              startTime: asgn.scheduledStartTime || '09:00',
-              endTime: asgn.scheduledEndTime || '18:00',
-              graceMinutes: 15,
-              isOvernight: 0,
-              breakTrackingEnabled: 1,
-              overtimeEnabled: 1,
-              overtimeThresholdMinutes: 480,
-              absentCutoffHour: 14,
-              weeklyOffDays: '[0]',
-              timezone: COMPANY_TIMEZONE
-            };
-          }
-          let cleanName = asgn.shiftName || shift.shiftName || shift.name || 'General Shift';
-          if (cleanName.includes('(')) cleanName = cleanName.split('(')[0].trim();
-          return {
-            ...shift,
-            shiftName: cleanName,
-            assignmentId: asgn.id,
-            frequency: asgn.frequency,
-            startDate: asgn.startDate,
-            endDate: asgn.endDate,
-            applicableDays: asgn.applicableDays,
-            scheduledLoginTime: asgn.scheduledLoginTime || formatHHMMTo12Hour(shift.startTime),
-            scheduledLogoutTime: asgn.scheduledLogoutTime || formatHHMMTo12Hour(shift.endTime)
-          };
-        }
-      }
+    const resolved = resolveShiftForDate(targetWorkDate, rawAssignments || []);
+    if (resolved.source === 'assigned' || resolved.isOff) {
+      return {
+        id: resolved.shiftId,
+        name: resolved.name,
+        shiftName: resolved.name,
+        timing: resolved.isOff ? 'Rest Day' : `${resolved.scheduledLoginTime} – ${resolved.scheduledLogoutTime}`,
+        startTime: resolved.start,
+        endTime: resolved.end,
+        scheduledLoginTime: resolved.scheduledLoginTime,
+        scheduledLogoutTime: resolved.scheduledLogoutTime,
+        assignmentId: resolved.assignmentId,
+        frequency: resolved.frequency,
+        startDate: resolved.startDate,
+        endDate: resolved.endDate,
+        isOff: resolved.isOff,
+        source: resolved.source,
+        graceMinutes: 15,
+        isOvernight: 0,
+        breakTrackingEnabled: 1,
+        overtimeEnabled: 1,
+        overtimeThresholdMinutes: 480,
+        absentCutoffHour: 14,
+        weeklyOffDays: '[0]',
+        timezone: COMPANY_TIMEZONE
+      };
     }
   } catch (err) {
     console.warn('Error resolving employee shift assignment:', err?.message);
@@ -924,17 +884,23 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     try {
       const db = await getDb();
       const employee = req.authEmployee;
-      const activeAttendance = await db.get(
-        `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
+      const now = new Date();
+      await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now);
+      const empRecs = await db.all(
+        `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
         [employee.employeeId]
       );
+      const todayIst = getCompanyDateTimeParts(now).dateStr;
+      const activeAttendance = (empRecs || []).find((r) => !r.checkOutAt) || null;
+      const autoLogoutNotice = getRecentAutoLogoutNotice(empRecs, todayIst);
       res.json({
         success: true,
         employee,
-        attendance: activeAttendance || null
+        attendance: activeAttendance || null,
+        autoLogoutNotice
       });
     } catch (_) {
-      res.json({ success: true, employee: req.authEmployee, attendance: null });
+      res.json({ success: true, employee: req.authEmployee, attendance: null, autoLogoutNotice: null });
     }
   });
 
@@ -1025,6 +991,8 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         });
       }
 
+      await autoCloseMidnightSessionsForEmployee(db, targetEmp.employeeId, new Date());
+
       const activeAttendance = await db.get(
         `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
         [targetEmp.employeeId]
@@ -1091,6 +1059,8 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         return res.status(404).json({ success: false, message: `No active employee found for role ${targetRole || 'default'}.` });
       }
 
+      await autoCloseMidnightSessionsForEmployee(db, targetEmp.employeeId, new Date());
+
       const activeAttendance = await db.get(
         `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
         [targetEmp.employeeId]
@@ -1149,6 +1119,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const queryMaxDate = endDateStr > currMonthEnd ? endDateStr : currMonthEnd;
 
       const minQueryDate = addDaysToDateStr(queryMinDate, -1);
+      await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
       const [allEmpRecords, allEmpBreaks, allHolidays, leaveRequests] = await Promise.all([
         db.all(
           `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
@@ -1241,6 +1212,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const missingCheckoutRecords = (allEmpRecords || [])
         .filter((r) => r.status === 'Missing Checkout')
         .sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')));
+      const autoLogoutNotice = getRecentAutoLogoutNotice(allEmpRecords, nowParts.dateStr);
 
       res.json({
         success: true,
@@ -1250,6 +1222,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           serverNowIso: now.toISOString(),
           todayDate: nowParts.dateStr,
           activeShift: shiftConfig,
+          autoLogoutNotice,
           today: {
             record: todayRecordRaw
               ? {
@@ -1335,6 +1308,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
 
         const now = new Date();
         const nowParts = getCompanyDateTimeParts(now);
+        await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
         const workDate = resolveCheckInWorkDate(nowParts, shiftConfig);
 
         const existingSameShift = await db.get(
@@ -3695,10 +3669,15 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     });
   });
 
-  // 2. GET /api/crm/shifts/roster - Unified workforce shift roster for a selected date
+  // 2. GET /api/crm/shifts/roster - Unified workforce shift roster for a selected date (all CRM roles)
   app.get('/api/crm/shifts/roster', requireCrmAuth, requireHrStaffRole, async (req, res) => {
     try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       const db = await getDb();
+      await Promise.all([
+        refreshAttendanceTables(db, ['attendance_records', 'employee_shift_assignments', 'late_login_approval_requests'], 0),
+        refreshAttendanceTables(db, ['employees', 'employee_leave_requests'], 10000)
+      ]);
       const nowParts = getCompanyDateTimeParts(new Date());
       const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query?.date || '')
         ? req.query.date
@@ -3711,19 +3690,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       let emps = (allEmps || [])
         .filter((e) => {
           if (String(e.status || 'Active').toLowerCase() === 'inactive') return false;
-          const r = String(e.role || '').toLowerCase();
-          const d = String(e.department || '').toLowerCase();
-          if (
-            r.includes('super') ||
-            r.includes('admin') ||
-            r.includes('hr lead') ||
-            r === 'hr_lead' ||
-            r.includes('recruiter') ||
-            r.includes('placement')
-          ) {
-            return false;
-          }
-          return r === 'hr operations' || r.includes('operations') || d.includes('operations');
+          const emailLower = String(e.email || '').toLowerCase();
+          if (emailLower.startsWith('test.recruiter.') || emailLower.startsWith('qa.late.')) return false;
+          return true;
         })
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 
@@ -3862,10 +3831,79 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     }
   });
 
+  // 2b. GET /api/hr-ops/shifts/me?month=YYYY-MM - Scoped strictly to authenticated employee
+  app.get('/api/hr-ops/shifts/me', requireCrmAuth, requireHrOpsRole, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+
+      const db = await getDb();
+      await db.refreshTable?.('employee_shift_assignments');
+
+      const employee = req.authEmployee;
+      const empId = employee.employeeId || employee.id;
+      const todayIst = getCurrentIstDateStr(new Date());
+      const requestedMonth = /^\d{4}-\d{2}$/.test(req.query?.month || '')
+        ? String(req.query.month)
+        : todayIst.slice(0, 7);
+
+      const allAssignments = await db.all(`SELECT * FROM employee_shift_assignments`);
+      const empAssignments = filterAssignmentsForEmployee(allAssignments || [], employee);
+
+      console.log('[DEBUG /api/hr-ops/shifts/me]', {
+        reqUser: req.user || null,
+        authEmployee: {
+          id: employee.id,
+          employeeId: employee.employeeId,
+          email: employee.email,
+          role: employee.role
+        },
+        month: requestedMonth,
+        totalRows: (allAssignments || []).length,
+        matchingRowsCount: empAssignments.length
+      });
+
+      const dates = getMonthDateList(requestedMonth);
+      const days = dates.map((dateStr) => {
+        const resolved = resolveShiftForDate(dateStr, empAssignments || []);
+        return {
+          date: dateStr,
+          type: resolved.type,
+          shiftId: resolved.shiftId,
+          name: resolved.name,
+          start: resolved.start,
+          end: resolved.end,
+          scheduledLoginTime: resolved.scheduledLoginTime,
+          scheduledLogoutTime: resolved.scheduledLogoutTime,
+          isOff: resolved.isOff,
+          source: resolved.source,
+          assignmentId: resolved.assignmentId,
+          frequency: resolved.frequency
+        };
+      });
+
+      res.json({
+        success: true,
+        month: requestedMonth,
+        todayDate: todayIst,
+        employeeId: empId,
+        employeeEmail: employee.email || null,
+        employeeName: employee.name,
+        days
+      });
+    } catch (err) {
+      console.error('Failed to load employee monthly shifts:', err);
+      res.status(500).json({ success: false, message: 'Failed to load monthly shift schedule.' });
+    }
+  });
+
   // 3. GET /api/crm/shifts/assignments - Shift assignments list & history
   app.get('/api/crm/shifts/assignments', requireCrmAuth, requireHrStaffRole, async (req, res) => {
     try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       const db = await getDb();
+      await db.refreshTable?.('employee_shift_assignments');
       const { employeeId, status, startDate, endDate } = req.query || {};
       const isLeadership = HR_LEADERSHIP_ROLES.includes(req.authEmployee?.role || '');
       const authEmpId = req.authEmployee?.employeeId || req.authEmployee?.id || '';
@@ -3904,12 +3942,18 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
   app.post('/api/crm/shifts/assign', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
     try {
       const db = await getDb();
+      await db.refreshTable?.('employee_shift_assignments');
+      await Promise.all([
+        refreshAttendanceTables(db, ['employee_shift_assignments'], 0),
+        refreshAttendanceTables(db, ['employees'], 10000)
+      ]);
       const reviewer = req.authEmployee || {};
       const reviewerEmpId = reviewer.employeeId || reviewer.id || 'HR-STAFF';
       const reviewerName = reviewer.name || 'HR Management';
       const reviewerRole = reviewer.role || 'HR';
       const {
         employeeIds = [],
+        employeeDetails = [],
         shiftId = 'SHIFT-GENERAL',
         startDate,
         endDate = null,
@@ -3917,6 +3961,14 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         applicableDays = [1, 2, 3, 4, 5, 6],
         notes = ''
       } = req.body || {};
+
+      const LEGACY_SHIFT_EMP_ALIASES = {
+        'REV-EMP-101': 'REV-EMP-006',
+        'INTL-HR-102': 'REV-EMP-006',
+        'INTL-HR-101': 'REV-EMP-107',
+        'ENQ-HR-201': 'REV-EMP-102',
+        'ENQ-HR-202': 'REV-EMP-108'
+      };
 
       const targetEmpIds = Array.isArray(employeeIds)
         ? employeeIds.filter(Boolean)
@@ -3969,10 +4021,20 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       }
 
       for (const empId of targetEmpIds) {
+        const mappedAliasId = LEGACY_SHIFT_EMP_ALIASES[String(empId).trim()] || String(empId).trim();
+        const hint = Array.isArray(employeeDetails)
+          ? employeeDetails.find(d => d && (d.id === empId || d.employeeId === empId))
+          : null;
         let emp = await db.get(
-          'SELECT employeeId, name, role, department, status FROM employees WHERE employeeId = ? OR id = ? OR LOWER(email) = LOWER(?)',
-          [empId, empId, empId]
+          'SELECT employeeId, name, role, department, status FROM employees WHERE employeeId = ? OR id = ? OR employeeId = ? OR LOWER(email) = LOWER(?)',
+          [empId, empId, mappedAliasId, hint?.email || empId]
         );
+        if (!emp && hint?.name) {
+          emp = await db.get(
+            'SELECT employeeId, name, role, department, status FROM employees WHERE LOWER(name) = LOWER(?) OR LOWER(name) LIKE ?',
+            [hint.name.trim(), `%${hint.name.trim().toLowerCase()}%`]
+          );
+        }
         if (!emp || String(emp.status || 'Active').toLowerCase() === 'inactive') continue;
 
         const canonicalEmpId = emp.employeeId;
@@ -4091,6 +4153,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
   app.delete('/api/crm/shifts/assignments/:id', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
     try {
       const db = await getDb();
+      await db.refreshTable?.('employee_shift_assignments');
       const reviewer = req.authEmployee;
       const { id } = req.params;
 

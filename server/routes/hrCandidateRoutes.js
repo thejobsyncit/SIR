@@ -149,12 +149,24 @@ export const registerHrCandidateRoutes = (app, { getDb, getClientIp, logAuditTra
 
       if (employee.role !== 'HR Operations') {
         if (['Super Admin', 'Admin', 'HR Lead'].includes(employee.role)) {
-          const hrOpsEmployee = await db.get(
-            `SELECT * FROM employees
-             WHERE role = 'HR Operations' AND LOWER(COALESCE(status, 'Active')) != 'inactive'
-             ORDER BY CASE WHEN employeeId = 'REV-EMP-006' THEN 0 ELSE 1 END, id ASC
-             LIMIT 1`
-          );
+          const hintEmail = String(req.headers['x-employee-email'] || '').toLowerCase().trim();
+          let hrOpsEmployee = null;
+          if (hintEmail) {
+            hrOpsEmployee = await db.get(
+              `SELECT * FROM employees
+               WHERE LOWER(email) = ? AND role = 'HR Operations' AND LOWER(COALESCE(status, 'Active')) != 'inactive'
+               LIMIT 1`,
+              [hintEmail]
+            );
+          }
+          if (!hrOpsEmployee) {
+            hrOpsEmployee = await db.get(
+              `SELECT * FROM employees
+               WHERE role = 'HR Operations' AND LOWER(COALESCE(status, 'Active')) != 'inactive'
+               ORDER BY CASE WHEN employeeId = 'REV-EMP-006' THEN 0 ELSE 1 END, id ASC
+               LIMIT 1`
+            );
+          }
           if (hrOpsEmployee) {
             req.hrOpsEmployee = hrOpsEmployee;
             req.db = db;
@@ -378,6 +390,9 @@ export const registerHrCandidateRoutes = (app, { getDb, getClientIp, logAuditTra
   // GET /api/hr-ops/dashboard/summary - Authenticated HR Operations Daily Operations Dashboard
   app.get('/api/hr-ops/dashboard/summary', requireHrOperationsAuth, async (req, res) => {
     try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
       assertHrSelfIdentityOnly(req, req.hrOpsEmployee);
       const summary = await getHrOperationsDashboardSummary(req.db, req.hrOpsEmployee);
       res.json({
