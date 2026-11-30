@@ -258,9 +258,9 @@ export const CrmHrTaskAssignment = () => {
   const [assignedTasksList, setAssignedTasksList] = useState([]);
   const [loadingAssignedTasks, setLoadingAssignedTasks] = useState(false);
 
-  const fetchAssignedTasks = useCallback(async () => {
+  const fetchAssignedTasks = useCallback(async (silent = false) => {
     try {
-      setLoadingAssignedTasks(true);
+      if (!silent) setLoadingAssignedTasks(true);
       const res = await fetch('/api/hr-operations/tasks', {
         cache: 'no-store',
         headers: {
@@ -280,12 +280,42 @@ export const CrmHrTaskAssignment = () => {
     } catch (err) {
       console.warn('Error fetching assigned tasks from database:', err.message);
     } finally {
-      setLoadingAssignedTasks(false);
+      if (!silent) setLoadingAssignedTasks(false);
     }
   }, [currentRole, currentEmployeeId, currentEmployeeName, currentEmployeeEmail, isHrOperations]);
 
   useEffect(() => {
     fetchAssignedTasks();
+  }, [fetchAssignedTasks]);
+
+  useEffect(() => {
+    const handleSync = () => fetchAssignedTasks(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') handleSync();
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_tasks_updated_at') handleSync();
+    };
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('sir-tasks-updated', handleSync);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    let bc = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('sir_hr_tasks');
+        bc.onmessage = handleSync;
+      } catch (_) {}
+    }
+    const timer = setInterval(handleSync, 5000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('sir-tasks-updated', handleSync);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (bc) bc.close();
+    };
   }, [fetchAssignedTasks]);
 
   // Current Operation Tab
@@ -1848,13 +1878,13 @@ export const CrmHrTaskAssignment = () => {
                 <thead className="bg-slate-50 dark:bg-navy-950 text-slate-500 dark:text-slate-400 font-extrabold uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-navy-800">
                   <tr>
                     <th className="p-3 whitespace-nowrap">Task &amp; Enquiry ID</th>
-                    <th className="p-3 whitespace-nowrap">Candidate Details</th>
+                    <th className="p-3 whitespace-nowrap">Candidate Name &amp; Details</th>
                     <th className="p-3 whitespace-nowrap">Category &amp; Service</th>
-                    <th className="p-3 whitespace-nowrap">Assigned Specialist</th>
+                    <th className="p-3 whitespace-nowrap">HR Ops Employee Name</th>
                     <th className="p-3 whitespace-nowrap">Priority &amp; Due Date</th>
                     <th className="p-3 min-w-[200px]">Lead Instructions</th>
                     <th className="p-3 whitespace-nowrap">Assigned Date &amp; By</th>
-                    <th className="p-3 whitespace-nowrap">Status</th>
+                    <th className="p-3 whitespace-nowrap">Status &amp; Completed</th>
                     <th className="p-3 text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
@@ -1918,23 +1948,23 @@ export const CrmHrTaskAssignment = () => {
                             </div>
                           </td>
 
-                          {/* 2. Candidate Details */}
+                          {/* 2. Candidate Name & Details */}
                           <td className="p-3 whitespace-nowrap space-y-0.5">
                             <button
                               type="button"
                               onClick={() => setSelectedTaskDetailModal(task)}
                               className="font-bold text-slate-900 dark:text-white text-xs hover:text-gold-500 cursor-pointer text-left block"
                             >
-                              {task.customerName || 'Candidate'}
+                              {task.customerName || task.customername || 'Candidate'}
                             </button>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                               <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span>{task.customerEmail || '—'}</span>
+                              <span>{task.customerEmail || task.customeremail || '—'}</span>
                             </div>
-                            {task.customerPhone && (
+                            {(task.customerPhone || task.customerphone) && (
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                 <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span>{task.customerPhone}</span>
+                                <span>{task.customerPhone || task.customerphone}</span>
                               </div>
                             )}
                           </td>
@@ -1955,15 +1985,15 @@ export const CrmHrTaskAssignment = () => {
                             </div>
                           </td>
 
-                          {/* 4. Assigned Specialist */}
+                          {/* 4. HR Ops Employee Name */}
                           <td className="p-3 whitespace-nowrap">
                             <div className="flex items-center space-x-2">
                               <div className="w-7 h-7 rounded-full bg-gold-500/20 text-gold-600 dark:text-gold-400 flex items-center justify-center font-bold text-xs shrink-0">
-                                {(task.assignedEmployeeName || 'E').charAt(0)}
+                                {(task.assignedEmployeeName || task.assignedemployeename || 'E').charAt(0)}
                               </div>
                               <div>
                                 <div className="font-bold text-xs text-slate-900 dark:text-white">
-                                  {task.assignedEmployeeName || 'Assigned Specialist'}
+                                  {task.assignedEmployeeName || task.assignedemployeename || 'Assigned Specialist'}
                                 </div>
                                 <div className="text-[10px] font-mono text-slate-400">
                                   {task.assignedEmployeeId || 'REV-EMP-006'}

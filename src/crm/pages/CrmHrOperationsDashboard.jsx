@@ -650,6 +650,24 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
       }
       setStatusModalEnquiry(null);
       await fetchDashboardSummary(true);
+      if (statusForm.status === 'Completed') {
+        try {
+          window.dispatchEvent(new CustomEvent('sir-tasks-updated'));
+          localStorage.setItem('sir_tasks_updated_at', String(Date.now()));
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bcT = new BroadcastChannel('sir_hr_tasks');
+            bcT.postMessage({ type: 'task_updated', ts: Date.now() });
+            bcT.close();
+          }
+          window.dispatchEvent(new CustomEvent('sir-interview-queue-updated'));
+          localStorage.setItem('sir_interview_queue_updated_at', String(Date.now()));
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('sir_interview_queue');
+            bc.postMessage({ type: 'completed', ts: Date.now() });
+            bc.close();
+          }
+        } catch (_) {}
+      }
       showToast('success', `Enquiry ${statusModalEnquiry.referenceNumber} updated to ${statusForm.status}.`);
     } catch (err) {
       showToast('error', err.message || 'Could not update enquiry status.');
@@ -678,6 +696,22 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
         throw new Error(json.message || 'Failed to mark enquiry completed.');
       }
       await fetchDashboardSummary(true);
+      try {
+        window.dispatchEvent(new CustomEvent('sir-tasks-updated'));
+        localStorage.setItem('sir_tasks_updated_at', String(Date.now()));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bcT = new BroadcastChannel('sir_hr_tasks');
+          bcT.postMessage({ type: 'task_updated', ts: Date.now() });
+          bcT.close();
+        }
+        window.dispatchEvent(new CustomEvent('sir-interview-queue-updated'));
+        localStorage.setItem('sir_interview_queue_updated_at', String(Date.now()));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('sir_interview_queue');
+          bc.postMessage({ type: 'completed', ts: Date.now() });
+          bc.close();
+        }
+      } catch (_) {}
       showToast('success', `${enq.referenceNumber} marked as Completed.`);
     } catch (err) {
       showToast('error', err.message || 'Unable to complete enquiry.');
@@ -795,6 +829,24 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
       } else {
         await fetchDashboardSummary(true);
       }
+      try {
+        window.dispatchEvent(new CustomEvent('sir-tasks-updated'));
+        localStorage.setItem('sir_tasks_updated_at', String(Date.now()));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('sir_hr_tasks');
+          bc.postMessage({ type: 'task_updated', ts: Date.now() });
+          bc.close();
+        }
+        if (nextTaskStatus === 'Completed') {
+          window.dispatchEvent(new CustomEvent('sir-interview-queue-updated'));
+          localStorage.setItem('sir_interview_queue_updated_at', String(Date.now()));
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bcQ = new BroadcastChannel('sir_interview_queue');
+            bcQ.postMessage({ type: 'completed', ts: Date.now() });
+            bcQ.close();
+          }
+        }
+      } catch (_) {}
       showToast('success', `Task updated to ${nextTaskStatus}.`);
     } catch (err) {
       showToast('error', err.message || 'Could not update task.');

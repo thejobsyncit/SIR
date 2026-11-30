@@ -12,6 +12,7 @@ import {
 import jsPDF from 'jspdf';
 import ScrollReveal from '../../components/ScrollReveal';
 import CrmHrTaskAssignment from '../components/CrmHrTaskAssignment';
+import CrmHrInterviewAssign from '../components/CrmHrInterviewAssign';
 import { SharedAnnouncementCalendar } from '../components/SharedAnnouncementCalendar';
 import { ShiftLateArrivalApprovalSection } from '../components/ShiftLateArrivalApprovalSection';
 
@@ -360,6 +361,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
     if (readOnlyMode) return 'shifts';
     switch (sec) {
       case 'hr-tasks': return 'tasks';
+      case 'hr-interview-assign': return 'interview-assign';
       case 'hr-attendance': return 'attendance';
       case 'hr-leave': return 'leave';
       case 'hr-employees': return 'employees';
@@ -3292,6 +3294,12 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         {activeTab === 'tasks' && (
           <div className="space-y-6 animate-in fade-in duration-200">
             <CrmHrTaskAssignment />
+          </div>
+        )}
+
+        {activeTab === 'interview-assign' && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            <CrmHrInterviewAssign />
           </div>
         )}
 

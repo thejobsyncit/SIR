@@ -25,7 +25,8 @@ import {
   compareDesc,
   getEmployeeMatchProfile,
   matchesEmployeeAssignment,
-  buildCandidateDirectoryModel
+  buildCandidateDirectoryModel,
+  promoteCompletedEnquiryToInterviewQueue
 } from './hrCandidateService.js';
 
 const CLOSED_OR_CANCELLED_STATUSES = new Set([
@@ -654,6 +655,14 @@ export const updateHrTaskAssignmentStatus = async (db, employee, taskId, payload
       'UPDATE candidate_applications SET status = ?, stage = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
       [leadNextStatus, leadNextStatus.toLowerCase().replace(/\s+/g, '_'), existing.enquiryId]
     ).catch(() => {});
+    if (nextStatus === 'Completed') {
+      const fullLead = await db
+        .get('SELECT * FROM leads WHERE id = ? OR referenceNumber = ?', [existing.enquiryId, existing.enquiryId])
+        .catch(() => null);
+      if (fullLead) {
+        await promoteCompletedEnquiryToInterviewQueue(db, fullLead, employee, existing.notes || '');
+      }
+    }
   }
 
   if (logAuditFn) {
