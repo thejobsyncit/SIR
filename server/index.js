@@ -223,6 +223,33 @@ const requireEmployerOrAdmin = (req, res, next) => {
   });
 };
 
+// Role-based authorization for deleting job postings (Recruiter, HR Lead, Admin, Super Admin)
+const requireJobDeleteAuthorized = (req, res, next) => {
+  const roleHeader = (
+    req.headers['x-crm-role'] ||
+    req.headers['role'] ||
+    req.headers['x-user-role'] ||
+    ''
+  ).trim().toLowerCase();
+
+  const authHeader = (req.headers['authorization'] || '').trim().toLowerCase();
+
+  const isAuthorizedRole = [
+    'super admin', 'superadmin', 'admin', 'hr lead', 'recruiter', 'hr manager', 'employer'
+  ].includes(roleHeader);
+
+  const isAuthorizedBearer = authHeader === 'bearer superadmin' || authHeader === 'bearer super admin';
+
+  if (!isAuthorizedRole && !isAuthorizedBearer) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden',
+      message: 'Access denied: Only authorized recruitment or admin roles can delete job postings.'
+    });
+  }
+  next();
+};
+
 
 // Operational Health & Performance Check Endpoint
 app.get('/api/health', async (req, res) => {
@@ -3436,8 +3463,10 @@ const matchesExperienceYears = (job, years) => {
 
 app.get('/api/jobs', async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     await seedJobs();
     const db = await getDb();
+    await db.refreshTable?.('jobs');
     let query = 'SELECT * FROM jobs WHERE 1=1';
     const params = [];
 
@@ -3673,7 +3702,7 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
       educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
       contractType, contractDuration, contractRenewal,
       accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate
+      visaSponsorship, visaSupportDetails, closingDate, status
     } = req.body;
 
     // Validate application closing date
@@ -3690,8 +3719,8 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
     }
 
     const jobId = id || `job-${Date.now()}`;
-    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()) : ['Management']));
-    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()) : ['Tax-free salary', 'Visa Sponsorship']));
+    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()).filter(Boolean) : ['Management']));
+    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()).filter(Boolean) : ['Tax-free salary', 'Visa Sponsorship']));
 
     const todayDateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const db = await getDb();
@@ -3701,17 +3730,17 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
         educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
         contractType, contractDuration, contractRenewal,
         accommodation, transportation, livingAllowancesDetails,
-        visaSponsorship, visaSupportDetails, closingDate
+        visaSponsorship, visaSupportDetails, closingDate, status
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
-      jobId, title || 'Untitled', company || 'Revival International', country || 'UAE', location || '',
+      jobId, title || 'Untitled', company || 'Revival International', country || (/india/i.test(location || '') ? 'India' : 'UAE'), location || '',
       salary || 'Negotiable', experience || '2-5 Years', jobType || 'Full-time', category || 'General',
       description || '', vacancies || '1', skillsStr, qualification || "Bachelor's Degree", benefitsStr, todayDateStr,
       educationLevel || "Bachelor's Degree", requiredDegree || qualification || '', academicQualifications || '', mandatoryLicences || '',
       contractType || jobType || 'Permanent', contractDuration || 'Indefinite', contractRenewal || 'Yes, Renewable upon mutual agreement',
       accommodation || 'Allowance Provided', transportation || 'Allowance Provided', livingAllowancesDetails || '',
-      visaSponsorship || 'Visa sponsorship provided', visaSupportDetails || 'Full visa sponsorship assistance provided.', closingDate || null
+      visaSponsorship || 'Visa sponsorship provided', visaSupportDetails || 'Full visa sponsorship assistance provided.', closingDate || null, status || 'Active'
     ]);
 
     const newJob = await db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
@@ -3728,13 +3757,19 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
 app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
   try {
     const db = await getDb();
+    await db.refreshTable?.('jobs');
+    const existingJob = await db.get('SELECT * FROM jobs WHERE id = ?', [req.params.id]);
+    if (!existingJob) {
+      return res.status(404).json({ success: false, message: 'Job posting not found.' });
+    }
+
     const {
       title, company, country, location, salary, experience, jobType, category, description, vacancies, skills, qualification, benefits,
       educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
       contractType, contractDuration, contractRenewal,
       accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate
-    } = req.body;
+      visaSponsorship, visaSupportDetails, closingDate, status
+    } = req.body || {};
 
     // Validate application closing date if provided
     if (closingDate) {
@@ -3749,8 +3784,12 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
       }
     }
 
-    const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()) : []));
-    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()) : []));
+    const skillsStr = skills !== undefined
+      ? JSON.stringify(Array.isArray(skills) ? skills : String(skills).split(',').map(s => s.trim()).filter(Boolean))
+      : existingJob.skills;
+    const benefitsStr = benefits !== undefined
+      ? JSON.stringify(Array.isArray(benefits) ? benefits : String(benefits).split(',').map(b => b.trim()).filter(Boolean))
+      : existingJob.benefits;
 
     await db.run(`
       UPDATE jobs SET 
@@ -3758,14 +3797,36 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
         educationLevel = ?, requiredDegree = ?, academicQualifications = ?, mandatoryLicences = ?,
         contractType = ?, contractDuration = ?, contractRenewal = ?,
         accommodation = ?, transportation = ?, livingAllowancesDetails = ?,
-        visaSponsorship = ?, visaSupportDetails = ?, closingDate = ?
+        visaSponsorship = ?, visaSupportDetails = ?, closingDate = ?, status = ?
       WHERE id = ?
     `, [
-      title, company, country, location, salary, experience, jobType, category, description, vacancies, skillsStr, qualification, benefitsStr,
-      educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
-      contractType, contractDuration, contractRenewal,
-      accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate,
+      title ?? existingJob.title,
+      company ?? existingJob.company,
+      country ?? existingJob.country,
+      location ?? existingJob.location,
+      salary ?? existingJob.salary,
+      experience ?? existingJob.experience,
+      jobType ?? existingJob.jobType ?? existingJob.jobtype,
+      category ?? existingJob.category,
+      description ?? existingJob.description,
+      vacancies ?? existingJob.vacancies,
+      skillsStr,
+      qualification ?? existingJob.qualification,
+      benefitsStr,
+      educationLevel ?? existingJob.educationLevel ?? existingJob.educationlevel,
+      requiredDegree ?? existingJob.requiredDegree ?? existingJob.requireddegree,
+      academicQualifications ?? existingJob.academicQualifications ?? existingJob.academicqualifications,
+      mandatoryLicences ?? existingJob.mandatoryLicences ?? existingJob.mandatorylicences,
+      contractType ?? existingJob.contractType ?? existingJob.contracttype,
+      contractDuration ?? existingJob.contractDuration ?? existingJob.contractduration,
+      contractRenewal ?? existingJob.contractRenewal ?? existingJob.contractrenewal,
+      accommodation ?? existingJob.accommodation,
+      transportation ?? existingJob.transportation,
+      livingAllowancesDetails ?? existingJob.livingAllowancesDetails ?? existingJob.livingallowancesdetails,
+      visaSponsorship ?? existingJob.visaSponsorship ?? existingJob.visasponsorship,
+      visaSupportDetails ?? existingJob.visaSupportDetails ?? existingJob.visasupportdetails,
+      closingDate !== undefined ? closingDate : (existingJob.closingDate ?? existingJob.closingdate ?? null),
+      status ?? existingJob.status ?? 'Active',
       req.params.id
     ]);
 
@@ -3783,15 +3844,19 @@ app.put('/api/jobs/:id', requireEmployerOrAdmin, async (req, res) => {
   }
 });
 
-app.delete('/api/jobs/:id', requireSuperAdmin, async (req, res) => {
+app.delete('/api/jobs/:id', requireJobDeleteAuthorized, async (req, res) => {
   try {
     const db = await getDb();
+    await db.refreshTable?.('jobs');
     const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
     const crmUser = req.headers['x-crm-user'] || 'Super Admin';
     const crmUserId = req.headers['x-crm-user-id'] || 'usr-superadmin';
     const crmRole = req.headers['x-crm-role'] || 'Super Admin';
 
     const existingJob = await db.get('SELECT * FROM jobs WHERE id = ?', [req.params.id]);
+    if (!existingJob) {
+      return res.status(404).json({ success: false, message: 'Job posting not found' });
+    }
     await db.run('DELETE FROM jobs WHERE id = ?', [req.params.id]);
 
     await logAuditTrail(db, {

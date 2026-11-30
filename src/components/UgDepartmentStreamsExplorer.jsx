@@ -156,10 +156,6 @@ export const UgDepartmentStreamsExplorer = ({ onInquire, onSelectModalCourse, on
           {/* Header */}
           <ScrollReveal>
             <div className="text-center space-y-3 max-w-3xl mx-auto">
-              <div className="inline-flex items-center gap-2 bg-gold-500/10 text-gold-600 dark:text-gold-400 text-xs font-black px-4 py-1.5 rounded-full uppercase tracking-wider border border-gold-500/20">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>13 Department Streams • {totalUgCourses} Degree Courses</span>
-              </div>
               <h2 className="font-serif text-3xl sm:text-4xl font-extrabold text-navy-900 dark:text-white leading-tight">
                 Explore Department Streams
               </h2>

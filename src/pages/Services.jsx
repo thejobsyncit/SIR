@@ -174,11 +174,6 @@ export const Services = () => {
       
       {/* Header Section */}
       <div className="text-center space-y-3 max-w-3xl mx-auto">
-        <div className="inline-flex items-center gap-2 bg-gold-500/10 text-gold-600 dark:text-gold-400 text-xs font-bold px-3.5 py-1 rounded-full uppercase tracking-wider border border-gold-500/20">
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>Academic Advisory & Global Consulting</span>
-        </div>
-
         <h1 className="font-serif text-3xl sm:text-5xl font-extrabold text-navy-900 dark:text-white tracking-tight">
           Academic Advisory & International Consulting Services
         </h1>
@@ -193,15 +188,6 @@ export const Services = () => {
 
         <div className="pt-2 flex flex-wrap justify-center gap-3">
           <button
-            onClick={() => navigateTo('education')}
-            className="px-4 py-2 bg-gold-500/10 border border-gold-500/30 hover:bg-gold-500/20 text-gold-700 dark:text-gold-400 font-bold text-xs rounded-xl transition flex items-center gap-2 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 cursor-pointer"
-            aria-label="Explore Dedicated Academic and Education Advisory Directory"
-          >
-            <span>🎓 Explore Academic Advisory Directory</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-
-          <button
             onClick={() => navigateTo('contact')}
             className="px-4 py-2 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 cursor-pointer"
             aria-label="Direct Consultation Request"
@@ -211,91 +197,6 @@ export const Services = () => {
           </button>
         </div>
       </div>
-
-      {/* Search & Category Filter Controls */}
-      <ScrollReveal>
-        <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 sm:p-5 rounded-2xl shadow-glass space-y-4">
-          <div className="flex flex-col md:flex-row gap-3 items-center justify-between">
-            {/* Search Input */}
-            <div className="relative w-full md:max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search services (e.g. International, Admissions, IELTS, Career)..."
-                className="w-full pl-10 pr-9 py-2.5 bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-700 text-slate-800 dark:text-slate-200 text-xs rounded-xl focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
-                aria-label="Search services"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white transition cursor-pointer"
-                  aria-label="Clear search text"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {/* Results Count & Reset */}
-            <div className="flex items-center gap-3 w-full md:w-auto justify-between md:justify-end text-xs">
-              <span className="text-slate-500 font-medium">
-                Showing <strong className="text-navy-900 dark:text-white font-mono">{filteredServices.length}</strong> of {SERVICES_LIST.length} services
-              </span>
-              {(searchQuery || selectedCategory !== 'All') && (
-                <button
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSelectedCategory('All');
-                  }}
-                  className="text-gold-600 dark:text-gold-400 hover:underline font-bold text-xs cursor-pointer"
-                >
-                  Reset All Filters
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Category Navigation Pills */}
-          <div 
-            className="flex flex-wrap justify-center sm:justify-start gap-2 pt-2 border-t border-slate-100 dark:border-navy-800" 
-            role="tablist" 
-            aria-label="Service category filters"
-          >
-            {categories.map((cat) => {
-              const count = categoryCounts[cat] || 0;
-              const isSelected = selectedCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  role="tab"
-                  aria-selected={isSelected}
-                  aria-controls="services-grid"
-                  id={`tab-${cat.toLowerCase().replace(/[^a-z0-9]/g, '-')}`}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 cursor-pointer ${
-                    isSelected
-                      ? 'bg-gold-shimmer text-navy-950 shadow-gold-glow'
-                      : 'bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-slate-700 dark:text-slate-300 hover:border-gold-500/60'
-                  }`}
-                >
-                  <span>{cat}</span>
-                  <span 
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
-                      isSelected 
-                        ? 'bg-navy-950/15 text-navy-950 font-bold' 
-                        : 'bg-slate-200 dark:bg-navy-800 text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </ScrollReveal>
 
       {/* Services Grid or Empty State */}
       <ScrollReveal>
@@ -349,20 +250,6 @@ export const Services = () => {
                     <div className="flex items-center justify-between gap-3">
                       <div className="w-12 h-12 rounded-xl bg-gold-500/10 dark:bg-gold-500/15 border border-gold-500/25 flex items-center justify-center text-gold-600 dark:text-gold-400 group-hover:bg-gold-500 group-hover:text-slate-900 dark:group-hover:text-navy-950 transition-colors duration-300 shadow-sm shrink-0">
                         <ServiceIcon className="w-6 h-6" />
-                      </div>
-
-                      <div className="flex flex-col items-end gap-1">
-                        <div className="flex items-center gap-1.5">
-                          {srv.badge && (
-                            <span className="bg-gold-500/10 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2 py-0.5 rounded-full border border-gold-500/20 uppercase tracking-wider font-mono">
-                              {srv.badge}
-                            </span>
-                          )}
-                          <span className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-extrabold px-2 py-0.5 rounded-full uppercase border border-emerald-500/30">
-                            ✨ Core
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-medium">#{srv.id}</span>
                       </div>
                     </div>
                     

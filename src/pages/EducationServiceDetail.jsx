@@ -507,9 +507,6 @@ export const EducationServiceDetail = ({ serviceId }) => {
         <ScrollReveal>
           <div id="workflow-section" className="space-y-8 scroll-mt-24">
             <div className="text-center space-y-2 max-w-2xl mx-auto">
-              <span className="bg-gold-500/10 text-gold-600 dark:text-gold-400 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">
-                {isCareerGuidance ? 'YOUR ACADEMIC JOURNEY' : 'Advisory Methodology'}
-              </span>
               <h2 className="font-serif text-2xl sm:text-3xl font-extrabold text-navy-900 dark:text-white">
                 {isCareerGuidance ? 'How Career Guidance Works' : 'How the Process Works'}
               </h2>

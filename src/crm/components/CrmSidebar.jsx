@@ -259,6 +259,7 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
   const hrLeadMenuItems = [
     { id: 'hr-overview', label: 'Dashboard Overview', icon: LayoutDashboard },
     { id: 'hr-tasks', label: 'HR Task Assignment', icon: CheckSquare },
+    { id: 'vacancies', label: 'Job & Vacancy Management', icon: Briefcase },
     { id: 'hr-interview-assign', label: 'Interview Assign', icon: UserCheck },
     { id: 'hr-attendance', label: 'Attendance Oversight', icon: Clock },
     { id: 'my-attendance', label: 'My Attendance', icon: CalendarCheck },
