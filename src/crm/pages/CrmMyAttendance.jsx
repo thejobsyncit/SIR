@@ -290,7 +290,7 @@ const generateFallbackAttendanceDashboard = (employee, selectedMonth, attendance
 };
 
 export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
-  const { currentRole: contextRole, user, crmToken, setCrmToken, authTokenLoading, logout, syncAttendanceNotifications, attendancePunch, setActiveModule } = useCrm();
+  const { currentRole: contextRole, user, crmToken, setCrmToken, authTokenLoading, logout, syncAttendanceNotifications, attendancePunch, autoLogoutNotice: ctxAutoLogoutNotice, dismissAutoLogoutNotice, setActiveModule } = useCrm();
   const currentRole = roleProp || contextRole || user?.role || '';
   const isHrLead =
     currentRole === 'HR Lead' ||
@@ -794,6 +794,30 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
         </div>
       )}
 
+
+      {/* Auto-Logout at 12:00 AM Notice */}
+      {(dashboardData?.autoLogoutNotice || ctxAutoLogoutNotice) && (
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 rounded-xl p-4 text-sm text-amber-900 dark:text-amber-200 flex items-start justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-amber-950 dark:text-amber-100">Auto-Logged Out at 12:00 AM IST</p>
+              <p className="text-xs text-amber-800 dark:text-amber-200/90 mt-0.5">
+                {(dashboardData?.autoLogoutNotice || ctxAutoLogoutNotice)?.message}
+              </p>
+            </div>
+          </div>
+          {dismissAutoLogoutNotice && (
+            <button
+              type="button"
+              onClick={dismissAutoLogoutNotice}
+              className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg bg-amber-200/70 hover:bg-amber-300/80 dark:bg-amber-800/60 dark:hover:bg-amber-700/70 text-amber-950 dark:text-amber-100 transition"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Feedback Banner / Auth Waiting State */}
       {!crmToken && (

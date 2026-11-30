@@ -1253,6 +1253,16 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
               </div>
             </div>
           </div>
+
+          {attendanceToday?.autoLogoutNotice && (
+            <div className="mt-3 rounded-xl p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Auto-Logged Out at 12:00 AM IST: </span>
+                <span>{attendanceToday.autoLogoutNotice.message}</span>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

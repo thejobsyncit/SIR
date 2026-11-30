@@ -11,7 +11,9 @@ import {
   getCompanyDateTimeParts,
   addDaysToDateStr,
   resolveCheckInWorkDate,
-  buildAttendanceDataset
+  buildAttendanceDataset,
+  autoCloseMidnightSessionsForEmployee,
+  getRecentAutoLogoutNotice
 } from './attendanceService.js';
 import { resolveEmployeeShiftForDate } from '../routes/attendanceRoutes.js';
 import { resolveShiftForDate, getCurrentIstDateStr, filterAssignmentsForEmployee } from './shiftService.js';
@@ -155,6 +157,8 @@ const buildAttendanceSummary = async (db, employee, now) => {
   const todayWorkDate = resolveCheckInWorkDate(nowParts, effectiveShift);
   const queryStart = addDaysToDateStr(todayWorkDate, -2);
   const queryEnd = addDaysToDateStr(nowParts.dateStr, 1);
+
+  await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, effectiveShift);
 
   const [allEmpRecords, allHolidays, leaveRequests, allEmpBreaks, allEmpReports] = await Promise.all([
     db.all(
@@ -347,6 +351,7 @@ const buildAttendanceSummary = async (db, employee, now) => {
       remainingShiftMinutes,
       remainingShiftLabel,
       shiftEndAtIso,
+      autoLogoutNotice: getRecentAutoLogoutNotice(allEmpRecords, nowParts.dateStr),
       dailyReport: todayReport
         ? {
             hasSubmitted: true,

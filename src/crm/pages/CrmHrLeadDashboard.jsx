@@ -1307,12 +1307,12 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
       });
       if (res.ok) {
         const rawText = await res.text();
-      let data = null;
-      try {
-        data = JSON.parse(rawText);
-      } catch (_) {
-        data = { success: false, message: `Server returned status ${res.status}. Please retry.` };
-      }
+        let data = null;
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          data = { success: false, message: `Server returned status ${res.status}. Please retry.` };
+        }
         if (reqSeq !== announcementsReqSeqRef.current) return;
         if (data?.success && Array.isArray(data.announcements)) {
           setCompanyAnnouncements(data.announcements);
@@ -1881,25 +1881,40 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
           : Promise.resolve(null)
       ]);
 
+      const myEmailLower = String(user?.email || currentEmployee?.email || '').toLowerCase().trim();
+      const myEmpIdLower = String(user?.employeeId || user?.id || currentEmployee?.employeeId || currentEmployee?.id || '').toLowerCase().trim();
+      let myShiftsMatchedSelf = true;
+
       if (myShiftsRes && myShiftsRes.ok) {
         const myShiftsJson = await myShiftsRes.json().catch(() => null);
         if (myShiftsJson?.success && Array.isArray(myShiftsJson.days)) {
-          const nextMap = {};
-          myShiftsJson.days.forEach((d) => {
-            if (d?.date) nextMap[d.date] = d;
-          });
-          setMyMonthlyShiftsMap(nextMap);
+          const respEmpId = String(myShiftsJson.employeeId || '').toLowerCase().trim();
+          const respEmail = String(myShiftsJson.employeeEmail || '').toLowerCase().trim();
+          const matchesMe =
+            (!myEmpIdLower && !myEmailLower) ||
+            (myEmpIdLower && respEmpId === myEmpIdLower) ||
+            (myEmailLower && respEmail === myEmailLower);
+          if (matchesMe) {
+            const nextMap = {};
+            myShiftsJson.days.forEach((d) => {
+              if (d?.date) nextMap[d.date] = d;
+            });
+            setMyMonthlyShiftsMap(nextMap);
+          } else {
+            myShiftsMatchedSelf = false;
+          }
         }
+      } else if (readOnlyMode && myShiftsRes && !myShiftsRes.ok) {
+        myShiftsMatchedSelf = false;
       }
 
       if (rosterRes.ok) {
         const rosterJson = await rosterRes.json();
         if (rosterJson?.success && Array.isArray(rosterJson.employees)) {
-          const myEmailLower = String(user?.email || currentEmployee?.email || '').toLowerCase().trim();
           const hasSelfInRoster = !readOnlyMode || !myEmailLower || rosterJson.employees.some(
             (e) => String(e.email || '').toLowerCase().trim() === myEmailLower
           );
-          if (!hasSelfInRoster && myEmailLower) {
+          if ((!hasSelfInRoster || !myShiftsMatchedSelf) && (myEmailLower || myEmpIdLower)) {
             // Self-heal stale crmToken belonging to a different HR Operations user
             try {
               const healTokRes = await fetch('/api/crm/auth/preview-token', {
@@ -1921,10 +1936,23 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                   }
                 } catch (_) { }
                 const healHeaders = { ...headers, Authorization: `Bearer ${healTokJson.token}` };
-                const [hRoster, hAssign] = await Promise.all([
+                const [hRoster, hAssign, hMyShifts] = await Promise.all([
                   fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers: healHeaders }),
-                  fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers: healHeaders })
+                  fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers: healHeaders }),
+                  readOnlyMode
+                    ? fetch(`/api/hr-ops/shifts/me?month=${visibleMonthStr}`, { cache: 'no-store', headers: healHeaders })
+                    : Promise.resolve(null)
                 ]);
+                if (hMyShifts && hMyShifts.ok) {
+                  const hMyJson = await hMyShifts.json().catch(() => null);
+                  if (hMyJson?.success && Array.isArray(hMyJson.days)) {
+                    const nextMap = {};
+                    hMyJson.days.forEach((d) => {
+                      if (d?.date) nextMap[d.date] = d;
+                    });
+                    setMyMonthlyShiftsMap(nextMap);
+                  }
+                }
                 if (hRoster.ok) {
                   const hRosterJson = await hRoster.json();
                   if (hRosterJson?.success && Array.isArray(hRosterJson.employees)) {
@@ -4613,17 +4641,16 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                       <Globe className="w-3 h-3 text-slate-400" />
                       <span>{selectedAnnouncementForModal.target_audience}</span>
                     </span>
-                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                      selectedAnnouncementForModal.isDeleted || selectedAnnouncementForModal.status === 'Deleted'
-                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600'
-                        : selectedAnnouncementForModal.status === 'Published'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                          : selectedAnnouncementForModal.status === 'Expired'
-                            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                            : selectedAnnouncementForModal.status === 'Scheduled'
-                              ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
-                              : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                    }`}>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${selectedAnnouncementForModal.isDeleted || selectedAnnouncementForModal.status === 'Deleted'
+                      ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600'
+                      : selectedAnnouncementForModal.status === 'Published'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : selectedAnnouncementForModal.status === 'Expired'
+                          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                          : selectedAnnouncementForModal.status === 'Scheduled'
+                            ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      }`}>
                       {selectedAnnouncementForModal.isDeleted || selectedAnnouncementForModal.status === 'Deleted' ? 'Deleted' : selectedAnnouncementForModal.status}
                     </span>
                   </div>
@@ -5826,16 +5853,16 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                               const apiDay = readOnlyMode ? myMonthlyShiftsMap[day.iso] : null;
                               const s = apiDay
                                 ? {
-                                    id: apiDay.shiftId,
-                                    name: apiDay.name,
-                                    shiftName: apiDay.name,
-                                    scheduledLoginTime: apiDay.scheduledLoginTime,
-                                    scheduledLogoutTime: apiDay.scheduledLogoutTime,
-                                    isOff: apiDay.isOff,
-                                    isOverride: apiDay.source === 'assigned',
-                                    source: apiDay.source,
-                                    frequency: apiDay.frequency
-                                  }
+                                  id: apiDay.shiftId,
+                                  name: apiDay.name,
+                                  shiftName: apiDay.name,
+                                  scheduledLoginTime: apiDay.scheduledLoginTime,
+                                  scheduledLogoutTime: apiDay.scheduledLogoutTime,
+                                  isOff: apiDay.isOff,
+                                  isOverride: apiDay.source === 'assigned',
+                                  source: apiDay.source,
+                                  frequency: apiDay.frequency
+                                }
                                 : resolveShiftForEmpAndDate(selectedEmp, day.iso);
                               const isAssignedBadge = s.source === 'assigned' || s.isOverride;
                               dayContent = (
@@ -5947,8 +5974,8 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                                   } ${isToday
                                     ? 'ring-1 ring-inset ring-amber-400 bg-amber-50/25 dark:bg-amber-950/20'
                                     : isSelectedDate
-                                    ? 'ring-1 ring-inset ring-amber-500 bg-amber-50/10'
-                                    : ''
+                                      ? 'ring-1 ring-inset ring-amber-500 bg-amber-50/10'
+                                      : ''
                                   }`}
                               >
                                 <div className="flex items-center justify-between mb-1">
@@ -5998,15 +6025,15 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                         const apiSelected = myMonthlyShiftsMap[monthlyActiveDateStr];
                         const myShift = apiSelected
                           ? {
-                              shiftName: apiSelected.name,
-                              name: apiSelected.name,
-                              scheduledLoginTime: apiSelected.scheduledLoginTime,
-                              scheduledLogoutTime: apiSelected.scheduledLogoutTime,
-                              isOff: apiSelected.isOff,
-                              isOverride: apiSelected.source === 'assigned',
-                              source: apiSelected.source,
-                              frequency: apiSelected.frequency
-                            }
+                            shiftName: apiSelected.name,
+                            name: apiSelected.name,
+                            scheduledLoginTime: apiSelected.scheduledLoginTime,
+                            scheduledLogoutTime: apiSelected.scheduledLogoutTime,
+                            isOff: apiSelected.isOff,
+                            isOverride: apiSelected.source === 'assigned',
+                            source: apiSelected.source,
+                            frequency: apiSelected.frequency
+                          }
                           : (myEmp ? resolveShiftForEmpAndDate(myEmp, monthlyActiveDateStr) : null);
                         const myDayTasks = (assignedTasksForCalendar || []).filter((t) => {
                           const d = (t.dueDate || '').slice(0, 10);

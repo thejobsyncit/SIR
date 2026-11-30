@@ -1124,7 +1124,7 @@ export const CrmProvider = ({ children }) => {
         body: JSON.stringify({
           targetRole: currentRole,
           targetEmail: user?.email,
-          employeeId: user?.id
+          employeeId: user?.employeeId || user?.id
         })
       })
         .then((r) => r.json())
@@ -1185,6 +1185,9 @@ export const CrmProvider = ({ children }) => {
     })
       .then((r) => r.json())
       .then((data) => {
+        if (data?.autoLogoutNotice) {
+          setAutoLogoutNotice(data.autoLogoutNotice);
+        }
         if (data?.success && data.attendance && data.attendance.checkInAt && !data.attendance.checkOutAt) {
           const att = data.attendance;
           const sIn = new Date(att.checkInAt);
@@ -1243,6 +1246,9 @@ export const CrmProvider = ({ children }) => {
   const getAttendanceTodayDateStr = () =>
     new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
+  const [autoLogoutNotice, setAutoLogoutNotice] = useState(null);
+  const dismissAutoLogoutNotice = () => setAutoLogoutNotice(null);
+
   const [attendancePunch, setAttendancePunch] = useState(() => {
     const today = getAttendanceTodayDateStr();
     try {
@@ -1288,8 +1294,33 @@ export const CrmProvider = ({ children }) => {
   // Live timer ticker effect (1 second)
   useEffect(() => {
     const interval = setInterval(() => {
+      const todayIst = getAttendanceTodayDateStr();
       setAttendancePunch(prev => {
         if (!prev || !prev.checkInAt || prev.checkOutAt) return prev;
+        if (prev.workDate && prev.workDate < todayIst) {
+          const midnightIso = new Date(`${todayIst}T00:00:00+05:30`).toISOString();
+          setAutoLogoutNotice({
+            id: `local-${prev.workDate}`,
+            workDate: prev.workDate,
+            nextDayStr: todayIst,
+            checkOutAt: midnightIso,
+            message: `Your session on ${prev.workDate} was automatically logged out at 12:00 AM IST (${todayIst}) because you did not log out.`
+          });
+          return {
+            ...prev,
+            status: 'Not Checked In',
+            checkInAt: null,
+            checkOutAt: null,
+            checkInFormatted: null,
+            checkOutFormatted: null,
+            isOnBreak: false,
+            breakType: null,
+            breakStartedAt: null,
+            workDate: todayIst,
+            liveWorkedSeconds: 0,
+            liveBreakSeconds: 0
+          };
+        }
         if (prev.isOnBreak && prev.breakStartedAt) {
           const breakSecs = Math.max(0, Math.floor((Date.now() - new Date(prev.breakStartedAt).getTime()) / 1000));
           return { ...prev, liveBreakSeconds: breakSecs };
@@ -2313,7 +2344,10 @@ export const CrmProvider = ({ children }) => {
     };
 
     const persona = ROLE_PERSONAS[newRole] || { id: 'EMP-001', name: newRole, email: `${newRole.toLowerCase().replace(/\s+/g, '.')}@revivalinternational.com` };
-    const updatedUser = { ...user, ...persona, role: newRole };
+    const preserveOwnHrOpsIdentity = newRole === 'HR Operations' && user?.role === 'HR Operations' && user?.email;
+    const updatedUser = preserveOwnHrOpsIdentity
+      ? { ...user, role: newRole }
+      : { ...user, ...persona, role: newRole };
     setUser(updatedUser);
 
     setLateApprovalGate(null);
@@ -2750,6 +2784,8 @@ export const CrmProvider = ({ children }) => {
         user,
         currentEmployee,
         attendancePunch,
+        autoLogoutNotice,
+        dismissAutoLogoutNotice,
         clockIn,
         startBreak,
         endBreak,

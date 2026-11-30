@@ -10,7 +10,9 @@ import {
   computeCheckOutMetrics,
   formatMinutesDuration,
   resolveRegularizationTimestamps,
-  buildAttendanceDataset
+  buildAttendanceDataset,
+  autoCloseMidnightSessionsForEmployee,
+  getRecentAutoLogoutNotice
 } from '../services/attendanceService.js';
 import {
   resolveShiftForDate,
@@ -882,17 +884,23 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     try {
       const db = await getDb();
       const employee = req.authEmployee;
-      const activeAttendance = await db.get(
-        `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
+      const now = new Date();
+      await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now);
+      const empRecs = await db.all(
+        `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
         [employee.employeeId]
       );
+      const todayIst = getCompanyDateTimeParts(now).dateStr;
+      const activeAttendance = (empRecs || []).find((r) => !r.checkOutAt) || null;
+      const autoLogoutNotice = getRecentAutoLogoutNotice(empRecs, todayIst);
       res.json({
         success: true,
         employee,
-        attendance: activeAttendance || null
+        attendance: activeAttendance || null,
+        autoLogoutNotice
       });
     } catch (_) {
-      res.json({ success: true, employee: req.authEmployee, attendance: null });
+      res.json({ success: true, employee: req.authEmployee, attendance: null, autoLogoutNotice: null });
     }
   });
 
@@ -983,6 +991,8 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         });
       }
 
+      await autoCloseMidnightSessionsForEmployee(db, targetEmp.employeeId, new Date());
+
       const activeAttendance = await db.get(
         `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
         [targetEmp.employeeId]
@@ -1049,6 +1059,8 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         return res.status(404).json({ success: false, message: `No active employee found for role ${targetRole || 'default'}.` });
       }
 
+      await autoCloseMidnightSessionsForEmployee(db, targetEmp.employeeId, new Date());
+
       const activeAttendance = await db.get(
         `SELECT * FROM attendance_records WHERE employeeId = ? AND checkOutAt IS NULL ORDER BY checkInAt DESC LIMIT 1`,
         [targetEmp.employeeId]
@@ -1107,6 +1119,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const queryMaxDate = endDateStr > currMonthEnd ? endDateStr : currMonthEnd;
 
       const minQueryDate = addDaysToDateStr(queryMinDate, -1);
+      await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
       const [allEmpRecords, allEmpBreaks, allHolidays, leaveRequests] = await Promise.all([
         db.all(
           `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
@@ -1199,6 +1212,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const missingCheckoutRecords = (allEmpRecords || [])
         .filter((r) => r.status === 'Missing Checkout')
         .sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')));
+      const autoLogoutNotice = getRecentAutoLogoutNotice(allEmpRecords, nowParts.dateStr);
 
       res.json({
         success: true,
@@ -1208,6 +1222,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           serverNowIso: now.toISOString(),
           todayDate: nowParts.dateStr,
           activeShift: shiftConfig,
+          autoLogoutNotice,
           today: {
             record: todayRecordRaw
               ? {
@@ -1293,6 +1308,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
 
         const now = new Date();
         const nowParts = getCompanyDateTimeParts(now);
+        await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
         const workDate = resolveCheckInWorkDate(nowParts, shiftConfig);
 
         const existingSameShift = await db.get(
@@ -3872,6 +3888,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         month: requestedMonth,
         todayDate: todayIst,
         employeeId: empId,
+        employeeEmail: employee.email || null,
         employeeName: employee.name,
         days
       });
