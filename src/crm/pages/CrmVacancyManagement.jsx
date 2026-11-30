@@ -21,8 +21,8 @@ const EMPTY_VACANCY_FORM = {
 };
 
 const mapJobToVacancy = (j) => {
-  const country = j.country || (/india/i.test(j.location || '') ? 'India' : 'UAE');
-  const isDomestic = /india/i.test(country) || /india/i.test(j.location || '');
+  const country = j.country || (j.hiringScope === 'Domestic' || /india/i.test(j.location || '') ? 'India' : 'UAE');
+  const isDomestic = j.hiringScope === 'Domestic' || /india/i.test(country) || /india/i.test(j.location || '');
   const skillsArr = Array.isArray(j.skills)
     ? j.skills
     : (typeof j.skills === 'string' && j.skills.trim()
@@ -100,6 +100,9 @@ export const CrmVacancyManagement = () => {
 
   useEffect(() => {
     loadVacancies();
+    const onJobsUpdate = () => loadVacancies(true);
+    window.addEventListener('sir-jobs-updated', onJobsUpdate);
+    return () => window.removeEventListener('sir-jobs-updated', onJobsUpdate);
   }, [loadVacancies]);
 
   const openCreateModal = () => {
@@ -143,6 +146,8 @@ export const CrmVacancyManagement = () => {
       company: formState.company.trim(),
       location: formState.location.trim(),
       country,
+      hiringScope: formState.type,
+      type: formState.type,
       category: formState.department.trim() || 'General',
       vacancies: String(Number(formState.openings) || 1),
       experience: formState.experience.trim() || '3-5 Years',
@@ -164,6 +169,7 @@ export const CrmVacancyManagement = () => {
       if (!res.ok || !json.success) {
         throw new Error(json.message || 'Failed to save vacancy.');
       }
+      window.dispatchEvent(new Event('sir-jobs-updated'));
       setModalOpen(false);
       await loadVacancies(true);
       showToast(editingId ? `✓ Vacancy "${payload.title}" updated!` : `✓ Vacancy "${payload.title}" published!`);

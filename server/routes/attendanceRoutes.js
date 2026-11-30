@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { DEFAULT_CRM_EMPLOYEES } from '../database.js';
 import {
   COMPANY_TIMEZONE,
   getCompanyDateTimeParts,
@@ -2356,17 +2357,19 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           (e.email && e.email.toLowerCase() === cleanEmail) ||
           (e.altEmail && e.altEmail.toLowerCase() === cleanEmail)
         );
-        const empId = def?.employeeId || reqEmpId || `REV-EMP-${Math.floor(100 + Math.random() * 900)}`;
-        const empName = def?.name || reqName || cleanEmail.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-        const empRole = def?.role || reqRole || 'Staff';
-        const empDept = def?.department || reqDept || 'Operations';
-        const newId = makeId('emp');
-        await db.run(
-          `INSERT OR IGNORE INTO employees (id, employeeId, name, email, altEmail, phone, role, department, password, status, shiftId)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', 'SHIFT-GENERAL')`,
-          [newId, empId, empName, cleanEmail, def?.altEmail ? def.altEmail.toLowerCase() : null, def?.phone || '', empRole, empDept, password]
-        );
-        employee = await db.get('SELECT * FROM employees WHERE LOWER(email) = ? OR LOWER(altEmail) = ?', [cleanEmail, cleanEmail]);
+        if (def) {
+          const empId = def.employeeId || reqEmpId || `REV-EMP-${Math.floor(100 + Math.random() * 900)}`;
+          const empName = def.name || reqName || cleanEmail.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+          const empRole = def.role || reqRole || 'Staff';
+          const empDept = def.department || reqDept || 'Operations';
+          const newId = makeId('emp');
+          await db.run(
+            `INSERT OR IGNORE INTO employees (id, employeeId, name, email, altEmail, phone, role, department, password, status, shiftId)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', 'SHIFT-GENERAL')`,
+            [newId, empId, empName, cleanEmail, def.altEmail ? def.altEmail.toLowerCase() : null, def.phone || '', empRole, empDept, def.password || password]
+          );
+          employee = await db.get('SELECT * FROM employees WHERE LOWER(email) = ? OR LOWER(altEmail) = ?', [cleanEmail, cleanEmail]);
+        }
       }
 
       if (!employee) {
@@ -3486,12 +3489,19 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const lateCount = unifiedRegister.filter((r) => r.late).length;
       const leaveCount = unifiedRegister.filter((r) => r.status === 'On Leave').length;
       const pendingApprovalCount = unifiedRegister.filter((r) => r.lateApprovalStatus === 'PENDING').length;
-      const absentCount = unifiedRegister.filter((r) => r.status === 'Absent' || r.status === 'Not Clocked In' || r.status === 'Not Checked In').length;
+      const notCheckedInCount = unifiedRegister.filter((r) => r.status === 'Not Clocked In' || r.status === 'Not Checked In').length;
+      const absentCount = unifiedRegister.filter((r) => r.status === 'Absent').length;
+      const checkedOutCount = unifiedRegister.filter((r) => r.status === 'Checked Out').length;
+      const liveCount = unifiedRegister.filter((r) => r.isLive).length;
+      const departments = [...new Set(unifiedRegister.map((r) => String(r.department || '').trim()).filter(Boolean))].sort();
+      const roles = [...new Set(unifiedRegister.map((r) => String(r.role || '').trim()).filter(Boolean))].sort();
 
       res.json({
         success: true,
         date: todayDateStr,
         register: unifiedRegister,
+        departments,
+        roles,
         recordedDates,
         stats: {
           totalWorkforce: unifiedRegister.length,
@@ -3500,7 +3510,10 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           lateCount,
           leaveCount,
           pendingApprovalCount,
-          absentCount
+          absentCount,
+          notCheckedInCount,
+          checkedOutCount,
+          liveCount
         }
       });
     } catch (err) {
@@ -3561,6 +3574,337 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     } catch (err) {
       console.error('Failed to update attendance record:', err);
       res.status(500).json({ success: false, message: 'Failed to update attendance record.' });
+    }
+  });
+
+  // Super Admin / Leadership: Individual Employee Attendance Details & Timeline
+  app.get('/api/hr-ops/attendance/employee/:employeeId/history', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      const db = await getDb();
+      await Promise.all([
+        refreshAttendanceTables(db, ['attendance_records', 'attendance_breaks', 'employee_leave_requests'], 0),
+        refreshAttendanceTables(db, ['employees', 'employee_shift_assignments', 'shift_configs', 'company_holidays'], 10000)
+      ]);
+
+      const rawId = decodeURIComponent(req.params.employeeId || '').trim();
+      const allEmps = await db.all(`SELECT * FROM employees`).catch(() => []);
+      const emp = (allEmps || []).find(
+        (e) =>
+          e.employeeId === rawId ||
+          e.id === rawId ||
+          (rawId && e.email && String(e.email).toLowerCase() === rawId.toLowerCase())
+      );
+
+      if (!emp) {
+        return res.status(404).json({ success: false, message: `Employee "${rawId}" not found.` });
+      }
+
+      const now = new Date();
+      const nowParts = getCompanyDateTimeParts(now);
+      const anchorDateStr = /^\d{4}-\d{2}-\d{2}$/.test(req.query?.date || '')
+        ? req.query.date
+        : nowParts.dateStr;
+      const range = String(req.query?.range || 'month').toLowerCase();
+
+      const shiftConfig = await getEmployeeShift(db, emp);
+      const empIdKey = emp.employeeId || emp.id;
+
+      const [allEmpRecords, allEmpBreaks, allHolidays, allLeaves] = await Promise.all([
+        db.all(`SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC, checkInAt DESC`, [empIdKey]).catch(() => []),
+        db.all(`SELECT * FROM attendance_breaks WHERE employeeId = ?`, [empIdKey]).catch(() => []),
+        db.all(`SELECT * FROM company_holidays ORDER BY holidayDate ASC`).catch(() => []),
+        db.all(`SELECT * FROM employee_leave_requests WHERE employeeId = ? ORDER BY startDate DESC`, [empIdKey]).catch(() => [])
+      ]);
+
+      let startDateStr = `${anchorDateStr.slice(0, 7)}-01`;
+      let endDateStr = anchorDateStr;
+
+      if (range === 'day') {
+        startDateStr = anchorDateStr;
+        endDateStr = anchorDateStr;
+      } else if (range === 'week') {
+        const d = new Date(`${anchorDateStr}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() - 6);
+        startDateStr = d.toISOString().slice(0, 10);
+        endDateStr = anchorDateStr;
+      } else if (range === 'overall') {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(req.query?.startDate || '') && /^\d{4}-\d{2}-\d{2}$/.test(req.query?.endDate || '')) {
+          startDateStr = req.query.startDate;
+          endDateStr = req.query.endDate;
+        } else {
+          const earliestRec = (allEmpRecords || [])
+            .map((r) => String(r.workDate || '').slice(0, 10))
+            .filter(Boolean)
+            .sort()[0];
+          const default30 = new Date(`${anchorDateStr}T00:00:00Z`);
+          default30.setUTCDate(default30.getUTCDate() - 29);
+          const minAllowed = default30.toISOString().slice(0, 10);
+          startDateStr = earliestRec && earliestRec < minAllowed ? earliestRec : minAllowed;
+          endDateStr = anchorDateStr;
+        }
+      } else {
+        const [yr, mo] = anchorDateStr.split('-').map(Number);
+        const lastDay = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
+        startDateStr = `${anchorDateStr.slice(0, 7)}-01`;
+        endDateStr = anchorDateStr <= lastDay ? (nowParts.dateStr < lastDay && anchorDateStr.slice(0, 7) === nowParts.dateStr.slice(0, 7) ? nowParts.dateStr : lastDay) : lastDay;
+      }
+
+      if (startDateStr > endDateStr) startDateStr = endDateStr;
+
+      const dbRecords = (allEmpRecords || []).filter(
+        (r) => r.workDate >= startDateStr && r.workDate <= endDateStr
+      );
+      const recordIdSet = new Set(dbRecords.map((r) => r.id));
+      const breaksByAttendanceId = {};
+      for (const b of allEmpBreaks || []) {
+        if (!recordIdSet.has(b.attendanceId)) continue;
+        if (!breaksByAttendanceId[b.attendanceId]) breaksByAttendanceId[b.attendanceId] = [];
+        breaksByAttendanceId[b.attendanceId].push(b);
+      }
+
+      const holidays = (allHolidays || []).filter(
+        (h) => h.holidayDate >= startDateStr && h.holidayDate <= endDateStr
+      );
+
+      const dataset = buildAttendanceDataset({
+        employee: emp,
+        shiftConfig,
+        dbRecords,
+        breaksByAttendanceId,
+        holidays,
+        leaveRequests: allLeaves || [],
+        startDateStr,
+        endDateStr,
+        now
+      });
+
+      const formatIstTime = (isoOrTime) => {
+        if (!isoOrTime) return '—';
+        try {
+          return new Date(isoOrTime).toLocaleTimeString('en-US', {
+            timeZone: COMPANY_TIMEZONE,
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+          });
+        } catch {
+          return String(isoOrTime);
+        }
+      };
+
+      const history = [...(dataset.days || [])]
+        .reverse()
+        .map((d) => {
+          const checkInDisp = d.checkInFormatted || formatIstTime(d.checkInAt);
+          const checkOutDisp = d.checkOutFormatted || (d.checkOutAt ? formatIstTime(d.checkOutAt) : (d.hasRealRecord && ['In Progress', 'Late'].includes(d.status) ? 'Active' : '—'));
+          const loggedHours = d.netWorkMinutes > 0
+            ? formatMinutesDuration(d.netWorkMinutes)
+            : (d.hasRealRecord && d.checkInAt && !d.checkOutAt && d.date === nowParts.dateStr
+              ? formatMinutesDuration(Math.max(0, Math.round((now.getTime() - new Date(d.checkInAt).getTime()) / 60000)))
+              : '—');
+          const punctuality = d.lateMinutes > 0
+            ? `Late (${d.lateMinutes}m)`
+            : (d.hasRealRecord ? 'On Time' : (d.status === 'Weekly Off' || d.status === 'Holiday' ? 'Scheduled Off' : '—'));
+          return {
+            date: d.date,
+            day: d.day,
+            shift: d.shiftName || shiftConfig.name,
+            shiftTiming: d.shiftTiming || `${shiftConfig.startTime} - ${shiftConfig.endTime}`,
+            checkIn: checkInDisp,
+            checkOut: checkOutDisp,
+            loggedHours,
+            status: d.status,
+            punctuality
+          };
+        });
+
+      const presentDays = dataset.summary?.presentDays || 0;
+      const absentDays = dataset.summary?.absentDays || 0;
+      const lateDays = dataset.summary?.lateArrivals || 0;
+      const leaveDays = dataset.summary?.leaveDays || 0;
+      const missingCheckoutDays = dataset.summary?.missingCheckoutDays || 0;
+      const totalWorkingDays = presentDays + absentDays + missingCheckoutDays + leaveDays;
+      const punctualityPercentage = presentDays > 0
+        ? Math.max(0, Math.round(((presentDays - lateDays) / presentDays) * 100))
+        : 100;
+
+      res.json({
+        success: true,
+        employee: sanitizeEmployee(emp),
+        startDate: startDateStr,
+        endDate: endDateStr,
+        summary: {
+          totalWorkingDays,
+          presentDays,
+          absentDays,
+          lateDays,
+          leaveDays,
+          totalLoggedHours: dataset.workingHours?.monthlyTotalFormatted || '0h 00m',
+          averageWorkingHours: dataset.workingHours?.avgDailyFormatted || '0h 00m',
+          punctualityPercentage,
+          attendancePercentage: dataset.summary?.attendancePercentage ?? 100
+        },
+        history
+      });
+    } catch (err) {
+      console.error('Failed to fetch employee attendance history:', err);
+      res.status(500).json({ success: false, message: 'Failed to load employee attendance history.' });
+    }
+  });
+
+  // Super Admin / Leadership: Shift Roster compatibility endpoint for Attendance Management Tab 3
+  app.get('/api/hr-ops/attendance/shift-roster', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const db = await getDb();
+      await refreshAttendanceTables(db, ['employees', 'employee_shift_assignments', 'shift_configs'], 5000);
+      const allEmps = await db.all(`SELECT * FROM employees WHERE LOWER(COALESCE(status, 'Active')) != 'inactive'`).catch(() => []);
+      const rosterShifts = [
+        { id: 'SHIFT-GENERAL', name: 'General Day Shift', startTime: '09:00', endTime: '18:00', workingDays: 'Mon - Sat', weeklyOff: 'Sunday' },
+        { id: 'SHIFT-MORNING', name: 'Early Morning Shift', startTime: '08:00', endTime: '16:30', workingDays: 'Mon - Sat', weeklyOff: 'Sunday' },
+        { id: 'SHIFT-UK-ME', name: 'UK & Middle East Overlap', startTime: '13:00', endTime: '21:30', workingDays: 'Mon - Sat', weeklyOff: 'Sunday' }
+      ];
+
+      const roster = [];
+      for (const emp of allEmps || []) {
+        const sc = await getEmployeeShift(db, emp);
+        const shiftId = emp.shiftId || sc?.id || 'SHIFT-GENERAL';
+        const matchedMeta = rosterShifts.find((s) => s.id === shiftId);
+        roster.push({
+          employeeId: emp.employeeId || emp.id,
+          name: emp.name,
+          department: emp.department || 'Operations',
+          role: emp.role,
+          shiftId,
+          assignedShift: matchedMeta?.name || sc?.name || 'General Day Shift',
+          shiftStartTime: matchedMeta?.startTime || sc?.startTime || '09:00',
+          shiftEndTime: matchedMeta?.endTime || sc?.endTime || '18:00',
+          workingDays: matchedMeta?.workingDays || 'Mon - Sat',
+          weeklyOff: matchedMeta?.weeklyOff || 'Sunday',
+          shiftStatus: 'Active'
+        });
+      }
+
+      res.json({ success: true, roster, shifts: rosterShifts });
+    } catch (err) {
+      console.error('Failed to fetch shift roster:', err);
+      res.status(500).json({ success: false, message: 'Failed to load shift roster.' });
+    }
+  });
+
+  app.put('/api/hr-ops/attendance/shift-roster/:employeeId', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
+    try {
+      const db = await getDb();
+      const { employeeId } = req.params;
+      const { shiftId } = req.body || {};
+      if (!shiftId) return res.status(400).json({ success: false, message: 'shiftId is required.' });
+      await db.run(`UPDATE employees SET shiftId = ?, updatedAt = CURRENT_TIMESTAMP WHERE employeeId = ? OR id = ?`, [shiftId, employeeId, employeeId]);
+      res.json({ success: true, shiftId });
+    } catch (err) {
+      console.error('Failed to update shift roster:', err);
+      res.status(500).json({ success: false, message: 'Failed to reassign shift.' });
+    }
+  });
+
+  // Super Admin / Leadership: Custom Attendance Reports compatibility endpoint
+  app.get('/api/hr-ops/attendance/reports', requireCrmAuth, requireHrLeadershipRole, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const db = await getDb();
+      await Promise.all([
+        refreshAttendanceTables(db, ['attendance_records', 'attendance_breaks', 'employee_leave_requests'], 0),
+        refreshAttendanceTables(db, ['employees', 'employee_shift_assignments', 'shift_configs', 'company_holidays'], 10000)
+      ]);
+
+      const now = new Date();
+      const nowParts = getCompanyDateTimeParts(now);
+      const anchorDateStr = /^\d{4}-\d{2}-\d{2}$/.test(req.query?.date || '') ? req.query.date : nowParts.dateStr;
+      const range = String(req.query?.range || 'month').toLowerCase();
+
+      let startDateStr = `${anchorDateStr.slice(0, 7)}-01`;
+      let endDateStr = anchorDateStr;
+      if (range === 'day') {
+        startDateStr = anchorDateStr;
+        endDateStr = anchorDateStr;
+      } else if (range === 'week') {
+        const d = new Date(`${anchorDateStr}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() - 6);
+        startDateStr = d.toISOString().slice(0, 10);
+      } else if (range === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(req.query?.startDate || '') && /^\d{4}-\d{2}-\d{2}$/.test(req.query?.endDate || '')) {
+        startDateStr = req.query.startDate;
+        endDateStr = req.query.endDate;
+      }
+
+      const [allEmps, allRecords, allBreaks, allHolidays, allLeaves] = await Promise.all([
+        db.all(`SELECT * FROM employees WHERE LOWER(COALESCE(status, 'Active')) != 'inactive'`).catch(() => []),
+        db.all(`SELECT * FROM attendance_records`).catch(() => []),
+        db.all(`SELECT * FROM attendance_breaks`).catch(() => []),
+        db.all(`SELECT * FROM company_holidays`).catch(() => []),
+        db.all(`SELECT * FROM employee_leave_requests`).catch(() => [])
+      ]);
+
+      const filterEmp = req.query?.employeeId && req.query.employeeId !== 'all' ? req.query.employeeId : null;
+      const filterDept = req.query?.department && req.query.department !== 'all' ? req.query.department : null;
+      const filterRole = req.query?.role && req.query.role !== 'all' ? req.query.role : null;
+
+      const filteredEmps = (allEmps || []).filter((e) => {
+        if (filterEmp && e.employeeId !== filterEmp && e.id !== filterEmp) return false;
+        if (filterDept && e.department !== filterDept) return false;
+        if (filterRole && e.role !== filterRole) return false;
+        return true;
+      });
+
+      const breaksByAttendanceId = {};
+      for (const b of allBreaks || []) {
+        if (!breaksByAttendanceId[b.attendanceId]) breaksByAttendanceId[b.attendanceId] = [];
+        breaksByAttendanceId[b.attendanceId].push(b);
+      }
+
+      const holidays = (allHolidays || []).filter((h) => h.holidayDate >= startDateStr && h.holidayDate <= endDateStr);
+      const report = [];
+      for (const emp of filteredEmps) {
+        const empKey = emp.employeeId || emp.id;
+        const sc = await getEmployeeShift(db, emp);
+        const empRecs = (allRecords || []).filter((r) => r.employeeId === empKey && r.workDate >= startDateStr && r.workDate <= endDateStr);
+        const empLeaves = (allLeaves || []).filter((l) => l.employeeId === empKey);
+        const ds = buildAttendanceDataset({
+          employee: emp,
+          shiftConfig: sc,
+          dbRecords: empRecs,
+          breaksByAttendanceId,
+          holidays,
+          leaveRequests: empLeaves,
+          startDateStr,
+          endDateStr,
+          now
+        });
+        const presentDays = ds.summary?.presentDays || 0;
+        const absentDays = ds.summary?.absentDays || 0;
+        const lateDays = ds.summary?.lateArrivals || 0;
+        const leaveDays = ds.summary?.leaveDays || 0;
+        const workingDays = presentDays + absentDays + leaveDays + (ds.summary?.missingCheckoutDays || 0);
+        const punctualityPct = presentDays > 0 ? Math.max(0, Math.round(((presentDays - lateDays) / presentDays) * 100)) : 100;
+        report.push({
+          employeeId: empKey,
+          employeeName: emp.name,
+          department: emp.department || 'Operations',
+          role: emp.role,
+          workingDays,
+          presentDays,
+          absentDays,
+          lateDays,
+          leaveDays,
+          totalLoggedHours: ds.workingHours?.monthlyTotalFormatted || '0h 00m',
+          punctuality: `${punctualityPct}%`,
+          attendancePercentage: `${ds.summary?.attendancePercentage ?? 100}%`
+        });
+      }
+
+      res.json({ success: true, report, dateRange: { startDate: startDateStr, endDate: endDateStr } });
+    } catch (err) {
+      console.error('Failed to generate attendance report:', err);
+      res.status(500).json({ success: false, message: 'Failed to generate report.' });
     }
   });
 
@@ -4476,14 +4820,15 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
   const buildDailyReportContext = async (db, employee) => {
     const now = new Date();
     const nowParts = getCompanyDateTimeParts(now);
+    await refreshAttendanceTables(db, ['attendance_records', 'attendance_breaks', 'daily_work_reports'], 0);
     const shiftConfig = await getEmployeeShift(db, employee);
     const workDate = resolveCheckInWorkDate(nowParts, shiftConfig);
 
     const [allEmpRecords, allEmpBreaks, allEmpReports, allTasks] = await Promise.all([
-      db.all(`SELECT * FROM attendance_records WHERE employeeId = ?`, [employee.employeeId]),
-      db.all(`SELECT * FROM attendance_breaks WHERE employeeId = ?`, [employee.employeeId]),
+      db.all(`SELECT * FROM attendance_records WHERE employeeId = ?`, [employee.employeeId]).catch(() => []),
+      db.all(`SELECT * FROM attendance_breaks WHERE employeeId = ?`, [employee.employeeId]).catch(() => []),
       db.all(`SELECT * FROM daily_work_reports WHERE employeeId = ?`, [employee.employeeId]).catch(() => []),
-      db.all(`SELECT * FROM hr_tasks WHERE assignedTo = ?`, [employee.employeeId]).catch(() => [])
+      db.all(`SELECT id, serviceTitle AS title, taskStatus AS status, priority, dueDate FROM hr_task_assignments WHERE assignedEmployeeId = ?`, [employee.employeeId]).catch(() => [])
     ]);
 
     const openRec =
@@ -4615,7 +4960,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     }
 
     const submittedAt = ctx.now.toISOString();
-    if (ctx.existingReport) {
+    const safeWorkingMins = Number.isFinite(Number(ctx.workingMinutes)) ? Math.max(0, Math.round(Number(ctx.workingMinutes))) : 0;
+
+    const performReportUpdate = async (existingRow) => {
       await db.run(
         `UPDATE daily_work_reports
          SET attendanceId = ?, shiftId = ?, shiftName = ?, shiftStart = ?, shiftEnd = ?,
@@ -4624,13 +4971,13 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
              submissionStatus = 'SUBMITTED', submittedAt = ?, updatedAt = CURRENT_TIMESTAMP
          WHERE id = ?`,
         [
-          ctx.todayRec?.id || ctx.existingReport.attendanceId || null,
+          ctx.todayRec?.id || existingRow.attendanceId || null,
           ctx.shiftConfig.id,
           ctx.shiftConfig.name,
           ctx.shiftConfig.startTime,
           ctx.shiftConfig.endTime,
-          ctx.todayRec?.checkInAt || ctx.existingReport.checkInAt || null,
-          ctx.workingMinutes,
+          ctx.todayRec?.checkInAt || existingRow.checkInAt || null,
+          safeWorkingMins,
           workCompleted,
           tasksCompleted,
           workInProgress,
@@ -4638,45 +4985,69 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           plannedNextSteps,
           additionalRemarks,
           submittedAt,
-          ctx.existingReport.id
+          existingRow.id
         ]
       );
-      const verified = await db.get('SELECT * FROM daily_work_reports WHERE id = ?', [ctx.existingReport.id]);
+      const verified = await db.get('SELECT * FROM daily_work_reports WHERE id = ?', [existingRow.id]);
       if (!verified) throw new Error('Daily report verification failed after update.');
       return { report: verified };
+    };
+
+    const existingRow =
+      ctx.existingReport ||
+      (await db.get(
+        `SELECT * FROM daily_work_reports WHERE employeeId = ? AND reportDate = ? LIMIT 1`,
+        [employee.employeeId, ctx.targetDate]
+      ).catch(() => null));
+
+    if (existingRow) {
+      return await performReportUpdate(existingRow);
     }
 
     const reportId = makeId('DWR');
-    await db.run(
-      `INSERT INTO daily_work_reports (
-        id, employeeId, employeeName, department, role, attendanceId, reportDate,
-        shiftId, shiftName, shiftStart, shiftEnd, checkInAt, workingMinutesAtReport,
-        workCompleted, tasksCompleted, workInProgress, issuesBlockers, plannedNextSteps,
-        additionalRemarks, submissionStatus, submittedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUBMITTED', ?)`,
-      [
-        reportId,
-        employee.employeeId,
-        employee.name,
-        employee.department || 'Operations',
-        employee.role || 'HR Operations',
-        ctx.todayRec?.id || null,
-        ctx.targetDate,
-        ctx.shiftConfig.id,
-        ctx.shiftConfig.name,
-        ctx.shiftConfig.startTime,
-        ctx.shiftConfig.endTime,
-        ctx.todayRec?.checkInAt || null,
-        ctx.workingMinutes,
-        workCompleted,
-        tasksCompleted,
-        workInProgress,
-        issuesBlockers,
-        plannedNextSteps,
-        additionalRemarks,
-        submittedAt
-      ]
-    );
+    try {
+      await db.run(
+        `INSERT INTO daily_work_reports (
+          id, employeeId, employeeName, department, role, attendanceId, reportDate,
+          shiftId, shiftName, shiftStart, shiftEnd, checkInAt, workingMinutesAtReport,
+          workCompleted, tasksCompleted, workInProgress, issuesBlockers, plannedNextSteps,
+          additionalRemarks, submissionStatus, submittedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUBMITTED', ?)`,
+        [
+          reportId,
+          employee.employeeId,
+          employee.name,
+          employee.department || 'Operations',
+          employee.role || 'HR Operations',
+          ctx.todayRec?.id || null,
+          ctx.targetDate,
+          ctx.shiftConfig.id,
+          ctx.shiftConfig.name,
+          ctx.shiftConfig.startTime,
+          ctx.shiftConfig.endTime,
+          ctx.todayRec?.checkInAt || null,
+          safeWorkingMins,
+          workCompleted,
+          tasksCompleted,
+          workInProgress,
+          issuesBlockers,
+          plannedNextSteps,
+          additionalRemarks,
+          submittedAt
+        ]
+      );
+    } catch (insertErr) {
+      await refreshAttendanceTables(db, ['daily_work_reports'], 0);
+      const concurrentRow = await db.get(
+        `SELECT * FROM daily_work_reports WHERE employeeId = ? AND reportDate = ? LIMIT 1`,
+        [employee.employeeId, ctx.targetDate]
+      ).catch(() => null);
+      if (concurrentRow) {
+        return await performReportUpdate(concurrentRow);
+      }
+      throw insertErr;
+    }
+
     const verified = await db.get('SELECT * FROM daily_work_reports WHERE id = ?', [reportId]);
     if (!verified) throw new Error('Daily report verification failed after insert.');
     return { report: verified };
@@ -4771,7 +5142,11 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           ]
         );
         updatedAttendance = await db.get('SELECT * FROM attendance_records WHERE id = ?', [ctx.todayRec.id]);
-        if (!updatedAttendance || !updatedAttendance.checkOutAt) {
+        if (!updatedAttendance || !(updatedAttendance.checkOutAt || updatedAttendance.checkoutat)) {
+          await refreshAttendanceTables(db, ['attendance_records'], 0);
+          updatedAttendance = await db.get('SELECT * FROM attendance_records WHERE id = ?', [ctx.todayRec.id]);
+        }
+        if (!updatedAttendance || !(updatedAttendance.checkOutAt || updatedAttendance.checkoutat)) {
           throw new Error('Checkout timestamp could not be verified.');
         }
 

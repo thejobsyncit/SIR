@@ -93,32 +93,103 @@ const InfoItem = ({ icon: Icon, label, value }) => {
 };
 
 export const CrmHrOpsCandidateDirectory = () => {
-  const { crmToken, setCrmToken, currentRole, authTokenLoading, logout, setActiveModule } = useCrm();
+  const { crmToken, setCrmToken, currentRole, authTokenLoading, logout, setActiveModule, currentEmployee, user } = useCrm();
+  const [coordinatorsList, setCoordinatorsList] = useState([]);
+  const [assignCoordModal, setAssignCoordModal] = useState(null);
+  const [assignCoordForm, setAssignCoordForm] = useState({
+    coordinatorId: '',
+    jobTitle: '',
+    companyName: '',
+    hrRemarks: 'Cleared initial HR screening and document verification.'
+  });
+  const [pipelineInfo, setPipelineInfo] = useState(null);
+
+  const loadWorkflowPipelineForCandidate = useCallback(async (candObj) => {
+    if (!candObj) {
+      setPipelineInfo(null);
+      return;
+    }
+    try {
+      const headers = {
+        'x-crm-role': currentRole || 'HR Operations',
+        ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+      };
+      const res = await fetch(`/api/interview-placement/candidates?role=${encodeURIComponent(currentRole || 'HR Operations')}`, { cache: 'no-store', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        const matchId = candObj.id || candObj.candidateKey || candObj.candidateReferenceNumber;
+        const matchEmail = String(candObj.email || '').trim().toLowerCase();
+        const found = (data.candidates || []).find(
+          (p) =>
+            (matchId && (p.candidateId === matchId || p.candidateId === `CAN-ENQ-${matchId}`)) ||
+            (matchEmail && String(p.email || '').trim().toLowerCase() === matchEmail)
+        );
+        setPipelineInfo(found || null);
+      }
+    } catch (_) {}
+  }, [crmToken, currentRole]);
 
   const handleMoveToInterview = async (candidateObj) => {
+    const target = candidateObj || profileData?.candidate;
+    if (!target) return;
     try {
-      const target = candidateObj || profileData?.candidate;
+      const res = await fetch('/api/interview-placement/coordinators', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      const list = Array.isArray(data.coordinators) ? data.coordinators : [];
+      setCoordinatorsList(list);
+      setAssignCoordForm({
+        coordinatorId: list[0]?.employeeId || list[0]?.id || '',
+        jobTitle: target?.jobTitle || target?.currentRole || 'International Role',
+        companyName: target?.companyName || target?.company || 'Revival Partner',
+        hrRemarks: target?.hrRemarks || 'Cleared initial HR screening and document verification.'
+      });
+      setAssignCoordModal(target);
+    } catch {
+      setAssignCoordModal(target);
+    }
+  };
+
+  const handleConfirmAssignCoordinator = async (e) => {
+    e.preventDefault();
+    if (!assignCoordModal) return;
+    try {
+      const target = assignCoordModal;
       const targetId = target?.id || target?.candidateKey || target?.candidateReferenceNumber || target?.email;
-      if (targetId) {
-        await fetch('/api/interview-placement/hr-approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            candidateId: targetId,
-            jobId: target?.jobId || '',
-            jobTitle: target?.jobTitle || target?.currentRole || '',
-            companyName: target?.companyName || target?.company || '',
-            jobLocation: target?.jobLocation || target?.currentLocation || '',
-            hrRemarks: target?.hrRemarks || 'Verified and approved by HR Operations for Interview.'
-          })
-        }).catch(() => {});
+      const coord = coordinatorsList.find((c) => (c.employeeId || c.id) === assignCoordForm.coordinatorId);
+      const res = await fetch('/api/interview-placement/hr-approve', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-crm-role': currentRole || 'HR Operations',
+          'x-crm-user': currentEmployee?.name || user?.name || 'HR Operations',
+          'x-crm-employee-id': currentEmployee?.employeeId || user?.employeeId || '',
+          ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+        },
+        body: JSON.stringify({
+          candidateId: targetId,
+          jobId: target?.jobId || '',
+          jobTitle: assignCoordForm.jobTitle,
+          companyName: assignCoordForm.companyName,
+          jobLocation: target?.jobLocation || target?.currentLocation || target?.location || '',
+          hrRemarks: assignCoordForm.hrRemarks,
+          assignedCoordinatorId: coord?.employeeId || coord?.id || assignCoordForm.coordinatorId,
+          assignedCoordinatorName: coord?.name || ''
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setFeedback({ type: 'error', message: json.message || 'Failed to assign candidate to Placement Coordinator.' });
+        return;
       }
-      setFeedback({ type: 'success', message: '✓ Candidate verified! Advanced to Interview Stage.' });
-      if (setActiveModule) {
-        setActiveModule('interviews');
-      }
+      setAssignCoordModal(null);
+      setFeedback({
+        type: 'success',
+        message: json.message || '✓ Candidate verified & assigned to Placement Coordinator for interview coordination!'
+      });
+      await loadWorkflowPipelineForCandidate(target);
     } catch (err) {
-      console.error('Error advancing candidate to interview:', err);
+      console.error('Error assigning candidate to placement coordinator:', err);
+      setFeedback({ type: 'error', message: 'Network error assigning candidate.' });
     }
   };
 
@@ -261,6 +332,14 @@ export const CrmHrOpsCandidateDirectory = () => {
   useEffect(() => {
     fetchDirectory();
   }, [fetchDirectory]);
+
+  useEffect(() => {
+    if (profileData?.candidate) {
+      loadWorkflowPipelineForCandidate(profileData.candidate);
+    } else {
+      setPipelineInfo(null);
+    }
+  }, [profileData?.candidate, loadWorkflowPipelineForCandidate]);
 
   const fetchCandidateProfile = useCallback(async (candidateKey, { resetTab = false } = {}) => {
     if (!candidateKey) return;
@@ -600,6 +679,28 @@ export const CrmHrOpsCandidateDirectory = () => {
                       <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
                         {cand.fullName}
                       </h1>
+                      {cand.status && (
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getStatusBadgeClass(cand.status)}`}>
+                          {cand.status}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">
+                        Ref: {cand.candidateReferenceNumber}
+                      </span>
+                      {cand.location && (
+                        <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                          <MapPin className="w-3.5 h-3.5" /> {cand.location}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleMoveToInterview(cand)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors cursor-pointer"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> Verify &amp; Assign Coordinator
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -724,7 +825,34 @@ export const CrmHrOpsCandidateDirectory = () => {
                       </div>
                     )}
 
-                    {/* Quick Action Bar for Mobile */}
+                      {/* Read-Only Interviewer Evaluation & Placement Coordinator Visibility */}
+                      {pipelineInfo && (
+                        <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                              <UserCheck className="w-4 h-4" /> Interview &amp; Placement Workflow Status (Read-Only)
+                            </h3>
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white dark:bg-navy-900 border border-emerald-300">
+                              {pipelineInfo.finalPlacementStatus || pipelineInfo.pipelineStage}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                            <div><strong>Placement Coordinator:</strong> {pipelineInfo.assignedCoordinatorName || 'Unassigned'}</div>
+                            <div><strong>Interviewer:</strong> {pipelineInfo.assignedInterviewerName || 'Pending Coordination'}</div>
+                            <div><strong>Interview Result:</strong> {pipelineInfo.latestInterviewResult || pipelineInfo.interviewStatus || 'Pending'} {pipelineInfo.latestInterviewScore ? `(${pipelineInfo.latestInterviewScore}/5)` : ''}</div>
+                          </div>
+                          {(pipelineInfo.interviewRounds || []).filter((r) => r.finalRecommendation).map((r) => (
+                            <div key={r.id} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-navy-700 text-xs space-y-1">
+                              <p className="font-bold">{r.roundName} — {r.finalRecommendation} ({r.averageScore}/5) by {r.evaluatedBy || r.interviewerName}</p>
+                              {r.strengths && <p><strong>Strengths:</strong> {r.strengths}</p>}
+                              {r.areasOfImprovement && <p><strong>Areas of Improvement:</strong> {r.areasOfImprovement}</p>}
+                              {r.interviewerRemarks && <p><strong>Feedback:</strong> {r.interviewerRemarks}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Quick Action Bar for Mobile */}
                     {hasEditableEnquiry && (
                       <div className="flex flex-wrap gap-2 md:hidden">
                         <button
@@ -1311,6 +1439,73 @@ export const CrmHrOpsCandidateDirectory = () => {
             )
           }
         />
+
+        {assignCoordModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Assign Eligible Candidate to Placement Coordinator
+                  </h3>
+                  <p className="text-xs text-slate-500">{assignCoordModal.fullName || assignCoordModal.name}</p>
+                </div>
+                <button type="button" onClick={() => setAssignCoordModal(null)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              <form onSubmit={handleConfirmAssignCoordinator} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold mb-1">Select Placement Coordinator *</label>
+                  <select
+                    required
+                    value={assignCoordForm.coordinatorId}
+                    onChange={(e) => setAssignCoordForm({ ...assignCoordForm, coordinatorId: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                  >
+                    <option value="">-- Choose Placement Coordinator --</option>
+                    {coordinatorsList.map((c) => (
+                      <option key={c.employeeId || c.id} value={c.employeeId || c.id}>
+                        {c.name} ({c.activeAssignedCount || 0} active)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-bold mb-1">Job Position</label>
+                    <input
+                      value={assignCoordForm.jobTitle}
+                      onChange={(e) => setAssignCoordForm({ ...assignCoordForm, jobTitle: e.target.value })}
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Target Company</label>
+                    <input
+                      value={assignCoordForm.companyName}
+                      onChange={(e) => setAssignCoordForm({ ...assignCoordForm, companyName: e.target.value })}
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-semibold"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">HR Screening &amp; Document Verification Remarks</label>
+                  <textarea
+                    rows={2}
+                    value={assignCoordForm.hrRemarks}
+                    onChange={(e) => setAssignCoordForm({ ...assignCoordForm, hrRemarks: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setAssignCoordModal(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer">
+                    Verify &amp; Assign Coordinator
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

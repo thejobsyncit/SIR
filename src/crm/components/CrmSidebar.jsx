@@ -167,11 +167,10 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
       items: [
         { id: 'candidates', label: 'Candidates', icon: Users },
         { id: 'job-applications', label: 'Job Applications', icon: FileCheck, badge: applications.length || null },
+        { id: 'vacancies', label: 'Job & Vacancy Management', icon: Briefcase },
         { id: 'interview-management', label: 'Interview Management', icon: CalendarCheck },
         { id: 'placement-coordinator', label: 'Placement Coordinator', icon: Award },
-        { id: 'pipeline', label: 'Recruitment Pipeline', icon: GitMerge },
-        { id: 'domestic', label: 'Domestic Hiring', icon: Home },
-        { id: 'international', label: 'International Hiring', icon: Globe }
+        { id: 'pipeline', label: 'Recruitment Pipeline', icon: GitMerge }
       ]
     },
     {
@@ -232,10 +231,10 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
   // Placement Coordinator Dashboard features
   const placementMenuItems = [
     { id: 'plc-overview', label: 'Placement Dashboard', icon: LayoutDashboard },
-    { id: 'plc-review', label: 'Placement Review Queue', icon: UserCheck },
-    { id: 'plc-submissions', label: 'Employer Submissions', icon: Building2 },
-    { id: 'plc-interviews', label: 'Employer Interviews', icon: Calendar },
-    { id: 'plc-offers', label: 'Offers & Joining', icon: Award },
+    { id: 'plc-review', label: 'Candidate Coordination', icon: Users },
+    { id: 'plc-interviews', label: 'Interview Scheduling', icon: Calendar },
+    { id: 'plc-submissions', label: 'Results & Follow-up', icon: FileCheck },
+    { id: 'plc-offers', label: 'Placement & Offers', icon: Award },
     { id: 'plc-notifications', label: 'Alerts & Activity', icon: Bell },
     { id: 'my-attendance', label: 'My Attendance', icon: CalendarCheck },
     { id: 'leave', label: 'Leave Requests', icon: Calendar },
@@ -244,11 +243,11 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
 
   // Interviewer Dashboard features
   const interviewerMenuItems = [
-    { id: 'int-overview', label: 'Interview Dashboard', icon: LayoutDashboard },
-    { id: 'int-assigned', label: 'Candidate Interview Queue', icon: Users },
+    { id: 'int-overview', label: 'Interviewer Dashboard', icon: LayoutDashboard },
+    { id: 'int-assigned', label: 'Assigned Interviews', icon: Users },
     { id: 'int-schedule', label: 'Interview Calendar', icon: Calendar },
     { id: 'int-evaluation', label: 'Pending Evaluations', icon: CheckSquare },
-    { id: 'int-history', label: 'Interview History', icon: BookOpen },
+    { id: 'int-history', label: 'Completed & History', icon: BookOpen },
     { id: 'int-notifications', label: 'Alerts & Activity', icon: Bell },
     { id: 'my-attendance', label: 'My Attendance', icon: CalendarCheck },
     { id: 'leave', label: 'Leave Requests', icon: Calendar },

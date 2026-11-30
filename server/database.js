@@ -1712,29 +1712,34 @@ export const createSupabaseDb = async (client) => {
   const missingTablesSet = new Set();
   const warnedMissingCols = new Set();
 
-  // Introspect live PostgREST OpenAPI schema once so we know exact existing tables & columns
-  let openApiReachable = false;
-  try {
-    const rawUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-    const apiKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_KEY;
-    if (rawUrl && apiKey) {
-      const resp = await fetch(`${rawUrl}/rest/v1/`, {
-        headers: { apikey: apiKey, Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(4500)
-      });
-      if (resp.ok) {
-        openApiReachable = true;
-        const spec = await resp.json();
-        const defs = spec?.definitions || {};
-        for (const [tbl, def] of Object.entries(defs)) {
-          if (def?.properties) {
-            schemaCols[tbl.toLowerCase()] = new Set(Object.keys(def.properties).map(c => c.toLowerCase()));
+  // Introspect live PostgREST OpenAPI schema on persistent servers; on serverless skip the heavy spec download
+  // so cold starts never stall or abort (loadTableFromSupabase + PGRST204 retry handle schema discovery per table).
+  let openApiReachable = isServerlessEnv();
+  if (!isServerlessEnv()) {
+    try {
+      const rawUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
+      const apiKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_KEY;
+      if (rawUrl && apiKey) {
+        const resp = await fetch(`${rawUrl}/rest/v1/`, {
+          headers: { apikey: apiKey, Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10000)
+        });
+        if (resp.ok) {
+          openApiReachable = true;
+          const spec = await resp.json();
+          const defs = spec?.definitions || {};
+          for (const [tbl, def] of Object.entries(defs)) {
+            if (def?.properties) {
+              schemaCols[tbl.toLowerCase()] = new Set(Object.keys(def.properties).map(c => c.toLowerCase()));
+            }
           }
         }
       }
+    } catch (specErr) {
+      if (specErr?.name !== 'AbortError' && specErr?.name !== 'TimeoutError') {
+        console.warn('[Supabase DB] OpenAPI schema introspection skipped:', specErr.message);
+      }
     }
-  } catch (specErr) {
-    console.warn('[Supabase DB] OpenAPI schema introspection skipped:', specErr.message);
   }
 
   const tablesToLoad = [...new Set([...SUPABASE_ALL_TABLES, ...Object.keys(schemaCols)])];
@@ -2016,10 +2021,18 @@ export const createSupabaseDb = async (client) => {
           const nextRows = store[table].map(r => {
             if (!evalWhereClause(r, whereCondition, whereParams)) return r;
             count++;
-            const merged = { ...r, ...updates };
+            const syncedUpdates = { ...updates };
+            for (const [uk, uv] of Object.entries(updates)) {
+              syncedUpdates[uk.toLowerCase()] = uv;
+              const camelKey = SUPABASE_KEY_MAP[uk.toLowerCase()];
+              if (camelKey) syncedUpdates[camelKey] = uv;
+            }
+            const merged = { ...r, ...syncedUpdates };
             for (const dyn of dynamicConcatUpdates) {
               const prev = getRowFieldCi(r, dyn.col) || '';
-              merged[dyn.col] = `${prev ? prev + ' | ' : ''}${dyn.append}`;
+              const nextVal = `${prev ? prev + ' | ' : ''}${dyn.append}`;
+              merged[dyn.col] = nextVal;
+              merged[dyn.col.toLowerCase()] = nextVal;
             }
             return normalizeSupabaseRow(merged);
           });

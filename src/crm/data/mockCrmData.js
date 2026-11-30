@@ -41,10 +41,11 @@ export const ROLE_PERMISSIONS = {
     'clients', 'calendar', 'leave', 'my-attendance', 'my-profile'
   ],
   'Placement Coordinator': [
-    'dashboard', 'plc-overview', 'plc-students', 'plc-eligibility', 'plc-companies',
-    'plc-drives', 'plc-registration', 'plc-applications', 'plc-events', 'plc-offers',
-    'plc-announcements', 'plc-reports', 'plc-approvals',
-    'candidates', 'job-applications', 'pipeline', 'clients', 'interviews', 'workspace', 'calendar', 'leave', 'my-attendance', 'my-profile'
+    'dashboard', 'placement-coordinator',
+    'plc-overview', 'plc-review', 'plc-submissions', 'plc-interviews', 'plc-offers', 'plc-notifications',
+    'plc-students', 'plc-eligibility', 'plc-companies', 'plc-drives',
+    'plc-registration', 'plc-applications', 'plc-events', 'plc-announcements', 'plc-reports', 'plc-approvals',
+    'leave', 'my-attendance', 'my-profile'
   ],
   'HR Operations': [
     'dashboard', 'hr-tasks', 'my-attendance', 'my-profile', 'leave',
@@ -52,10 +53,11 @@ export const ROLE_PERMISSIONS = {
     'hr-announcements', 'hr-shifts'
   ],
   'Interviewer': [
-    'dashboard', 'int-overview', 'int-assigned', 'int-profiles', 'int-schedule',
+    'dashboard', 'interview-management',
+    'int-overview', 'int-assigned', 'int-profiles', 'int-schedule',
     'int-evaluation', 'int-feedback', 'int-decision', 'int-status', 'int-reminders',
-    'int-context', 'int-calendar', 'int-permissions',
-    'candidates', 'interviews', 'calendar', 'leave', 'my-attendance', 'my-profile'
+    'int-history', 'int-notifications', 'int-calendar', 'int-permissions',
+    'leave', 'my-attendance', 'my-profile'
   ],
   // Legacy aliases for backward compatibility
   'HR & Talent Manager': ['dashboard', 'consulting', 'career-guidance', 'student-academy', 'candidates', 'pipeline', 'domestic', 'international', 'clients', 'workspace', 'interviews', 'documentation', 'reports', 'calendar', 'hr-tasks'],

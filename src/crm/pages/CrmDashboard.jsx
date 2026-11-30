@@ -163,7 +163,8 @@ export const CrmDashboard = () => {
 
         {adminRoleView === 'HR Lead' && <CrmHrLeadDashboard />}
         {adminRoleView === 'Recruiter' && <CrmRecruiterDashboard />}
-        {adminRoleView === 'Placement Coordinator' && <CrmPlacementCoordinatorDashboard />}
+        {adminRoleView === 'Placement Coordinator' && <CrmPlacementCoordinator />}
+        {adminRoleView === 'Interviewer' && <CrmInterviewManagement />}
         {adminRoleView === 'HR Operations' && <CrmHrOperationsDashboard />}
         
       </div>

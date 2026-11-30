@@ -56,6 +56,7 @@ export const EmployerPortal = () => {
 
   const [jobForm, setJobForm] = useState({
     title: '',
+    hiringScope: 'International',
     country: 'UAE',
     location: 'Dubai, Business Bay',
     category: 'Construction',
@@ -269,6 +270,7 @@ export const EmployerPortal = () => {
   const handleResetForm = () => {
     setJobForm({
       title: '',
+      hiringScope: 'International',
       country: 'UAE',
       location: 'Dubai, Business Bay',
       category: 'Construction',
@@ -752,17 +754,48 @@ export const EmployerPortal = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">Hiring Scope</label>
+                    <select
+                      value={jobForm.hiringScope || 'International'}
+                      onChange={(e) => {
+                        const scope = e.target.value;
+                        setJobForm((prev) => ({
+                          ...prev,
+                          hiringScope: scope,
+                          country: scope === 'Domestic' ? 'India' : (prev.country === 'India' ? 'UAE' : prev.country),
+                          location: scope === 'Domestic' && prev.location.includes('Dubai') ? 'Chennai, Tamil Nadu' : prev.location,
+                          visaSponsorship: scope === 'Domestic' ? 'Domestic Hiring (No Visa Required)' : 'Visa sponsorship provided'
+                        }));
+                      }}
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-navy-900 dark:text-white focus:outline-none focus:border-gold-500 font-semibold"
+                    >
+                      <option value="International">🌍 International Hiring</option>
+                      <option value="Domestic">🏠 Domestic Hiring (India)</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">Destination Country</label>
                     <select
                       value={jobForm.country}
-                      onChange={(e) => setJobForm({ ...jobForm, country: e.target.value })}
+                      onChange={(e) => {
+                        const c = e.target.value;
+                        const isDom = c === 'India';
+                        setJobForm((prev) => ({
+                          ...prev,
+                          country: c,
+                          hiringScope: isDom ? 'Domestic' : 'International',
+                          visaSponsorship: isDom ? 'Domestic Hiring (No Visa Required)' : 'Visa sponsorship provided'
+                        }));
+                      }}
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-navy-900 dark:text-white focus:outline-none focus:border-gold-500"
                     >
+                      <option value="India">🇮🇳 India (Domestic)</option>
                       <option value="UAE">🇦🇪 UAE (Dubai / Abu Dhabi)</option>
                       <option value="Saudi Arabia">🇸🇦 Saudi Arabia</option>
                       <option value="Qatar">🇶🇦 Qatar</option>
+                      <option value="Oman">🇴🇲 Oman</option>
                       <option value="Singapore">🇸🇬 Singapore</option>
                       <option value="Canada">🇨🇦 Canada</option>
                       <option value="Germany">🇩🇪 Germany</option>

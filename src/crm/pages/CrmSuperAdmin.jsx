@@ -32,7 +32,8 @@ export const CrmSuperAdmin = () => {
     fetchFollowUpsSummary,
     followUps = [],
     fetchFollowUps,
-    crmToken
+    crmToken,
+    setActiveModule
   } = useCrm();
 
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'inquiries' | 'employees' | 'attendance' | 'leaves' | 'company' | 'master'
@@ -122,6 +123,35 @@ export const CrmSuperAdmin = () => {
   const [selectedShiftFilter, setSelectedShiftFilter] = useState('all'); // 'all' | 'SHIFT-GENERAL' | 'SHIFT-MORNING' | 'SHIFT-UK-ME'
   const [loginSearchQuery, setLoginSearchQuery] = useState('');
   const [loginPunctualityFilter, setLoginPunctualityFilter] = useState('all'); // 'all' | 'On Time' | 'Late' | 'Pending'
+  const [workflowOverview, setWorkflowOverview] = useState({
+    interviewerPerformance: [],
+    coordinatorPerformance: [],
+    totals: { totalCandidatesInWorkflow: 0, totalSelected: 0, totalPlaced: 0 }
+  });
+
+  const fetchWorkflowOverview = async () => {
+    try {
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        'x-crm-role': 'Super Admin',
+        ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+      };
+      const res = await fetch('/api/interview-placement/super-admin/overview', {
+        cache: 'no-store',
+        headers: authHeaders
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success) {
+          setWorkflowOverview({
+            interviewerPerformance: json.interviewerPerformance || [],
+            coordinatorPerformance: json.coordinatorPerformance || [],
+            totals: json.totals || { totalCandidatesInWorkflow: 0, totalSelected: 0, totalPlaced: 0 }
+          });
+        }
+      }
+    } catch (_) {}
+  };
 
   // Fetch pending late approvals & real-time role logins
   const fetchLateApprovalsAndLogins = async () => {
@@ -161,6 +191,7 @@ export const CrmSuperAdmin = () => {
 
   useEffect(() => {
     fetchLateApprovalsAndLogins();
+    fetchWorkflowOverview();
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         fetchLateApprovalsAndLogins();
@@ -1289,10 +1320,10 @@ export const CrmSuperAdmin = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {[
                 { title: 'Super Admin', count: employees.filter(e => e.role === 'Super Admin').length || 1, desc: 'Full System Control & User Management' },
-                { title: 'Placement Coordinator', count: employees.filter(e => e.role === 'Placement Coordinator').length, desc: 'Candidates & Client Alignment' },
-                { title: 'DMS Specialist', count: employees.filter(e => e.role === 'DMS').length, desc: 'Document Verification & S3 Vault' },
-                { title: 'Application Support', count: employees.filter(e => e.role === 'Application Support').length, desc: 'Candidate Helpdesk & Processing' },
-                { title: 'Recruiter / Interviewer', count: employees.filter(e => e.role === 'Recruiter' || e.role === 'Interviewer').length, desc: 'Pipeline & Technical Evaluation' }
+                { title: 'Placement Coordinator', count: employees.filter(e => e.role === 'Placement Coordinator').length, desc: 'Interview Coordination, Offers & Joining' },
+                { title: 'Interviewer', count: employees.filter(e => e.role === 'Interviewer').length, desc: 'Assigned Interviews & Technical Evaluation' },
+                { title: 'HR Operations', count: employees.filter(e => e.role === 'HR Operations').length, desc: 'Screening, Doc Verification & Coordinator Handoff' },
+                { title: 'Recruiter / HR Lead', count: employees.filter(e => e.role === 'Recruiter' || e.role === 'HR Lead').length, desc: 'Sourcing Pipeline & Workforce Oversight' }
               ].map((roleCard, idx) => (
                 <div key={idx} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-1">
                   <span className="text-[10px] font-bold text-gold-600 dark:text-gold-400 uppercase tracking-wider block">{roleCard.title}</span>
@@ -1300,6 +1331,94 @@ export const CrmSuperAdmin = () => {
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">{roleCard.desc}</p>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Interviewer & Placement Coordinator Live Performance Oversight */}
+          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-5 shadow-sm">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <div>
+                <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserCheck className="w-5 h-5 text-gold-500" />
+                  Interviewer &amp; Placement Coordinator Performance Monitor (Live DB)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Pipeline Total: <strong>{workflowOverview.totals.totalCandidatesInWorkflow}</strong> • Selected: <strong>{workflowOverview.totals.totalSelected}</strong> • Placements Completed: <strong>{workflowOverview.totals.totalPlaced}</strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('employees')}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-xs font-bold cursor-pointer"
+                >
+                  Manage Roles &amp; Employees
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule?.('interview-management')}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 text-xs font-bold cursor-pointer"
+                >
+                  View All Interviews
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule?.('placement-coordinator')}
+                  className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 text-xs font-extrabold cursor-pointer"
+                >
+                  View All Placements
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Interviewer Performance ({workflowOverview.interviewerPerformance.length})</h4>
+                {workflowOverview.interviewerPerformance.length === 0 ? (
+                  <p className="text-slate-500">No Interviewer accounts found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {workflowOverview.interviewerPerformance.map((iv) => (
+                      <div key={iv.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white">{iv.name} <span className="text-[10px] font-mono text-slate-500">({iv.employeeId})</span></p>
+                          <p className="text-[11px] text-slate-500">{iv.email} • Avg Rating: {iv.avgScoreGiven || '—'}/5</p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {iv.totalAssigned}</span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Done: {iv.completedInterviews}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700">Pending: {iv.pendingEvaluations}</span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Selected: {iv.selectedCount}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Placement Coordinator Performance ({workflowOverview.coordinatorPerformance.length})</h4>
+                {workflowOverview.coordinatorPerformance.length === 0 ? (
+                  <p className="text-slate-500">No Placement Coordinator accounts found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {workflowOverview.coordinatorPerformance.map((pc) => (
+                      <div key={pc.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white">{pc.name} <span className="text-[10px] font-mono text-slate-500">({pc.employeeId})</span></p>
+                          <p className="text-[11px] text-slate-500">{pc.email}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {pc.totalAssigned}</span>
+                          <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">Sched: {pc.scheduledInterviews}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800">Offers: {pc.offersReleased}</span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Placed: {pc.joinedCount}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

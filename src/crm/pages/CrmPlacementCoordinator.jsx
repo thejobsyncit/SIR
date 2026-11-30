@@ -15,70 +15,128 @@ import {
   Building2,
   X,
   ExternalLink,
-  AlertTriangle
+  AlertTriangle,
+  Bell,
+  Phone,
+  MessageSquare,
+  CalendarPlus,
+  Lock,
+  UserCheck,
+  History
 } from 'lucide-react';
 
-const PLACEMENT_QUALIFIED_STAGES = new Set([
-  'Interview Selected',
-  'Placement Coordinator Review',
-  'Approved for Company Submission',
-  'Submitted to Employer',
-  'Employer Interview',
-  'Employer Selected',
+const INTERVIEW_STATUS_OPTIONS = [
+  'Scheduling Pending',
+  'Confirmation Pending',
+  'Confirmed',
+  'Scheduled',
+  'Rescheduled',
+  'Completed',
+  'Candidate No-Show',
+  'Feedback Pending'
+];
+
+const PLACEMENT_STATUS_OPTIONS = [
+  'Selection Confirmed',
+  'Offer Processing',
   'Offer Released',
+  'Offer Accepted',
+  'Offer Declined',
   'Joining Pending',
-  'Successfully Placed',
-  'On Hold',
-  'Rejected'
-]);
-
-const SUBMISSION_STATUSES = [
-  'Ready for Submission',
-  'Submitted',
-  'Awaiting Employer Response',
-  'Shortlisted',
-  'Interview Requested',
-  'Interview Scheduled',
-  'Rejected by Employer',
-  'Selected by Employer'
+  'Joined',
+  'Placement Completed'
 ];
 
-const EMPLOYER_FEEDBACK_OPTIONS = [
-  'Awaiting Feedback',
-  'Selected',
-  'Rejected',
-  'On Hold',
-  'Second Round Required',
-  'Final Round Required'
-];
+const OFFER_LETTER_STATUSES = ['Processing', 'Released', 'Accepted', 'Declined', 'Pending'];
+const ACCEPTANCE_STATUSES = ['Pending', 'Accepted', 'Declined'];
 
-const OFFER_STATUSES = ['Pending', 'Released', 'Accepted', 'Declined', 'Expired'];
+const STATUS_BADGE_MAP = {
+  'Scheduling Pending': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
+  'Confirmation Pending': 'bg-yellow-100 dark:bg-yellow-500/20 text-yellow-800 dark:text-yellow-300 border-yellow-300',
+  Confirmed: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
+  Scheduled: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300',
+  Rescheduled: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300 border-cyan-300',
+  Completed: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
+  'Candidate No-Show': 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
+  'Feedback Pending': 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 border-orange-300',
+  'Selection Confirmed': 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
+  'Offer Processing': 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
+  'Offer Released': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
+  'Offer Accepted': 'bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 border-teal-300',
+  'Offer Declined': 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
+  'Joining Pending': 'bg-purple-100 dark:bg-purple-500/20 text-purple-800 dark:text-purple-300 border-purple-300',
+  Joined: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
+  'Placement Completed': 'bg-emerald-600 text-white border-emerald-700',
+  'Successfully Placed': 'bg-emerald-600 text-white border-emerald-700'
+};
+
+const getLatestRound = (cand) => {
+  const rounds = cand?.interviewRounds || [];
+  if (rounds.length === 0) return null;
+  return rounds[rounds.length - 1];
+};
+
+const getLatestOffer = (cand) => {
+  const offers = cand?.placementOffers || [];
+  if (offers.length === 0) return null;
+  return offers[0];
+};
+
+const isPlacementCompletedState = (c) => {
+  const offer = getLatestOffer(c);
+  const stages = ['Joined', 'Placement Completed', 'Successfully Placed'];
+  return stages.includes(c.finalPlacementStatus) || stages.includes(c.pipelineStage) || stages.includes(offer?.finalPlacementStatus);
+};
 
 export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
-  const { currentRole, currentEmployee, user, employees } = useCrm();
+  const { crmToken, setCrmToken, currentRole, currentEmployee, user, employees } = useCrm();
   const [allCandidates, setAllCandidates] = useState([]);
+  const [interviewersList, setInterviewersList] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+  const [activityLogs, setActivityLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
-  const [stageFilter, setStageFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [feedbackBanner, setFeedbackBanner] = useState(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
-    if (initialTab === 'review') setStageFilter('Placement Coordinator Review');
-    else if (initialTab === 'submissions') setStageFilter('Submitted to Employer');
-    else if (initialTab === 'interviews') setStageFilter('Employer Interview');
-    else if (initialTab === 'offers') setStageFilter('Offer Released');
-    else setStageFilter('all');
+    setStatusFilter('all');
   }, [initialTab]);
-  const [feedbackBanner, setFeedbackBanner] = useState(null);
 
   // Modals
-  const [reviewCandidate, setReviewCandidate] = useState(null);
-  const [submitCandidate, setSubmitCandidate] = useState(null);
-  const [empInterviewCandidate, setEmpInterviewCandidate] = useState(null);
-  const [offerCandidate, setOfferCandidate] = useState(null);
+  const [scheduleCandidate, setScheduleCandidate] = useState(null);
+  const [resultCommsCandidate, setResultCommsCandidate] = useState(null);
+  const [placementCandidate, setPlacementCandidate] = useState(null);
 
-  const [decisionForm, setDecisionForm] = useState({ decision: 'Approved for Company Submission', remarks: '' });
+  const isExecutiveOverride = currentRole === 'Super Admin' || currentRole === 'Admin';
+  const isCoordinatorOnly = currentRole === 'Placement Coordinator';
+
+  const [scheduleForm, setScheduleForm] = useState({
+    id: '',
+    roundNumber: 1,
+    roundName: 'Round 1 — Technical & Competency',
+    interviewerId: '',
+    interviewerName: '',
+    interviewDate: new Date().toISOString().slice(0, 10),
+    interviewTime: '11:00',
+    interviewMode: 'Online',
+    meetingLink: '',
+    officeLocation: 'Revival International Hub',
+    instructions: '',
+    status: 'Scheduled',
+    availabilityConfirmed: true,
+    sendDetailsToCandidate: true
+  });
+
+  const [commForm, setCommForm] = useState({
+    communicationType: 'Candidate Availability & Schedule Confirmation',
+    channel: 'Phone & WhatsApp',
+    notes: '',
+    sendReminder: false
+  });
+
   const [subForm, setSubForm] = useState({
     companyName: '',
     employerContactName: '',
@@ -91,114 +149,230 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     consentRecorded: true,
     status: 'Submitted'
   });
-  const [empIntForm, setEmpIntForm] = useState({
-    submissionId: '',
-    companyName: '',
-    jobRole: '',
-    interviewRound: 'Round 1',
-    employerInterviewer: '',
-    interviewDate: new Date().toISOString().slice(0, 10),
-    interviewTime: '14:00',
-    interviewMode: 'Online',
-    meetingLink: '',
-    instructions: ''
-  });
+
   const [offerForm, setOfferForm] = useState({
-    offeredJobRole: '',
+    editOfferId: '',
     companyName: '',
+    offeredJobRole: '',
     salary: '',
     currency: 'AED',
     benefits: '',
-    offerReleaseDate: new Date().toISOString().slice(0, 10),
-    offerExpiryDate: '',
-    joiningDate: '',
-    offerLetterRef: '',
-    candidateAcceptance: 'Pending',
     offerStatus: 'Released',
-    finalPlacementStatus: 'Placement In Progress'
+    offerReleaseDate: new Date().toISOString().slice(0, 10),
+    candidateAcceptance: 'Pending',
+    joiningDate: '',
+    actualJoiningDate: '',
+    joiningConfirmed: false,
+    finalPlacementStatus: 'Offer Released',
+    offerLetterRef: ''
   });
 
-  const actorHeaders = useMemo(() => ({
-    'Content-Type': 'application/json',
-    'x-crm-user': currentEmployee?.name || user?.name || 'Placement Coordinator',
-    'x-crm-role': currentRole || 'Placement Coordinator'
-  }), [currentEmployee, user, currentRole]);
+  const ensureToken = useCallback(async () => {
+    if (crmToken) return crmToken;
+    try {
+      const res = await fetch('/api/crm/auth/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: currentRole || 'Placement Coordinator',
+          targetEmail: user?.email || currentEmployee?.email,
+          employeeId: currentEmployee?.employeeId || user?.employeeId || user?.id
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.success && json.token) {
+        setCrmToken?.(json.token);
+        return json.token;
+      }
+    } catch (_) {}
+    return '';
+  }, [crmToken, currentRole, user, currentEmployee, setCrmToken]);
+
+  const buildHeaders = useCallback(async () => {
+    const token = await ensureToken();
+    const h = {
+      'Content-Type': 'application/json',
+      'x-crm-user': currentEmployee?.name || user?.name || 'Placement Coordinator',
+      'x-crm-role': currentRole || 'Placement Coordinator',
+      'x-crm-employee-id': currentEmployee?.employeeId || user?.employeeId || currentEmployee?.id || '',
+      'x-crm-email': currentEmployee?.email || user?.email || ''
+    };
+    if (token) h.Authorization = `Bearer ${token}`;
+    return h;
+  }, [ensureToken, currentEmployee, user, currentRole]);
 
   const coordinatorsList = useMemo(() => {
-    return (employees || []).filter((e) =>
-      ['Placement Coordinator', 'Super Admin', 'Admin'].includes(e.role)
-    );
+    return (employees || []).filter((e) => e.role === 'Placement Coordinator');
   }, [employees]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
-      const res = await fetch('/api/interview-placement/candidates');
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setAllCandidates(data.candidates || []);
+      if (!silent) setLoading(true);
+      const headers = await buildHeaders();
+      const params = new URLSearchParams();
+      params.set('role', currentRole || 'Placement Coordinator');
+      if (currentEmployee?.employeeId || user?.employeeId || currentEmployee?.id) {
+        params.set('employeeId', currentEmployee?.employeeId || user?.employeeId || currentEmployee?.id);
+      }
+      if (currentEmployee?.name || user?.name) {
+        params.set('employeeName', currentEmployee?.name || user?.name);
+      }
+
+      const [candRes, intRes, actRes] = await Promise.all([
+        fetch(`/api/interview-placement/candidates?${params.toString()}`, { cache: 'no-store', headers }),
+        fetch('/api/interview-placement/interviewers', { cache: 'no-store', headers }),
+        fetch('/api/interview-placement/activity', { cache: 'no-store', headers })
+      ]);
+      const candData = await candRes.json().catch(() => ({}));
+      const intData = await intRes.json().catch(() => ({}));
+      const actData = await actRes.json().catch(() => ({}));
+
+      if (candRes.ok && candData.success) {
+        const list = candData.candidates || [];
+        setAllCandidates(list);
+        // Refresh open modal candidate object cleanly
+        setResultCommsCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
+        setPlacementCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
+      }
+      if (intRes.ok && intData.success) {
+        setInterviewersList(intData.interviewers || []);
+      }
+      if (actRes.ok && actData.success) {
+        const assignedIds = new Set((candData.candidates || []).map((c) => c.candidateId));
+        setActivityLogs(isCoordinatorOnly ? (actData.logs || []).filter((l) => assignedIds.has(l.candidateId)) : (actData.logs || []));
+        setNotifications(
+          isCoordinatorOnly
+            ? (actData.notifications || []).filter((n) => n.targetRole === 'Placement Coordinator' || n.targetRole === 'All' || assignedIds.has(n.candidateId))
+            : (actData.notifications || [])
+        );
       }
     } catch (err) {
       console.error('Failed to load Placement Coordinator data:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, []);
+  }, [buildHeaders, currentRole, currentEmployee, user, isCoordinatorOnly]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Only candidates who have HR approval AND Selected interview result (or progressed into placement)
-  const qualifiedCandidates = useMemo(() => {
-    return allCandidates.filter((c) => {
-      if (c.latestInterviewResult === 'Selected') return true;
-      return PLACEMENT_QUALIFIED_STAGES.has(c.pipelineStage) && Boolean(c.latestInterviewResult || c.placementDecision);
-    });
-  }, [allCandidates]);
-
-  // 9 Real KPIs
-  const kpis = useMemo(() => {
-    const totalQualified = qualifiedCandidates.length;
-    const pendingReview = qualifiedCandidates.filter((c) => c.pipelineStage === 'Placement Coordinator Review' || c.pipelineStage === 'Interview Selected').length;
-    const approvedSubmission = qualifiedCandidates.filter((c) => c.pipelineStage === 'Approved for Company Submission' || c.placementDecision === 'Approved for Company Submission').length;
-    const submittedCompanies = qualifiedCandidates.filter((c) => (c.employerSubmissions || []).length > 0).length;
-    const empIntScheduled = qualifiedCandidates.filter((c) => (c.employerInterviews || []).some((ei) => ei.feedback === 'Awaiting Feedback')).length;
-    const empIntCompleted = qualifiedCandidates.filter((c) => (c.employerInterviews || []).some((ei) => ei.feedback && ei.feedback !== 'Awaiting Feedback')).length;
-    const selectedByEmployer = qualifiedCandidates.filter((c) => c.pipelineStage === 'Employer Selected' || (c.employerInterviews || []).some((ei) => ei.feedback === 'Selected') || (c.employerSubmissions || []).some((s) => s.status === 'Selected by Employer')).length;
-    const offersReleased = qualifiedCandidates.filter((c) => (c.placementOffers || []).some((o) => ['Released', 'Accepted'].includes(o.offerStatus))).length;
-    const successfullyPlaced = qualifiedCandidates.filter((c) => c.pipelineStage === 'Successfully Placed' || c.finalPlacementStatus === 'Successfully Placed').length;
-    return {
-      totalQualified,
-      pendingReview,
-      approvedSubmission,
-      submittedCompanies,
-      empIntScheduled,
-      empIntCompleted,
-      selectedByEmployer,
-      offersReleased,
-      successfullyPlaced
+  useEffect(() => {
+    const handleSync = () => loadData(true);
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('sir-interview-queue-updated', handleSync);
+    const timer = setInterval(handleSync, 12000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('sir-interview-queue-updated', handleSync);
     };
-  }, [qualifiedCandidates]);
+  }, [loadData]);
+
+  const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  // All 12 Exact Live DB KPIs from Section 2
+  const kpis = useMemo(() => {
+    const totalAssignedCandidates = allCandidates.length;
+    const allRounds = allCandidates.flatMap((c) => c.interviewRounds || []);
+    const interviewsScheduled = allCandidates.filter((c) =>
+      ['Scheduled', 'Rescheduled', 'Confirmed'].includes(getLatestRound(c)?.status || c.interviewStatus)
+    ).length;
+    const interviewsConfirmed = allCandidates.filter((c) =>
+      (getLatestRound(c)?.status || c.interviewStatus) === 'Confirmed'
+    ).length;
+    const interviewsToday = allRounds.filter((r) => r.interviewDate === todayISO).length;
+    const interviewsCompleted = allCandidates.filter((c) =>
+      c.interviewStatus === 'Completed' || Boolean(c.latestInterviewResult) || (c.interviewRounds || []).some((r) => r.status === 'Completed' || Boolean(r.finalRecommendation))
+    ).length;
+    const candidatesAwaitingResults = allCandidates.filter((c) => {
+      const lr = getLatestRound(c);
+      return lr && !lr.finalRecommendation && !c.latestInterviewResult;
+    }).length;
+    const selectedCandidates = allCandidates.filter((c) => c.latestInterviewResult === 'Selected').length;
+    const offersReleased = allCandidates.filter((c) => {
+      const o = getLatestOffer(c);
+      return o && ['Released', 'Offer Released', 'Accepted', 'Offer Accepted'].includes(o.offerStatus);
+    }).length;
+    const offersAccepted = allCandidates.filter((c) => {
+      const o = getLatestOffer(c);
+      return o && (o.candidateAcceptance === 'Accepted' || o.offerStatus === 'Accepted' || c.pipelineStage === 'Offer Accepted');
+    }).length;
+    const joiningPending = allCandidates.filter((c) => {
+      const o = getLatestOffer(c);
+      return ['Joining Pending', 'Offer Accepted'].includes(c.pipelineStage) || o?.finalPlacementStatus === 'Joining Pending';
+    }).length;
+    const candidatesJoined = allCandidates.filter((c) => {
+      const o = getLatestOffer(c);
+      return c.pipelineStage === 'Joined' || c.finalPlacementStatus === 'Joined' || o?.finalPlacementStatus === 'Joined' || Boolean(o?.joiningConfirmedAt);
+    }).length;
+    const successfulPlacements = allCandidates.filter((c) => isPlacementCompletedState(c)).length;
+
+    return {
+      totalAssignedCandidates,
+      interviewsScheduled,
+      interviewsConfirmed,
+      interviewsToday,
+      interviewsCompleted,
+      candidatesAwaitingResults,
+      selectedCandidates,
+      offersReleased,
+      offersAccepted,
+      joiningPending,
+      candidatesJoined,
+      successfulPlacements
+    };
+  }, [allCandidates, todayISO]);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return qualifiedCandidates.filter((c) => {
+    return allCandidates.filter((c) => {
+      if (activeTab === 'review') {
+        // Pending scheduling / coordination before result
+        if (c.latestInterviewResult === 'Selected' && !['Scheduling Pending', 'Confirmation Pending', 'Rescheduled'].includes(c.interviewStatus)) {
+          // Still show if statusFilter explicitly asks, else focus on coordination candidates or all
+        }
+      } else if (activeTab === 'interviews') {
+        const lr = getLatestRound(c);
+        if (!lr && !['Scheduling Pending', 'Confirmation Pending', 'Scheduled', 'Confirmed', 'Rescheduled', 'Candidate No-Show', 'Feedback Pending'].includes(c.interviewStatus)) {
+          return false;
+        }
+      } else if (activeTab === 'submissions') {
+        if (!c.latestInterviewResult && (c.employerSubmissions || []).length === 0) return false;
+      } else if (activeTab === 'offers') {
+        if (c.latestInterviewResult !== 'Selected' && (c.placementOffers || []).length === 0 && !['Selection Confirmed', 'Offer Processing', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joining Pending', 'Joined', 'Placement Completed', 'Successfully Placed'].includes(c.pipelineStage)) {
+          return false;
+        }
+      }
+
       const matchesSearch = !q ||
         (c.name || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
         (c.candidateId || '').toLowerCase().includes(q) ||
         (c.jobTitle || '').toLowerCase().includes(q) ||
         (c.companyName || '').toLowerCase().includes(q);
-      const matchesStage = stageFilter === 'all' || c.pipelineStage === stageFilter;
-      return matchesSearch && matchesStage;
+
+      const lr = getLatestRound(c);
+      const effIntStatus = lr?.status || c.interviewStatus || 'Scheduling Pending';
+      const effPlaceStatus = getLatestOffer(c)?.finalPlacementStatus || c.finalPlacementStatus || c.pipelineStage || '';
+      const matchesStatus =
+        statusFilter === 'all' ||
+        effIntStatus === statusFilter ||
+        effPlaceStatus === statusFilter ||
+        c.pipelineStage === statusFilter ||
+        c.latestInterviewResult === statusFilter;
+
+      return matchesSearch && matchesStatus;
     });
-  }, [qualifiedCandidates, searchQuery, stageFilter]);
+  }, [allCandidates, activeTab, searchQuery, statusFilter]);
 
   const handleAssignCoordinator = async (candidateId, coordName) => {
     const emp = coordinatorsList.find((e) => e.name === coordName);
+    const headers = await buildHeaders();
     const res = await fetch(`/api/interview-placement/candidates/${encodeURIComponent(candidateId)}/assign`, {
       method: 'PATCH',
-      headers: actorHeaders,
+      headers,
       body: JSON.stringify({
         assignedCoordinatorId: emp?.employeeId || emp?.id || '',
         assignedCoordinatorName: coordName
@@ -207,32 +381,121 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     if (res.ok) {
       setFeedbackBanner({ type: 'success', text: `Assigned ${coordName || 'Unassigned'} as Placement Coordinator.` });
       await loadData();
+    } else {
+      const d = await res.json().catch(() => ({}));
+      setFeedbackBanner({ type: 'error', text: d.message || 'Failed to assign coordinator.' });
     }
   };
 
-  const handleSubmitDecision = async (e) => {
+  const openScheduleModal = (cand, isNextRound = false) => {
+    const latest = getLatestRound(cand);
+    const useExisting = !isNextRound && latest && !latest.finalRecommendation;
+    const roundNum = useExisting ? latest.roundNumber || 1 : (cand.interviewRounds?.length || 0) + 1;
+    setScheduleCandidate(cand);
+    setScheduleForm({
+      id: useExisting ? latest.id : '',
+      roundNumber: roundNum,
+      roundName: useExisting ? latest.roundName : `Round ${roundNum} — ${roundNum > 1 ? 'Next Interview Round' : 'Technical & Competency'}`,
+      interviewerId: useExisting ? latest.interviewerId : (cand.assignedInterviewerId || ''),
+      interviewerName: useExisting ? latest.interviewerName : (cand.assignedInterviewerName || ''),
+      interviewDate: (useExisting && latest.interviewDate) || new Date().toISOString().slice(0, 10),
+      interviewTime: (useExisting && latest.interviewTime) || '11:00',
+      interviewMode: (useExisting && latest.interviewMode) || 'Online',
+      meetingLink: (useExisting && latest.meetingLink) || '',
+      officeLocation: (useExisting && latest.officeLocation) || 'Revival International Hub',
+      instructions: (useExisting && latest.instructions) || '',
+      status: useExisting ? 'Rescheduled' : 'Scheduled',
+      availabilityConfirmed: true,
+      sendDetailsToCandidate: true
+    });
+  };
+
+  const handleSaveSchedule = async (e) => {
     e.preventDefault();
-    if (!reviewCandidate) return;
-    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(reviewCandidate.candidateId)}/decision`, {
+    if (!scheduleCandidate) return;
+    const headers = await buildHeaders();
+    const selectedInt = interviewersList.find(
+      (i) => (i.employeeId || i.id) === scheduleForm.interviewerId || i.name === scheduleForm.interviewerName
+    );
+    const res = await fetch('/api/interview-placement/interviews/schedule', {
       method: 'POST',
-      headers: actorHeaders,
+      headers,
       body: JSON.stringify({
-        ...decisionForm,
-        candidateName: reviewCandidate.name
+        ...scheduleForm,
+        interviewerId: selectedInt?.employeeId || selectedInt?.id || scheduleForm.interviewerId,
+        interviewerName: selectedInt?.name || scheduleForm.interviewerName,
+        candidateId: scheduleCandidate.candidateId,
+        candidateName: scheduleCandidate.name,
+        jobId: scheduleCandidate.jobId,
+        jobTitle: scheduleCandidate.jobTitle,
+        companyName: scheduleCandidate.companyName
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to save placement decision.' });
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to schedule interview.' });
       return;
     }
-    setReviewCandidate(null);
-    setFeedbackBanner({ type: 'success', text: `Decision "${decisionForm.decision}" saved for ${reviewCandidate.name}.` });
+    setScheduleCandidate(null);
+    window.dispatchEvent(new Event('sir-interview-queue-updated'));
+    setFeedbackBanner({
+      type: 'success',
+      text: `Interview ${scheduleForm.id ? 'rescheduled' : 'scheduled'} for ${scheduleCandidate.name} with ${selectedInt?.name || scheduleForm.interviewerName}.`
+    });
     await loadData();
   };
 
-  const openSubmitModal = (cand) => {
-    setSubmitCandidate(cand);
+  const handleSendQuickReminder = async (cand) => {
+    const lr = getLatestRound(cand);
+    const headers = await buildHeaders();
+    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(cand.candidateId)}/communication`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        candidateName: cand.name,
+        communicationType: 'Interview Reminder Sent',
+        channel: 'Email & WhatsApp',
+        notes: lr
+          ? `Sent reminder for ${lr.roundName} on ${lr.interviewDate} at ${lr.interviewTime} (${lr.interviewMode})${lr.meetingLink ? ` • ${lr.meetingLink}` : ''}.`
+          : `Sent interview coordination follow-up reminder to ${cand.name}.`,
+        sendReminder: true
+      })
+    });
+    if (res.ok) {
+      setFeedbackBanner({ type: 'success', text: `Interview reminder sent & logged for ${cand.name}.` });
+      await loadData(true);
+    }
+  };
+
+  const handleQuickInterviewStatus = async (cand, nextStatus) => {
+    const lr = getLatestRound(cand);
+    if (!lr?.id) {
+      setFeedbackBanner({ type: 'error', text: 'Schedule an interview first before updating status.' });
+      return;
+    }
+    const headers = await buildHeaders();
+    const res = await fetch(`/api/interview-placement/interviews/${encodeURIComponent(lr.id)}/status`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ status: nextStatus, candidateName: cand.name })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to update interview status.' });
+      return;
+    }
+    setFeedbackBanner({ type: 'success', text: `Interview status updated to "${nextStatus}" for ${cand.name}.` });
+    await loadData(true);
+  };
+
+  const openResultCommsModal = (cand) => {
+    setResultCommsCandidate(cand);
+    setCommForm({
+      communicationType: cand.latestInterviewResult ? 'Inform Candidate About Interview Result' : 'Candidate Availability & Schedule Confirmation',
+      channel: 'Phone & Email',
+      notes: '',
+      sendReminder: false
+    });
     setSubForm({
       companyName: cand.companyName || '',
       employerContactName: '',
@@ -247,151 +510,134 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     });
   };
 
-  const handleSubmitToCompany = async (e) => {
+  const handleLogCommunication = async (e) => {
     e.preventDefault();
-    if (!submitCandidate) return;
-    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(submitCandidate.candidateId)}/submissions`, {
+    if (!resultCommsCandidate) return;
+    const headers = await buildHeaders();
+    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(resultCommsCandidate.candidateId)}/communication`, {
       method: 'POST',
-      headers: actorHeaders,
+      headers,
       body: JSON.stringify({
-        ...subForm,
-        candidateName: submitCandidate.name
+        candidateName: resultCommsCandidate.name,
+        ...commForm
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to save communication record.' });
+      return;
+    }
+    setCommForm((p) => ({ ...p, notes: '', sendReminder: false }));
+    setFeedbackBanner({ type: 'success', text: `Communication history updated for ${resultCommsCandidate.name}.` });
+    await loadData(true);
+  };
+
+  const handleSubmitToCompany = async (e) => {
+    e.preventDefault();
+    if (!resultCommsCandidate) return;
+    const headers = await buildHeaders();
+    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(resultCommsCandidate.candidateId)}/submissions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        ...subForm,
+        candidateName: resultCommsCandidate.name
+      })
+    });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
       setFeedbackBanner({ type: 'error', text: data.message || 'Failed to submit to company.' });
       return;
     }
-    setFeedbackBanner({ type: 'success', text: `${submitCandidate.name} submitted to ${subForm.companyName}.` });
-    await loadData();
-    // Refresh modal candidate
-    setSubmitCandidate((prev) => prev ? { ...prev, employerSubmissions: [data.submission, ...(prev.employerSubmissions || [])] } : null);
+    setFeedbackBanner({ type: 'success', text: `${resultCommsCandidate.name} submitted to ${subForm.companyName}.` });
+    await loadData(true);
   };
 
-  const handleSubmissionStatusChange = async (subId, status) => {
-    const res = await fetch(`/api/interview-placement/submissions/${encodeURIComponent(subId)}/status`, {
-      method: 'PATCH',
-      headers: actorHeaders,
-      body: JSON.stringify({ status, candidateName: submitCandidate?.name || '' })
-    });
-    if (res.ok) {
-      await loadData();
-      setSubmitCandidate((prev) => prev ? {
-        ...prev,
-        employerSubmissions: (prev.employerSubmissions || []).map((s) => s.id === subId ? { ...s, status } : s)
-      } : null);
-    }
-  };
-
-  const openEmployerInterviewModal = (cand) => {
+  const openPlacementModal = (cand) => {
+    const latestOffer = getLatestOffer(cand);
     const latestSub = (cand.employerSubmissions || [])[0];
-    setEmpInterviewCandidate(cand);
-    setEmpIntForm({
-      submissionId: latestSub?.id || '',
-      companyName: latestSub?.companyName || cand.companyName || '',
-      jobRole: latestSub?.jobTitle || cand.jobTitle || '',
-      interviewRound: `Round ${(cand.employerInterviews?.length || 0) + 1}`,
-      employerInterviewer: '',
-      interviewDate: new Date().toISOString().slice(0, 10),
-      interviewTime: '14:00',
-      interviewMode: 'Online',
-      meetingLink: '',
-      instructions: ''
-    });
-  };
-
-  const handleScheduleEmployerInterview = async (e) => {
-    e.preventDefault();
-    if (!empInterviewCandidate) return;
-    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(empInterviewCandidate.candidateId)}/employer-interviews`, {
-      method: 'POST',
-      headers: actorHeaders,
-      body: JSON.stringify({ ...empIntForm, candidateName: empInterviewCandidate.name })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to schedule employer interview.' });
-      return;
-    }
-    setFeedbackBanner({ type: 'success', text: `Employer interview scheduled with ${empIntForm.companyName}.` });
-    await loadData();
-    setEmpInterviewCandidate((prev) => prev ? { ...prev, employerInterviews: [data.employerInterview, ...(prev.employerInterviews || [])] } : null);
-  };
-
-  const handleEmployerFeedback = async (eiId, feedback, feedbackNotes = '', nextInterviewDate = '') => {
-    const res = await fetch(`/api/interview-placement/employer-interviews/${encodeURIComponent(eiId)}/feedback`, {
-      method: 'PATCH',
-      headers: actorHeaders,
-      body: JSON.stringify({ feedback, feedbackNotes, nextInterviewDate, candidateName: empInterviewCandidate?.name || '' })
-    });
-    if (res.ok) {
-      setFeedbackBanner({ type: 'success', text: `Employer feedback "${feedback}" recorded.` });
-      await loadData();
-      setEmpInterviewCandidate((prev) => prev ? {
-        ...prev,
-        employerInterviews: (prev.employerInterviews || []).map((ei) => ei.id === eiId ? { ...ei, feedback, feedbackNotes, nextInterviewDate } : ei)
-      } : null);
-    }
-  };
-
-  const openOfferModal = (cand) => {
-    const latestSub = (cand.employerSubmissions || [])[0];
-    setOfferCandidate(cand);
+    setPlacementCandidate(cand);
     setOfferForm({
-      offeredJobRole: latestSub?.jobTitle || cand.jobTitle || '',
-      companyName: latestSub?.companyName || cand.companyName || '',
-      salary: latestSub?.proposedSalary || cand.expectedSalary || '',
-      currency: 'AED',
-      benefits: 'Visa, Medical Insurance, Annual Ticket',
-      offerReleaseDate: new Date().toISOString().slice(0, 10),
-      offerExpiryDate: '',
-      joiningDate: '',
-      offerLetterRef: `OFF-${Date.now().toString().slice(-6)}`,
-      candidateAcceptance: 'Pending',
-      offerStatus: 'Released',
-      finalPlacementStatus: 'Placement In Progress'
+      editOfferId: latestOffer?.id || '',
+      companyName: latestOffer?.companyName || latestSub?.companyName || cand.companyName || '',
+      offeredJobRole: latestOffer?.offeredJobRole || latestSub?.jobTitle || cand.jobTitle || '',
+      salary: latestOffer?.salary || latestSub?.proposedSalary || cand.expectedSalary || '',
+      currency: latestOffer?.currency || 'AED',
+      benefits: latestOffer?.benefits || 'Visa, Medical Insurance, Annual Ticket',
+      offerStatus: latestOffer?.offerStatus || 'Released',
+      offerReleaseDate: latestOffer?.offerReleaseDate || new Date().toISOString().slice(0, 10),
+      candidateAcceptance: latestOffer?.candidateAcceptance || 'Pending',
+      joiningDate: latestOffer?.joiningDate || '',
+      actualJoiningDate: latestOffer?.actualJoiningDate || '',
+      joiningConfirmed: Boolean(latestOffer?.joiningConfirmedAt),
+      finalPlacementStatus:
+        PLACEMENT_STATUS_OPTIONS.includes(latestOffer?.finalPlacementStatus)
+          ? latestOffer.finalPlacementStatus
+          : (PLACEMENT_STATUS_OPTIONS.includes(cand.finalPlacementStatus) ? cand.finalPlacementStatus : 'Selection Confirmed'),
+      offerLetterRef: latestOffer?.offerLetterRef || `OFF-${Date.now().toString().slice(-6)}`
     });
   };
 
-  const handleCreateOffer = async (e) => {
+  const handleSavePlacementOffer = async (e) => {
     e.preventDefault();
-    if (!offerCandidate) return;
-    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(offerCandidate.candidateId)}/offers`, {
-      method: 'POST',
-      headers: actorHeaders,
-      body: JSON.stringify({ ...offerForm, candidateName: offerCandidate.name })
+    if (!placementCandidate) return;
+    const headers = await buildHeaders();
+    const isUpdate = Boolean(offerForm.editOfferId);
+    const url = isUpdate
+      ? `/api/interview-placement/offers/${encodeURIComponent(offerForm.editOfferId)}`
+      : `/api/interview-placement/placement/${encodeURIComponent(placementCandidate.candidateId)}/offers`;
+    const res = await fetch(url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers,
+      body: JSON.stringify({
+        ...offerForm,
+        candidateName: placementCandidate.name
+      })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to release offer.' });
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to save placement & offer details.' });
       return;
     }
-    setFeedbackBanner({ type: 'success', text: `Offer released for ${offerCandidate.name} at ${offerForm.companyName}.` });
-    await loadData();
-    setOfferCandidate((prev) => prev ? { ...prev, placementOffers: [data.offer, ...(prev.placementOffers || [])] } : null);
+    setFeedbackBanner({
+      type: 'success',
+      text: offerForm.joiningConfirmed
+        ? `${placementCandidate.name} joining confirmed — Placement Status: ${data.finalPlacementStatus || 'Placement Completed'}!`
+        : `Placement tracking saved for ${placementCandidate.name}.`
+    });
+    await loadData(true);
   };
 
-  const handleConfirmJoining = async (offerId) => {
-    const res = await fetch(`/api/interview-placement/offers/${encodeURIComponent(offerId)}`, {
+  const handleQuickConfirmJoining = async (offer) => {
+    if (!placementCandidate) return;
+    const headers = await buildHeaders();
+    const actualDate = offerForm.actualJoiningDate || new Date().toISOString().slice(0, 10);
+    const res = await fetch(`/api/interview-placement/offers/${encodeURIComponent(offer.id)}`, {
       method: 'PATCH',
-      headers: actorHeaders,
+      headers,
       body: JSON.stringify({
         offerStatus: 'Accepted',
         candidateAcceptance: 'Accepted',
+        actualJoiningDate: actualDate,
         joiningConfirmed: true,
-        finalPlacementStatus: 'Successfully Placed',
-        candidateName: offerCandidate?.name || ''
+        finalPlacementStatus: 'Placement Completed',
+        candidateName: placementCandidate.name
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
-      setFeedbackBanner({ type: 'success', text: `${offerCandidate?.name} joining confirmed and marked Successfully Placed!` });
-      await loadData();
-      setOfferCandidate((prev) => prev ? {
-        ...prev,
-        placementOffers: (prev.placementOffers || []).map((o) => o.id === offerId ? { ...o, offerStatus: 'Accepted', candidateAcceptance: 'Accepted', finalPlacementStatus: 'Successfully Placed' } : o)
-      } : null);
+      setOfferForm((p) => ({
+        ...p,
+        offerStatus: 'Accepted',
+        candidateAcceptance: 'Accepted',
+        actualJoiningDate: actualDate,
+        joiningConfirmed: true,
+        finalPlacementStatus: 'Placement Completed'
+      }));
+      setFeedbackBanner({ type: 'success', text: `${placementCandidate.name} confirmed as Joined — Placement Completed!` });
+      await loadData(true);
+    } else {
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to confirm joining.' });
     }
   };
 
@@ -399,16 +645,52 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     <ScrollReveal>
       <div className="space-y-6 text-xs font-sans">
         {/* Header */}
-        <div className="bg-white dark:bg-navy-950 p-6 rounded-3xl border border-slate-200 dark:border-navy-800 shadow-sm">
-          <span className="bg-gold-500/15 text-gold-700 dark:text-gold-400 border border-gold-500/30 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
-            Module 2 • Placement Coordinator Management
-          </span>
-          <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1.5">
-            Placement Review, Employer Submissions &amp; Offer Tracking
-          </h1>
-          <p className="text-slate-600 dark:text-slate-400 mt-0.5">
-            Review interview-qualified candidates, approve for company submission, manage employer interviews, release offers, and confirm actual joining.
-          </p>
+        <div className="bg-white dark:bg-navy-950 p-6 rounded-3xl border border-slate-200 dark:border-navy-800 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="bg-gold-500/15 text-gold-700 dark:text-gold-400 border border-gold-500/30 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
+                {isCoordinatorOnly ? 'Placement Coordinator Role Workspace' : 'Placement Coordination Oversight'}
+              </span>
+              {isCoordinatorOnly && (
+                <span className="bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[10px] font-bold px-2.5 py-1 rounded-full">
+                  Assigned Candidates Only • Read-Only Evaluations
+                </span>
+              )}
+            </div>
+            <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1.5">
+              Placement Coordinator Dashboard &amp; Candidate Tracking
+            </h1>
+            <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+              Coordinate interview schedules with candidates, companies &amp; interviewers, track read-only interview evaluations, manage offers, and confirm joining until placement completion.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: 'queue', label: `All Assigned (${allCandidates.length})` },
+              { id: 'interviews', label: `Interview Scheduling` },
+              { id: 'submissions', label: `Results & Comms` },
+              { id: 'offers', label: `Placement & Offers (${kpis.selectedCandidates})` },
+              { id: 'notifications', label: `Alerts (${notifications.length})`, icon: Bell }
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                    activeTab === t.id
+                      ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                      : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                  }`}
+                >
+                  {Icon && <Icon className="w-3.5 h-3.5" />}
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {feedbackBanner && (
@@ -422,25 +704,28 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
           </div>
         )}
 
-        {/* 9 KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-3">
+        {/* 12 Exact Live DB KPI Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
-            { label: 'Qualified', value: kpis.totalQualified, icon: Users, color: 'text-blue-600 dark:text-blue-400' },
-            { label: 'Pending Review', value: kpis.pendingReview, icon: Clock, color: 'text-amber-600 dark:text-amber-400' },
-            { label: 'Approved Sub.', value: kpis.approvedSubmission, icon: CheckCircle2, color: 'text-indigo-600 dark:text-indigo-400' },
-            { label: 'Submitted', value: kpis.submittedCompanies, icon: Send, color: 'text-cyan-600 dark:text-cyan-400' },
-            { label: 'Emp. Int. Sched', value: kpis.empIntScheduled, icon: Calendar, color: 'text-purple-600 dark:text-purple-400' },
-            { label: 'Emp. Int. Done', value: kpis.empIntCompleted, icon: FileCheck, color: 'text-teal-600 dark:text-teal-400' },
-            { label: 'Emp. Selected', value: kpis.selectedByEmployer, icon: Building2, color: 'text-emerald-600 dark:text-emerald-400' },
-            { label: 'Offers Released', value: kpis.offersReleased, icon: Briefcase, color: 'text-amber-700 dark:text-gold-400' },
-            { label: 'Placed', value: kpis.successfullyPlaced, icon: Award, color: 'text-emerald-700 dark:text-emerald-300' }
+            { label: 'Total Assigned Candidates', value: kpis.totalAssignedCandidates, icon: Users, color: 'text-blue-600 dark:text-blue-400' },
+            { label: 'Interviews Scheduled', value: kpis.interviewsScheduled, icon: Calendar, color: 'text-indigo-600 dark:text-indigo-400' },
+            { label: 'Interviews Confirmed', value: kpis.interviewsConfirmed, icon: CheckCircle2, color: 'text-cyan-600 dark:text-cyan-400' },
+            { label: 'Interviews Today', value: kpis.interviewsToday, icon: Clock, color: 'text-purple-600 dark:text-purple-400' },
+            { label: 'Interviews Completed', value: kpis.interviewsCompleted, icon: FileCheck, color: 'text-teal-600 dark:text-teal-400' },
+            { label: 'Candidates Awaiting Results', value: kpis.candidatesAwaitingResults, icon: Clock, color: 'text-amber-600 dark:text-amber-400' },
+            { label: 'Selected Candidates', value: kpis.selectedCandidates, icon: UserCheck, color: 'text-emerald-600 dark:text-emerald-400' },
+            { label: 'Offers Released', value: kpis.offersReleased, icon: Send, color: 'text-amber-700 dark:text-gold-400' },
+            { label: 'Offers Accepted', value: kpis.offersAccepted, icon: Briefcase, color: 'text-teal-700 dark:text-teal-300' },
+            { label: 'Joining Pending', value: kpis.joiningPending, icon: AlertTriangle, color: 'text-orange-600 dark:text-orange-400' },
+            { label: 'Candidates Joined', value: kpis.candidatesJoined, icon: Building2, color: 'text-emerald-700 dark:text-emerald-300' },
+            { label: 'Successful Placements', value: kpis.successfulPlacements, icon: Award, color: 'text-emerald-800 dark:text-emerald-200' }
           ].map((k) => {
             const Icon = k.icon;
             return (
               <div key={k.label} className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-3.5 rounded-2xl shadow-sm">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[9px] font-extrabold uppercase text-slate-500 dark:text-slate-400">{k.label}</span>
-                  <Icon className={`w-3.5 h-3.5 ${k.color}`} />
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <span className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 leading-tight">{k.label}</span>
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${k.color}`} />
                 </div>
                 <p className={`font-serif text-xl font-bold ${k.color}`}>{k.value}</p>
               </div>
@@ -448,452 +733,587 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
           })}
         </div>
 
-        {/* Placement Candidate Queue */}
-        <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
-          <div className="flex flex-col sm:flex-row gap-3 justify-between">
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search candidate ID, name, applied job, company..."
-                className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl pl-9 pr-3 py-2 text-xs font-semibold focus:outline-none focus:border-gold-500"
-              />
-            </div>
-            <select
-              value={stageFilter}
-              onChange={(e) => setStageFilter(e.target.value)}
-              className="bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-2 font-semibold"
-            >
-              <option value="all">All Placement Stages</option>
-              <option value="Placement Coordinator Review">Pending Placement Review</option>
-              <option value="Approved for Company Submission">Approved for Company Submission</option>
-              <option value="Submitted to Employer">Submitted to Employer</option>
-              <option value="Employer Interview">Employer Interview</option>
-              <option value="Employer Selected">Employer Selected</option>
-              <option value="Offer Released">Offer Released</option>
-              <option value="Joining Pending">Joining Pending</option>
-              <option value="Successfully Placed">Successfully Placed</option>
-              <option value="On Hold">On Hold</option>
-              <option value="Rejected">Rejected</option>
-            </select>
-          </div>
-
-          {loading ? (
-            <div className="py-10 text-center text-slate-500 font-bold">Loading interview-qualified candidates...</div>
-          ) : filteredCandidates.length === 0 ? (
-            <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
-              <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">No Qualified Candidates Ready for Placement</p>
-              <p className="text-slate-500 dark:text-slate-400">
-                Candidates automatically appear here once they pass HR Operations verification and receive a &ldquo;Selected&rdquo; evaluation in Interview Management.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
-                    <th className="p-3">Candidate</th>
-                    <th className="p-3">Applied Job &amp; Company</th>
-                    <th className="p-3">Country / Exp / Salary</th>
-                    <th className="p-3">HR &amp; Interview Score</th>
-                    <th className="p-3">Placement Status</th>
-                    <th className="p-3">Coordinator</th>
-                    <th className="p-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
-                  {filteredCandidates.map((c) => (
-                    <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                      <td className="p-3">
-                        <p className="font-mono text-[10px] text-gold-700 dark:text-gold-400 font-bold">{c.candidateId.slice(0, 14)}</p>
-                        <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
-                        <p className="text-[10px] text-slate-500">{c.nationality}</p>
-                      </td>
-                      <td className="p-3">
-                        <p className="font-bold text-slate-900 dark:text-white">{c.jobTitle}</p>
-                        <p className="text-[11px] text-slate-500">{c.companyName}</p>
-                      </td>
-                      <td className="p-3">
-                        <p className="font-semibold">{c.jobLocation}</p>
-                        <p className="text-[10px] text-slate-500">{c.totalExperience} • {c.expectedSalary}</p>
-                      </td>
-                      <td className="p-3">
-                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">HR: {c.docVerificationStatus}</p>
-                        <p className="text-[11px] font-bold text-gold-700 dark:text-gold-400">
-                          Int: {c.latestInterviewResult || 'Selected'} {c.latestInterviewScore ? `(${c.latestInterviewScore}/5)` : ''}
-                        </p>
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-gold-500/15 text-gold-800 dark:text-gold-300 border border-gold-500/30">
-                          {c.pipelineStage}
-                        </span>
-                      </td>
-                      <td className="p-3">
-                        {(currentRole === 'Super Admin' || currentRole === 'Admin') ? (
-                          <select
-                            value={c.assignedCoordinatorName || ''}
-                            onChange={(e) => handleAssignCoordinator(c.candidateId, e.target.value)}
-                            className="bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-lg px-2 py-1 text-[11px] font-bold"
-                          >
-                            <option value="">Unassigned</option>
-                            {coordinatorsList.map((emp) => (
-                              <option key={emp.id} value={emp.name}>{emp.name}</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="font-semibold">{c.assignedCoordinatorName || 'Placement Desk'}</span>
-                        )}
-                      </td>
-                      <td className="p-3 text-right whitespace-nowrap">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReviewCandidate(c);
-                              setDecisionForm({ decision: 'Approved for Company Submission', remarks: '' });
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> Review &amp; Decide
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openSubmitModal(c)}
-                            className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" /> Submit ({(c.employerSubmissions || []).length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEmployerInterviewModal(c)}
-                            className="px-2.5 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Calendar className="w-3.5 h-3.5" /> Emp. Interview
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openOfferModal(c)}
-                            className="px-2.5 py-1.5 rounded-lg bg-gold-500 text-navy-950 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* PLACEMENT REVIEW & DECISION MODAL */}
-      {reviewCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
-          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
-            <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
-              <div>
-                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">Placement Review — {reviewCandidate.name}</h3>
-                <p className="text-slate-500">{reviewCandidate.jobTitle} • {reviewCandidate.jobLocation} • Expected Salary: {reviewCandidate.expectedSalary}</p>
-              </div>
-              <button type="button" onClick={() => setReviewCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1.5">
-                <h4 className="font-extrabold uppercase text-[11px] text-gold-700 dark:text-gold-400">Profile &amp; HR Screening Summary</h4>
-                <p><strong>Email / Phone:</strong> {reviewCandidate.email} / {reviewCandidate.phone}</p>
-                <p><strong>Experience:</strong> {reviewCandidate.totalExperience}</p>
-                <p><strong>Skills:</strong> {reviewCandidate.skills || '—'}</p>
-                <p><strong>HR Screening:</strong> {reviewCandidate.hrScreeningResult}</p>
-                <p><strong>Docs Verified:</strong> {reviewCandidate.docVerificationStatus}</p>
-                {reviewCandidate.resumeUrl && (
-                  <a href={reviewCandidate.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline inline-flex items-center gap-1 font-bold">
-                    View Resume <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-              </div>
-
-              <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-1.5">
-                <h4 className="font-extrabold uppercase text-[11px] text-emerald-700 dark:text-emerald-300">Internal Interview Evaluation Report</h4>
-                <p><strong>Interview Result:</strong> {reviewCandidate.latestInterviewResult || 'Selected'}</p>
-                <p><strong>Overall Average Score:</strong> {reviewCandidate.latestInterviewScore || '—'} / 5</p>
-                {(reviewCandidate.interviewRounds || []).slice(-1).map((r) => (
-                  <div key={r.id} className="space-y-1 pt-1 border-t border-emerald-200/60">
-                    <p><strong>Interviewer:</strong> {r.interviewerName}</p>
-                    <p><strong>Strengths:</strong> {r.strengths || '—'}</p>
-                    <p><strong>Feedback / Remarks:</strong> {r.interviewerRemarks || '—'}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <form onSubmit={handleSubmitDecision} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
-              <h4 className="font-serif text-base font-bold">Placement Coordinator Decision</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold mb-1">Decision *</label>
-                  <select value={decisionForm.decision} onChange={(e) => setDecisionForm({ ...decisionForm, decision: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
-                    <option value="Approved for Company Submission">Approved for Company Submission</option>
-                    <option value="On Hold">On Hold</option>
-                    <option value="Return for Re-interview">Return for Re-interview</option>
-                    <option value="Rejected">Rejected</option>
-                  </select>
+        {/* ALERTS & COMMUNICATION TAB */}
+        {activeTab === 'notifications' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 space-y-3">
+              <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Placement &amp; Interview Alerts</h3>
+              {notifications.length === 0 ? (
+                <p className="text-slate-500">No placement notifications yet.</p>
+              ) : notifications.map((n) => (
+                <div key={n.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                  <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
+                  <p className="text-slate-600 dark:text-slate-400 mt-0.5">{n.message}</p>
+                  <p className="text-[10px] text-slate-400 mt-1">{new Date(n.createdAt).toLocaleString()}</p>
                 </div>
-                <div>
-                  <label className="block font-bold mb-1">Remarks (Mandatory) *</label>
-                  <input required value={decisionForm.remarks} onChange={(e) => setDecisionForm({ ...decisionForm, remarks: e.target.value })} placeholder="Reason / instructions for submission..." className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setReviewCandidate(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Close</button>
-                <button type="submit" className="px-5 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">Save Placement Decision</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* EMPLOYER / COMPANY SUBMISSION MODAL */}
-      {submitCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
-          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
-            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
-              <h3 className="font-serif text-xl font-bold">Employer Submission — {submitCandidate.name}</h3>
-              <button type="button" onClick={() => setSubmitCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              ))}
             </div>
-
-            <form onSubmit={handleSubmitToCompany} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-bold mb-1">Company Name *</label>
-                <input required value={subForm.companyName} onChange={(e) => setSubForm({ ...subForm, companyName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Job Title *</label>
-                <input required value={subForm.jobTitle} onChange={(e) => setSubForm({ ...subForm, jobTitle: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Employer Contact Name</label>
-                <input value={subForm.employerContactName} onChange={(e) => setSubForm({ ...subForm, employerContactName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Employer Email</label>
-                <input type="email" value={subForm.employerEmail} onChange={(e) => setSubForm({ ...subForm, employerEmail: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Job Location</label>
-                <input value={subForm.jobLocation} onChange={(e) => setSubForm({ ...subForm, jobLocation: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Proposed Salary</label>
-                <input value={subForm.proposedSalary} onChange={(e) => setSubForm({ ...subForm, proposedSalary: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Submission Date</label>
-                <input type="date" value={subForm.submissionDate} onChange={(e) => setSubForm({ ...subForm, submissionDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Initial Status</label>
-                <select value={subForm.status} onChange={(e) => setSubForm({ ...subForm, status: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
-                  {SUBMISSION_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-bold mb-1">Submission Remarks</label>
-                <textarea rows={2} value={subForm.submissionRemarks} onChange={(e) => setSubForm({ ...subForm, submissionRemarks: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div className="sm:col-span-2 flex items-center gap-2">
-                <input id="cand-consent" type="checkbox" checked={subForm.consentRecorded} onChange={(e) => setSubForm({ ...subForm, consentRecorded: e.target.checked })} />
-                <label htmlFor="cand-consent" className="font-bold">Candidate consent is recorded for this company submission *</label>
-              </div>
-              <div className="sm:col-span-2 flex justify-end">
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">Submit Candidate to Company</button>
-              </div>
-            </form>
-
-            {/* Submission History */}
-            <div className="space-y-2 border-t border-slate-200 dark:border-navy-800 pt-4">
-              <h4 className="font-bold text-sm">Company Submission History ({(submitCandidate.employerSubmissions || []).length})</h4>
-              {(submitCandidate.employerSubmissions || []).map((s) => (
-                <div key={s.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
-                  <div>
-                    <p className="font-bold">{s.companyName} — {s.jobTitle}</p>
-                    <p className="text-[11px] text-slate-500">Date: {s.submissionDate} • Salary: {s.proposedSalary || '—'}</p>
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 space-y-3">
+              <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Candidate Coordination Activity</h3>
+              {activityLogs.length === 0 ? (
+                <p className="text-slate-500">No activity recorded yet.</p>
+              ) : activityLogs.map((a) => (
+                <div key={a.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">{a.action}</span>
+                    <span className="text-[10px] text-slate-400">{new Date(a.createdAt).toLocaleString()}</span>
                   </div>
-                  <select
-                    value={s.status}
-                    onChange={(e) => handleSubmissionStatusChange(s.id, e.target.value)}
-                    className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-lg px-2 py-1 font-bold"
-                  >
-                    {SUBMISSION_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
-                  </select>
+                  <p className="text-slate-600 dark:text-slate-400">{a.candidateName} • By {a.employeeName} ({a.employeeRole})</p>
+                  {a.remarks && <p className="text-[11px] text-slate-500 mt-0.5">{a.remarks}</p>}
                 </div>
               ))}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* EMPLOYER INTERVIEW MANAGEMENT MODAL */}
-      {empInterviewCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
-          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
-            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
-              <h3 className="font-serif text-xl font-bold">Employer Interviews — {empInterviewCandidate.name}</h3>
-              <button type="button" onClick={() => setEmpInterviewCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+        ) : (
+          /* CANDIDATE COORDINATION TABLE */
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row gap-3 justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search candidate name, phone, email, company, job position..."
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl pl-9 pr-3 py-2 text-xs font-semibold focus:outline-none focus:border-gold-500"
+                />
+              </div>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-2 font-semibold"
+              >
+                <option value="all">All Interview &amp; Placement Statuses</option>
+                {INTERVIEW_STATUS_OPTIONS.map((s) => (
+                  <option key={`int-${s}`} value={s}>Interview: {s}</option>
+                ))}
+                {PLACEMENT_STATUS_OPTIONS.map((s) => (
+                  <option key={`plc-${s}`} value={s}>Placement: {s}</option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={handleScheduleEmployerInterview} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {loading ? (
+              <div className="py-10 text-center text-slate-500 font-bold">Loading assigned candidates from database...</div>
+            ) : filteredCandidates.length === 0 ? (
+              <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
+                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">
+                  No Assigned Candidates in This View
+                </p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  Candidates assigned to you by HR Operations (or Super Admin) appear here automatically for scheduling, result follow-up, and placement tracking.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                      <th className="p-3 whitespace-nowrap">Candidate Name</th>
+                      <th className="p-3 whitespace-nowrap">Contact Number</th>
+                      <th className="p-3 whitespace-nowrap">Email</th>
+                      <th className="p-3 whitespace-nowrap">Company Name</th>
+                      <th className="p-3 whitespace-nowrap">Job Position</th>
+                      <th className="p-3 whitespace-nowrap">Interviewer Name</th>
+                      <th className="p-3 whitespace-nowrap">Interview Date</th>
+                      <th className="p-3 whitespace-nowrap">Interview Status</th>
+                      <th className="p-3 whitespace-nowrap">Placement Status</th>
+                      {isExecutiveOverride && <th className="p-3 whitespace-nowrap">Coordinator</th>}
+                      <th className="p-3 text-right whitespace-nowrap">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                    {filteredCandidates.map((c) => {
+                      const lr = getLatestRound(c);
+                      const lo = getLatestOffer(c);
+                      const effIntStatus = lr?.status || c.interviewStatus || 'Scheduling Pending';
+                      const effPlaceStatus =
+                        lo?.finalPlacementStatus ||
+                        (c.latestInterviewResult === 'Selected' ? (c.pipelineStage || 'Selection Confirmed') : c.finalPlacementStatus || c.pipelineStage);
+                      const isSelectedCand =
+                        c.latestInterviewResult === 'Selected' ||
+                        (c.placementOffers || []).length > 0 ||
+                        PLACEMENT_STATUS_OPTIONS.includes(c.pipelineStage) ||
+                        c.pipelineStage === 'Successfully Placed';
+                      return (
+                        <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
+                          <td className="p-3 whitespace-nowrap">
+                            <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
+                            <p className="text-[10px] font-mono text-gold-700 dark:text-gold-400">{c.candidateId}</p>
+                          </td>
+                          <td className="p-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.phone || '—'}</td>
+                          <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.email || '—'}</td>
+                          <td className="p-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">{lo?.companyName || c.companyName || '—'}</td>
+                          <td className="p-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">{lo?.offeredJobRole || c.jobTitle || '—'}</td>
+                          <td className="p-3 whitespace-nowrap">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              {lr?.interviewerName || c.assignedInterviewerName || 'Unassigned'}
+                            </span>
+                          </td>
+                          <td className="p-3 font-mono whitespace-nowrap">
+                            {lr?.interviewDate ? (
+                              <span>{lr.interviewDate} <span className="text-slate-500">{lr.interviewTime}</span></span>
+                            ) : (
+                              <span className="text-slate-400">Not Scheduled</span>
+                            )}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="space-y-1">
+                              <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effIntStatus] || STATUS_BADGE_MAP['Scheduling Pending']}`}>
+                                {effIntStatus}
+                              </span>
+                              {c.latestInterviewResult && (
+                                <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                                  Result: {c.latestInterviewResult}{c.latestInterviewScore ? ` (${c.latestInterviewScore}/5)` : ''}
+                                </p>
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effPlaceStatus] || 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 border-slate-300'}`}>
+                              {effPlaceStatus || 'Coordination Pending'}
+                            </span>
+                          </td>
+                          {isExecutiveOverride && (
+                            <td className="p-3 whitespace-nowrap">
+                              <select
+                                value={c.assignedCoordinatorName || ''}
+                                onChange={(e) => handleAssignCoordinator(c.candidateId, e.target.value)}
+                                className="bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-lg px-2 py-1 text-[11px] font-bold"
+                              >
+                                <option value="">Unassigned</option>
+                                {coordinatorsList.map((emp) => (
+                                  <option key={emp.id} value={emp.name}>{emp.name}</option>
+                                ))}
+                              </select>
+                            </td>
+                          )}
+                          <td className="p-3 text-right whitespace-nowrap">
+                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openScheduleModal(c)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Coordinate & Schedule / Reschedule Interview"
+                              >
+                                <CalendarPlus className="w-3.5 h-3.5" /> {lr ? 'Schedule / Edit' : 'Schedule'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSendQuickReminder(c)}
+                                className="px-2 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Send Interview Reminder to Candidate"
+                              >
+                                <Bell className="w-3.5 h-3.5" /> Remind
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openResultCommsModal(c)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                title="View Read-Only Evaluation & Log Communication"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> Result &amp; Comms
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!isSelectedCand}
+                                onClick={() => openPlacementModal(c)}
+                                className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 ${
+                                  isSelectedCand
+                                    ? 'bg-gold-500 text-navy-950 cursor-pointer hover:opacity-90'
+                                    : 'bg-slate-100 dark:bg-navy-800 text-slate-400 cursor-not-allowed'
+                                }`}
+                                title={isSelectedCand ? 'Manage Offer Letter & Joining Confirmation' : 'Available once candidate is Selected'}
+                              >
+                                <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* INTERVIEW SCHEDULING & COORDINATION MODAL */}
+      {scheduleCandidate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
               <div>
-                <label className="block font-bold mb-1">Company *</label>
-                <input required value={empIntForm.companyName} onChange={(e) => setEmpIntForm({ ...empIntForm, companyName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
+                  Coordinate &amp; Schedule Interview — {scheduleCandidate.name}
+                </h3>
+                <p className="text-slate-500">{scheduleCandidate.companyName} • {scheduleCandidate.jobTitle} • {scheduleCandidate.phone}</p>
+              </div>
+              <button type="button" onClick={() => setScheduleCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            {/* Quick Attendance / Progress Updater */}
+            {getLatestRound(scheduleCandidate) && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">Track Current Attendance / Progress:</span>
+                <select
+                  value={getLatestRound(scheduleCandidate)?.status || 'Scheduled'}
+                  onChange={(e) => handleQuickInterviewStatus(scheduleCandidate, e.target.value)}
+                  className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-lg px-2.5 py-1 font-bold"
+                >
+                  {INTERVIEW_STATUS_OPTIONS.filter((s) => s !== 'Completed').map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSchedule} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold mb-1">Interview Round *</label>
+                <input required value={scheduleForm.roundName} onChange={(e) => setScheduleForm({ ...scheduleForm, roundName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Job Role *</label>
-                <input required value={empIntForm.jobRole} onChange={(e) => setEmpIntForm({ ...empIntForm, jobRole: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Interview Round</label>
-                <input value={empIntForm.interviewRound} onChange={(e) => setEmpIntForm({ ...empIntForm, interviewRound: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Employer Interviewer</label>
-                <input value={empIntForm.employerInterviewer} onChange={(e) => setEmpIntForm({ ...empIntForm, employerInterviewer: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <label className="block font-bold mb-1">Coordinate Available Interviewer *</label>
+                <select required value={scheduleForm.interviewerName} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewerName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
+                  <option value="">Select Interviewer</option>
+                  {interviewersList.map((emp) => (
+                    <option key={emp.id} value={emp.name}>
+                      {emp.name} ({emp.activeAssignedCount || 0} active)
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-bold mb-1">Interview Date *</label>
-                <input required type="date" value={empIntForm.interviewDate} onChange={(e) => setEmpIntForm({ ...empIntForm, interviewDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <input required type="date" value={scheduleForm.interviewDate} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">Interview Time *</label>
-                <input required type="time" value={empIntForm.interviewTime} onChange={(e) => setEmpIntForm({ ...empIntForm, interviewTime: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <input required type="time" value={scheduleForm.interviewTime} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewTime: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Mode</label>
-                <select value={empIntForm.interviewMode} onChange={(e) => setEmpIntForm({ ...empIntForm, interviewMode: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5">
+                <label className="block font-bold mb-1">Interview Mode</label>
+                <select value={scheduleForm.interviewMode} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewMode: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
                   <option value="Online">Online</option>
                   <option value="Offline">Offline</option>
                   <option value="Phone">Phone</option>
                 </select>
               </div>
               <div>
-                <label className="block font-bold mb-1">Meeting Link</label>
-                <input value={empIntForm.meetingLink} onChange={(e) => setEmpIntForm({ ...empIntForm, meetingLink: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <label className="block font-bold mb-1">Interview Status</label>
+                <select value={scheduleForm.status} onChange={(e) => setScheduleForm({ ...scheduleForm, status: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
+                  {INTERVIEW_STATUS_OPTIONS.filter((s) => s !== 'Completed').map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
               </div>
-              <div className="sm:col-span-2 flex justify-end">
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">Schedule Employer Interview</button>
+              <div>
+                <label className="block font-bold mb-1">Share Meeting Link</label>
+                <input type="url" placeholder="https://meet.google.com/..." value={scheduleForm.meetingLink} onChange={(e) => setScheduleForm({ ...scheduleForm, meetingLink: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Share Venue / Office Information</label>
+                <input value={scheduleForm.officeLocation} onChange={(e) => setScheduleForm({ ...scheduleForm, officeLocation: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">Instructions &amp; Company Coordination Notes</label>
+                <textarea rows={2} value={scheduleForm.instructions} onChange={(e) => setScheduleForm({ ...scheduleForm, instructions: e.target.value })} placeholder="Candidate prep instructions & company coordinator notes..." className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 font-bold cursor-pointer">
+                  <input type="checkbox" checked={scheduleForm.availabilityConfirmed} onChange={(e) => setScheduleForm({ ...scheduleForm, availabilityConfirmed: e.target.checked })} />
+                  <span>Candidate availability confirmed</span>
+                </label>
+                <label className="flex items-center gap-2 font-bold cursor-pointer">
+                  <input type="checkbox" checked={scheduleForm.sendDetailsToCandidate} onChange={(e) => setScheduleForm({ ...scheduleForm, sendDetailsToCandidate: e.target.checked })} />
+                  <span>Send interview details &amp; link/venue to candidate</span>
+                </label>
+              </div>
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setScheduleCandidate(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">
+                  {scheduleForm.id ? 'Update & Reschedule Interview' : 'Assign & Save Schedule'}
+                </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
 
-            <div className="space-y-2 border-t border-slate-200 dark:border-navy-800 pt-4">
-              <h4 className="font-bold text-sm">Employer Interview Rounds &amp; Feedback ({(empInterviewCandidate.employerInterviews || []).length})</h4>
-              {(empInterviewCandidate.employerInterviews || []).map((ei) => (
-                <div key={ei.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
-                  <div>
-                    <p className="font-bold">{ei.companyName} — {ei.interviewRound} ({ei.jobRole})</p>
-                    <p className="text-[11px] text-slate-500">{ei.interviewDate} at {ei.interviewTime} • Panel: {ei.employerInterviewer || 'Employer Panel'}</p>
-                  </div>
-                  <select
-                    value={ei.feedback}
-                    onChange={(e) => handleEmployerFeedback(ei.id, e.target.value)}
-                    className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-lg px-2 py-1 font-bold"
+      {/* READ-ONLY EVALUATION VIEW + COMMUNICATION HISTORY + RESULT FOLLOW-UP MODAL */}
+      {resultCommsCandidate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
+            <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
+                  Interview Result Tracking &amp; Communication — {resultCommsCandidate.name}
+                </h3>
+                <p className="text-slate-500">{resultCommsCandidate.jobTitle} • {resultCommsCandidate.companyName} • {resultCommsCandidate.phone}</p>
+              </div>
+              <button type="button" onClick={() => setResultCommsCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            {/* Read-Only Interviewer Evaluation */}
+            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-extrabold uppercase text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" /> Interviewer Submitted Evaluation (Read-Only)
+                </h4>
+                {resultCommsCandidate.latestInterviewResult && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-white dark:bg-navy-900 border border-emerald-300">
+                    Result: {resultCommsCandidate.latestInterviewResult} ({resultCommsCandidate.latestInterviewScore || '—'}/5)
+                  </span>
+                )}
+              </div>
+
+              {(resultCommsCandidate.interviewRounds || []).filter((r) => r.finalRecommendation).length === 0 ? (
+                <p className="text-slate-600 dark:text-slate-400">
+                  No interview evaluation submitted yet by the assigned Interviewer.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {resultCommsCandidate.interviewRounds.filter((r) => r.finalRecommendation).map((r) => (
+                    <div key={r.id} className="p-3.5 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-navy-700 space-y-2">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <span className="font-bold">{r.roundName} • Evaluated by {r.evaluatedBy || r.interviewerName}</span>
+                        <span className="font-extrabold text-gold-700 dark:text-gold-400">Avg: {r.averageScore}/5 • {r.finalRecommendation}</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                        <div><strong>Technical:</strong> {r.scoreTechnical}/5</div>
+                        <div><strong>Communication:</strong> {r.scoreCommunication}/5</div>
+                        <div><strong>Problem Solving:</strong> {r.scoreProblemSolving}/5</div>
+                        <div><strong>Job Knowledge:</strong> {r.scoreJobKnowledge}/5</div>
+                        <div><strong>Overall:</strong> {r.scoreOverall}/5</div>
+                      </div>
+                      <p><strong>Strengths:</strong> {r.strengths || '—'}</p>
+                      <p><strong>Areas of Improvement:</strong> {r.areasOfImprovement || '—'}</p>
+                      <p><strong>Interview Feedback:</strong> {r.interviewerRemarks || '—'}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Next Round or Proceed to Placement actions */}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = resultCommsCandidate;
+                    setResultCommsCandidate(null);
+                    openScheduleModal(target, true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer inline-flex items-center gap-1"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5" /> Coordinate Next Interview Round
+                </button>
+                {resultCommsCandidate.latestInterviewResult === 'Selected' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = resultCommsCandidate;
+                      setResultCommsCandidate(null);
+                      openPlacementModal(target);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1"
                   >
-                    {EMPLOYER_FEEDBACK_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
+                    <Award className="w-3.5 h-3.5" /> Open Placement &amp; Offer Tracking
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Candidate & Company Communication Form */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form onSubmit={handleLogCommunication} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
+                <h4 className="font-serif text-base font-bold flex items-center gap-1.5"><MessageSquare className="w-4 h-4 text-gold-500" /> Log Candidate / Company Communication</h4>
+                <div>
+                  <label className="block font-bold mb-1">Communication Purpose</label>
+                  <select value={commForm.communicationType} onChange={(e) => setCommForm({ ...commForm, communicationType: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold">
+                    <option value="Candidate Availability & Schedule Confirmation">Candidate Availability &amp; Schedule Confirmation</option>
+                    <option value="Inform Candidate About Interview Result">Inform Candidate About Interview Result</option>
+                    <option value="Follow Up with Company">Follow Up with Company</option>
+                    <option value="Coordinate Next Interview Round">Coordinate Next Interview Round</option>
+                    <option value="Track Pending Decision">Track Pending Decision</option>
+                    <option value="Offer & Joining Follow-up">Offer &amp; Joining Follow-up</option>
                   </select>
                 </div>
-              ))}
+                <div>
+                  <label className="block font-bold mb-1">Channel</label>
+                  <select value={commForm.channel} onChange={(e) => setCommForm({ ...commForm, channel: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold">
+                    <option value="Phone & Email">Phone &amp; Email</option>
+                    <option value="Phone Call">Phone Call</option>
+                    <option value="WhatsApp">WhatsApp</option>
+                    <option value="Email">Email</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Communication Notes *</label>
+                  <textarea required rows={3} value={commForm.notes} onChange={(e) => setCommForm({ ...commForm, notes: e.target.value })} placeholder="Record candidate response, company feedback follow-up, or next steps..." className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
+                </div>
+                <label className="flex items-center gap-2 font-bold cursor-pointer">
+                  <input type="checkbox" checked={commForm.sendReminder} onChange={(e) => setCommForm({ ...commForm, sendReminder: e.target.checked })} />
+                  <span>Also send interview reminder alert</span>
+                </label>
+                <button type="submit" className="w-full py-2 rounded-xl bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 font-extrabold cursor-pointer">
+                  Save Communication Log
+                </button>
+              </form>
+
+              {/* Company Submission Mini-Form */}
+              <form onSubmit={handleSubmitToCompany} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
+                <h4 className="font-serif text-base font-bold flex items-center gap-1.5"><Building2 className="w-4 h-4 text-blue-500" /> Company Coordination / Submission</h4>
+                <div className="grid grid-cols-2 gap-2">
+                  <input required placeholder="Company Name *" value={subForm.companyName} onChange={(e) => setSubForm({ ...subForm, companyName: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold" />
+                  <input required placeholder="Job Position *" value={subForm.jobTitle} onChange={(e) => setSubForm({ ...subForm, jobTitle: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold" />
+                  <input placeholder="Employer Contact" value={subForm.employerContactName} onChange={(e) => setSubForm({ ...subForm, employerContactName: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
+                  <input placeholder="Proposed Salary" value={subForm.proposedSalary} onChange={(e) => setSubForm({ ...subForm, proposedSalary: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
+                </div>
+                <textarea rows={2} placeholder="Company follow-up or submission notes..." value={subForm.submissionRemarks} onChange={(e) => setSubForm({ ...subForm, submissionRemarks: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
+                <button type="submit" className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold cursor-pointer">
+                  Submit / Update Company Record
+                </button>
+              </form>
+            </div>
+
+            {/* Candidate Communication History List */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+              <h4 className="font-extrabold uppercase text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" /> Candidate Communication &amp; Coordination History ({(resultCommsCandidate.communicationLogs || []).length})
+              </h4>
+              {(resultCommsCandidate.communicationLogs || []).length === 0 ? (
+                <p className="text-slate-500">No communication entries logged yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-52 overflow-y-auto">
+                  {resultCommsCandidate.communicationLogs.map((log) => (
+                    <div key={log.id} className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <div className="flex justify-between gap-2">
+                        <span className="font-bold text-slate-900 dark:text-white">{log.action}</span>
+                        <span className="text-[10px] text-slate-400">{new Date(log.createdAt).toLocaleString()}</span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400">{log.remarks}</p>
+                      <p className="text-[10px] text-slate-400">Logged by {log.employeeName} ({log.employeeRole})</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* OFFER & PLACEMENT MANAGEMENT MODAL */}
-      {offerCandidate && (
+      {/* PLACEMENT MANAGEMENT (OFFER & JOINING TRACKING) MODAL */}
+      {placementCandidate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
             <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
-              <h3 className="font-serif text-xl font-bold">Offer &amp; Placement — {offerCandidate.name}</h3>
-              <button type="button" onClick={() => setOfferCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              <div>
+                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">Placement Management — {placementCandidate.name}</h3>
+                <p className="text-slate-500">Track offers, acceptance, expected &amp; actual joining until Placement Completed.</p>
+              </div>
+              <button type="button" onClick={() => setPlacementCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
 
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-center gap-2 text-amber-800 dark:text-amber-300 font-bold">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Candidate will not be marked &ldquo;Successfully Placed&rdquo; until actual joining is confirmed.</span>
+              <span>Actual Joining Confirmation is required before marking Placement Status as &ldquo;Joined&rdquo; or &ldquo;Placement Completed&rdquo;.</span>
             </div>
 
-            <form onSubmit={handleCreateOffer} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <form onSubmit={handleSavePlacementOffer} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-bold mb-1">Offered Job Role *</label>
-                <input required value={offerForm.offeredJobRole} onChange={(e) => setOfferForm({ ...offerForm, offeredJobRole: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Company *</label>
+                <label className="block font-bold mb-1">Company Name *</label>
                 <input required value={offerForm.companyName} onChange={(e) => setOfferForm({ ...offerForm, companyName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Salary</label>
-                <input value={offerForm.salary} onChange={(e) => setOfferForm({ ...offerForm, salary: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <label className="block font-bold mb-1">Job Position *</label>
+                <input required value={offerForm.offeredJobRole} onChange={(e) => setOfferForm({ ...offerForm, offeredJobRole: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Offered Salary</label>
+                <input value={offerForm.salary} onChange={(e) => setOfferForm({ ...offerForm, salary: e.target.value })} placeholder="e.g. 22,000" className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">Currency</label>
                 <input value={offerForm.currency} onChange={(e) => setOfferForm({ ...offerForm, currency: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
               </div>
               <div>
+                <label className="block font-bold mb-1">Offer Letter Status</label>
+                <select value={offerForm.offerStatus} onChange={(e) => setOfferForm({ ...offerForm, offerStatus: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
+                  {OFFER_LETTER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </div>
+              <div>
                 <label className="block font-bold mb-1">Offer Release Date</label>
                 <input type="date" value={offerForm.offerReleaseDate} onChange={(e) => setOfferForm({ ...offerForm, offerReleaseDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Offer Acceptance Status</label>
+                <select value={offerForm.candidateAcceptance} onChange={(e) => setOfferForm({ ...offerForm, candidateAcceptance: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
+                  {ACCEPTANCE_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
               </div>
               <div>
                 <label className="block font-bold mb-1">Expected Joining Date</label>
                 <input type="date" value={offerForm.joiningDate} onChange={(e) => setOfferForm({ ...offerForm, joiningDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Offer Status</label>
-                <select value={offerForm.offerStatus} onChange={(e) => setOfferForm({ ...offerForm, offerStatus: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
-                  {OFFER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                <label className="block font-bold mb-1">Actual Joining Date</label>
+                <input type="date" value={offerForm.actualJoiningDate} onChange={(e) => setOfferForm({ ...offerForm, actualJoiningDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Offer Letter Ref</label>
-                <input value={offerForm.offerLetterRef} onChange={(e) => setOfferForm({ ...offerForm, offerLetterRef: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <label className="block font-bold mb-1">Placement Status *</label>
+                <select value={offerForm.finalPlacementStatus} onChange={(e) => setOfferForm({ ...offerForm, finalPlacementStatus: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-extrabold">
+                  {PLACEMENT_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
               </div>
-              <div className="sm:col-span-2">
-                <label className="block font-bold mb-1">Benefits</label>
-                <input value={offerForm.benefits} onChange={(e) => setOfferForm({ ...offerForm, benefits: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              <div className="sm:col-span-2 flex items-center gap-2 pt-1">
+                <input id="joining-conf-chk" type="checkbox" checked={offerForm.joiningConfirmed} onChange={(e) => setOfferForm({ ...offerForm, joiningConfirmed: e.target.checked })} />
+                <label htmlFor="joining-conf-chk" className="font-bold cursor-pointer">
+                  Joining Confirmation — Candidate has officially joined the company
+                </label>
               </div>
-              <div className="sm:col-span-2 flex justify-end">
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">Release Offer</button>
+              <div className="sm:col-span-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setPlacementCandidate(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Close</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">
+                  {offerForm.editOfferId ? 'Update Placement & Offer' : 'Save Offer & Placement Tracking'}
+                </button>
               </div>
             </form>
 
-            <div className="space-y-2 border-t border-slate-200 dark:border-navy-800 pt-4">
-              <h4 className="font-bold text-sm">Released Offers &amp; Joining Confirmation ({(offerCandidate.placementOffers || []).length})</h4>
-              {(offerCandidate.placementOffers || []).map((o) => (
-                <div key={o.id} className="p-3.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-3">
-                  <div>
-                    <p className="font-bold">{o.offeredJobRole} at {o.companyName} ({o.salary} {o.currency})</p>
-                    <p className="text-[11px] text-slate-500">
-                      Offer Status: <strong>{o.offerStatus}</strong> • Final Status: <strong>{o.finalPlacementStatus}</strong>
-                    </p>
+            {/* Saved Offers */}
+            {(placementCandidate.placementOffers || []).length > 0 && (
+              <div className="space-y-2 border-t border-slate-200 dark:border-navy-800 pt-4">
+                <h4 className="font-bold text-sm">Recorded Offers &amp; Joining Status ({placementCandidate.placementOffers.length})</h4>
+                {placementCandidate.placementOffers.map((o) => (
+                  <div key={o.id} className="p-3.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-3">
+                    <div>
+                      <p className="font-bold">{o.offeredJobRole} at {o.companyName} ({o.salary} {o.currency})</p>
+                      <p className="text-[11px] text-slate-500">
+                        Offer Letter: <strong>{o.offerStatus}</strong> • Acceptance: <strong>{o.candidateAcceptance}</strong> • Expected Joining: <strong>{o.joiningDate || 'TBD'}</strong>
+                        {o.actualJoiningDate && <> • Actual Joining: <strong>{o.actualJoiningDate}</strong></>}
+                      </p>
+                      <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">Placement Status: {o.finalPlacementStatus}</p>
+                    </div>
+                    {!['Placement Completed', 'Successfully Placed'].includes(o.finalPlacementStatus) ? (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickConfirmJoining(o)}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer"
+                      >
+                        Confirm Joining &amp; Complete Placement
+                      </button>
+                    ) : (
+                      <span className="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-extrabold">
+                        ✓ Placement Completed
+                      </span>
+                    )}
                   </div>
-                  {o.finalPlacementStatus !== 'Successfully Placed' ? (
-                    <button
-                      type="button"
-                      onClick={() => handleConfirmJoining(o.id)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer"
-                    >
-                      Confirm Joining &amp; Mark Placed
-                    </button>
-                  ) : (
-                    <span className="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-extrabold">
-                      ✓ Successfully Placed
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

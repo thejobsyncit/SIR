@@ -1737,7 +1737,7 @@ export const CrmProvider = ({ children }) => {
       return currentRole === 'Interviewer' || currentRole === 'Super Admin' || currentRole === 'Admin' || currentRole === 'HR Lead';
     }
     if (moduleName === 'placement-coordinator' || (typeof moduleName === 'string' && moduleName.startsWith('plc-'))) {
-      return currentRole === 'Placement Coordinator' || currentRole === 'Super Admin' || currentRole === 'Admin' || currentRole === 'HR Lead';
+      return currentRole === 'Placement Coordinator' || currentRole === 'Super Admin' || currentRole === 'Admin';
     }
     const permissions = (currentRole && ROLE_PERMISSIONS[currentRole]) || [];
     return permissions.includes('all') || permissions.includes(moduleName);
@@ -2341,7 +2341,7 @@ export const CrmProvider = ({ children }) => {
       'Admin': { id: 'emp-2', employeeId: 'REV-EMP-002', name: 'Sarah Jenkins', email: 'sarah.admin@revivalinternational.com', avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80', department: 'Administration' },
       'HR Lead': { id: 'emp-3', employeeId: 'REV-EMP-003', name: 'Sarah Al Zaabi', email: 'sarah.hr@revivalinternational.com', avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80', department: 'Human Resources' },
       'Recruiter': { id: 'emp-4', employeeId: 'REV-EMP-004', name: 'Kishore Kumar', email: 'kishore.recruiter@revivalinternational.com', avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150&auto=format&fit=crop&q=80', department: 'Recruitment & ATS' },
-      'Placement Coordinator': { id: 'emp-5', employeeId: 'REV-EMP-005', name: 'Dhanalakshimi', email: 'dhana.jasync@gmail.com', altEmail: 'dhanalakshimi@revivalinternational.com', avatar: 'https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?w=150&auto=format&fit=crop&q=80', department: 'Placement & Industry Relations' },
+      'Placement Coordinator': { id: 'emp-5', employeeId: 'REV-EMP-005', name: 'Sreeja Nair', email: 'sreeja.jasync@gmail.com', avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80', department: 'Placement & Industry Relations', designation: 'Senior Placement Coordinator' },
       'HR Operations': { id: 'emp-6', employeeId: 'REV-EMP-006', name: 'Balavarshini S.', email: 'balavarshini.s@revivalinternational.com', altEmail: 'balavarshini2223@gmail.com', avatar: '', department: 'International HR Operations', operationTeam: 'International HR Operations', designation: 'Lead HR Operations Specialist' },
       'Interviewer': { id: 'emp-tariq', employeeId: 'REV-EMP-007', name: 'Dr. Tariq Al-Hashimi', email: 'tariq.interviewer@revivalinternational.com', avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80', department: 'Technical & Academic Assessment Panel', designation: 'Senior Technical Interviewer & Panellist' }
     };

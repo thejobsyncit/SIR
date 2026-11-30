@@ -3461,6 +3461,25 @@ const matchesExperienceYears = (job, years) => {
   return min <= y && max >= y;
 };
 
+const classifyJobScope = (job = {}) => {
+  const explicitScope = String(job.hiringScope || job.scope || job.type || '').trim().toLowerCase();
+  if (explicitScope === 'domestic') return 'Domestic';
+  if (explicitScope === 'international') return 'International';
+
+  const visa = String(job.visaSponsorship || '').trim().toLowerCase();
+  if (visa.includes('domestic')) return 'Domestic';
+
+  const country = String(job.country || '').trim().toLowerCase();
+  if (country === 'india' || country === 'domestic' || country === 'in') return 'Domestic';
+  if (country && country !== 'india' && country !== 'domestic') return 'International';
+
+  const loc = String(job.location || '').trim().toLowerCase();
+  if (/(^|\b)(india|chennai|mumbai|bangalore|bengaluru|delhi|new delhi|hyderabad|pune|kolkata|coimbatore|kochi|ahmedabad|noida|gurugram|gurgaon|tamil nadu|karnataka|maharashtra|kerala|telangana)(\b|$)/i.test(loc)) {
+    return 'Domestic';
+  }
+  return 'International';
+};
+
 app.get('/api/jobs', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -3618,13 +3637,22 @@ app.get('/api/jobs', async (req, res) => {
       });
     }
 
-    // Parse array columns
+    // Parse array columns & tag hiringScope (Domestic vs International)
     rows = rows.map(r => ({
       ...r,
       skills: parseArray(r.skills),
       benefits: parseArray(r.benefits),
-      featured: r.featured === 1
+      featured: r.featured === 1,
+      hiringScope: classifyJobScope(r)
     }));
+
+    // Optional hiringScope filter (?scope=domestic or ?scope=international)
+    if (req.query.scope && req.query.scope !== 'all') {
+      const targetScope = String(req.query.scope).trim().toLowerCase();
+      if (targetScope === 'domestic' || targetScope === 'international') {
+        rows = rows.filter(r => String(r.hiringScope || '').toLowerCase() === targetScope);
+      }
+    }
 
     // Sorting: recommended, relevance, date (plus legacy options)
     const sortBy = req.query.sortBy || 'recommended';
@@ -3702,8 +3730,18 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
       educationLevel, requiredDegree, academicQualifications, mandatoryLicences,
       contractType, contractDuration, contractRenewal,
       accommodation, transportation, livingAllowancesDetails,
-      visaSponsorship, visaSupportDetails, closingDate, status
+      visaSponsorship, visaSupportDetails, closingDate, status,
+      hiringScope, type
     } = req.body;
+
+    const requestedScope = String(hiringScope || type || '').trim().toLowerCase();
+    const isDomesticPost = requestedScope === 'domestic' || String(country || '').trim().toLowerCase() === 'india' || /india/i.test(location || '');
+    const normalizedCountry = isDomesticPost
+      ? (country && /india|domestic/i.test(country) ? country : 'India')
+      : (country || 'UAE');
+    const normalizedVisa = isDomesticPost
+      ? (visaSponsorship && /domestic/i.test(visaSponsorship) ? visaSponsorship : 'Domestic Hiring (No Visa Required)')
+      : (visaSponsorship || 'Visa sponsorship provided');
 
     // Validate application closing date
     if (closingDate) {
@@ -3720,7 +3758,13 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
 
     const jobId = id || `job-${Date.now()}`;
     const skillsStr = JSON.stringify(Array.isArray(skills) ? skills : (skills ? skills.split(',').map(s => s.trim()).filter(Boolean) : ['Management']));
-    const benefitsStr = JSON.stringify(Array.isArray(benefits) ? benefits : (benefits ? benefits.split(',').map(b => b.trim()).filter(Boolean) : ['Tax-free salary', 'Visa Sponsorship']));
+    const benefitsStr = JSON.stringify(
+      Array.isArray(benefits)
+        ? benefits
+        : (benefits
+            ? benefits.split(',').map(b => b.trim()).filter(Boolean)
+            : (isDomesticPost ? ['PF & Gratuity', 'Health Insurance'] : ['Tax-free salary', 'Visa Sponsorship']))
+    );
 
     const todayDateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const db = await getDb();
@@ -3734,19 +3778,25 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
-      jobId, title || 'Untitled', company || 'Revival International', country || (/india/i.test(location || '') ? 'India' : 'UAE'), location || '',
+      jobId, title || 'Untitled', company || 'Revival International', normalizedCountry, location || '',
       salary || 'Negotiable', experience || '2-5 Years', jobType || 'Full-time', category || 'General',
-      description || '', vacancies || '1', skillsStr, qualification || "Bachelor's Degree", benefitsStr, todayDateStr,
+      description || '', String(vacancies || '1'), skillsStr, qualification || "Bachelor's Degree", benefitsStr, todayDateStr,
       educationLevel || "Bachelor's Degree", requiredDegree || qualification || '', academicQualifications || '', mandatoryLicences || '',
       contractType || jobType || 'Permanent', contractDuration || 'Indefinite', contractRenewal || 'Yes, Renewable upon mutual agreement',
-      accommodation || 'Allowance Provided', transportation || 'Allowance Provided', livingAllowancesDetails || '',
-      visaSponsorship || 'Visa sponsorship provided', visaSupportDetails || 'Full visa sponsorship assistance provided.', closingDate || null, status || 'Active'
+      accommodation || (isDomesticPost ? 'Not Required (Local Hire)' : 'Allowance Provided'),
+      transportation || (isDomesticPost ? 'Local Conveyance' : 'Allowance Provided'),
+      livingAllowancesDetails || '',
+      normalizedVisa,
+      visaSupportDetails || (isDomesticPost ? 'Domestic role within India — no international work visa required.' : 'Full visa sponsorship assistance provided.'),
+      closingDate || null,
+      status || 'Active'
     ]);
 
     const newJob = await db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
     newJob.skills = parseArray(newJob.skills);
     newJob.benefits = parseArray(newJob.benefits);
     newJob.featured = false;
+    newJob.hiringScope = classifyJobScope(newJob);
     res.json({ success: true, message: 'Job posted successfully', data: newJob });
   } catch (error) {
     console.error('Error creating job posting:', error);
@@ -4921,6 +4971,7 @@ app.post('/api/candidates', async (req, res) => {
 
     // Mirror to candidate_profiles as well
     try {
+      await db.refreshTable?.('candidate_profiles', 0);
       const existingProf = await db.get('SELECT * FROM candidate_profiles WHERE id = ? OR LOWER(email) = LOWER(?)', [candId, email]);
       if (existingProf) {
         await db.run(`
@@ -4947,7 +4998,7 @@ app.post('/api/candidates', async (req, res) => {
             updatedAt = CURRENT_TIMESTAMP
           WHERE id = ?
         `, [
-          name || null, phone || null, nationality || null, finalRole || null, currentEmployer || null,
+          name || null, phone || null, nationality || null, safeRole || null, currentEmployer || null,
           currentSalary !== undefined ? currentSalary : null, expectedSalary !== undefined ? expectedSalary : null,
           noticePeriod !== undefined ? noticePeriod : null, skillsStr, resumeName || null, resumeUrl || null, resumeSize || null,
           citizenship || null, dob || null, gender || null, location || null, preferredCountry || null,

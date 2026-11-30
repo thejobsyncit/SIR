@@ -118,9 +118,28 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.register)) {
           setRecords(data.register);
-          if (Array.isArray(data.departments)) setDepartments(data.departments);
-          if (Array.isArray(data.roles)) setRoles(data.roles);
-          if (data.stats) setStats(data.stats);
+          const derivedDepts = Array.isArray(data.departments) && data.departments.length > 0
+            ? data.departments
+            : [...new Set(data.register.map(r => String(r.department || '').trim()).filter(Boolean))].sort();
+          const derivedRoles = Array.isArray(data.roles) && data.roles.length > 0
+            ? data.roles
+            : [...new Set(data.register.map(r => String(r.role || '').trim()).filter(Boolean))].sort();
+          setDepartments(derivedDepts);
+          setRoles(derivedRoles);
+          if (data.stats) {
+            setStats({
+              totalWorkforce: Number(data.stats.totalWorkforce ?? data.register.length),
+              totalEmployees: Number(data.stats.totalEmployees ?? data.register.length),
+              presentCount: Number(data.stats.presentCount || 0),
+              lateCount: Number(data.stats.lateCount || 0),
+              leaveCount: Number(data.stats.leaveCount || 0),
+              pendingApprovalCount: Number(data.stats.pendingApprovalCount || 0),
+              absentCount: Number(data.stats.absentCount || 0),
+              notCheckedInCount: Number(data.stats.notCheckedInCount || 0),
+              checkedOutCount: Number(data.stats.checkedOutCount || 0),
+              liveCount: Number(data.stats.liveCount || 0)
+            });
+          }
           setLastSynced(new Date());
         }
       }
@@ -132,19 +151,34 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
   };
 
   // 2. Fetch Individual Employee History
-  const fetchEmployeeHistory = async (empId, range = historyRange, start = customHistoryStart, end = customHistoryEnd) => {
+  const fetchEmployeeHistory = async (empId, range = historyRange, start = customHistoryStart, end = customHistoryEnd, empRow = null) => {
     try {
       setHistoryLoading(true);
+      if (empRow && !selectedEmpHistory) {
+        setSelectedEmpHistory({
+          employee: {
+            employeeId: empRow.id || empId,
+            name: empRow.name,
+            role: empRow.role,
+            department: empRow.department,
+            avatar: empRow.avatar
+          },
+          startDate: selectedDate,
+          endDate: selectedDate,
+          summary: {},
+          history: []
+        });
+      }
       let url = `/api/hr-ops/attendance/employee/${encodeURIComponent(empId)}/history?range=${encodeURIComponent(range)}&date=${encodeURIComponent(selectedDate)}`;
       if (range === 'overall' && start && end) {
         url += `&startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`;
       }
       const res = await fetch(url, { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setSelectedEmpHistory(data);
-        }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSelectedEmpHistory(data);
+      } else {
+        showToast(data?.message || `Could not load attendance history (${res.status}).`);
       }
     } catch (err) {
       console.error('Failed to load employee history:', err);
@@ -570,19 +604,23 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
         (r.name && r.name.toLowerCase().includes(q)) || 
         (r.id && r.id.toLowerCase().includes(q)) || 
         (r.role && r.role.toLowerCase().includes(q)) ||
+        (r.department && r.department.toLowerCase().includes(q)) ||
         (r.email && r.email.toLowerCase().includes(q));
 
-      const matchesDept = deptFilter === 'All' || r.department === deptFilter;
-      const matchesRole = roleFilter === 'All' || r.role === roleFilter;
+      const matchesDept = deptFilter === 'All' || String(r.department || '').trim().toLowerCase() === String(deptFilter).trim().toLowerCase();
+      const matchesRole = roleFilter === 'All' || String(r.role || '').trim().toLowerCase() === String(roleFilter).trim().toLowerCase();
 
       let matchesStatus = true;
       if (statusFilter !== 'All') {
+        const normalizedStatus = String(r.status || '').trim();
         if (statusFilter === 'Late') {
-          matchesStatus = r.status === 'Late' || r.late;
+          matchesStatus = normalizedStatus === 'Late' || Boolean(r.late);
         } else if (statusFilter === 'Present') {
-          matchesStatus = r.status === 'Present' || r.status === 'Executive Active';
+          matchesStatus = normalizedStatus === 'Present' || normalizedStatus === 'Executive Active';
+        } else if (statusFilter === 'Not Checked In') {
+          matchesStatus = normalizedStatus === 'Not Checked In' || normalizedStatus === 'Not Clocked In';
         } else {
-          matchesStatus = r.status === statusFilter;
+          matchesStatus = normalizedStatus === statusFilter;
         }
       }
 
@@ -858,7 +896,7 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
 
             <div className="p-4 bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-2xl shadow-xs">
               <span className="text-[10px] font-extrabold uppercase text-slate-500">Not Clocked In / Absent</span>
-              <p className="text-2xl font-serif font-black text-slate-700 dark:text-slate-300 mt-1">{stats.absentCount + stats.notCheckedInCount}</p>
+              <p className="text-2xl font-serif font-black text-slate-700 dark:text-slate-300 mt-1">{Number(stats.absentCount || 0) + Number(stats.notCheckedInCount || 0)}</p>
               <span className="text-[10px] text-slate-400 font-semibold">Follow-Up Required</span>
             </div>
           </div>
@@ -914,14 +952,32 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
                   className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-900 text-slate-800 dark:text-slate-200 text-xs font-medium cursor-pointer"
                 >
                   <option value="All">All Statuses</option>
-                  <option value="Present">Present</option>
+                  <option value="Present">Present (Incl. Executive Active)</option>
+                  <option value="Executive Active">Executive Active</option>
                   <option value="Late">Late Arrivals</option>
                   <option value="Half Day">Half Day</option>
                   <option value="On Leave">On Leave</option>
                   <option value="Not Checked In">Not Checked In</option>
                   <option value="Checked Out">Checked Out</option>
                   <option value="Absent">Absent</option>
+                  <option value="Weekly Off">Weekly Off</option>
+                  <option value="Holiday">Holiday</option>
                 </select>
+
+                {(search || deptFilter !== 'All' || roleFilter !== 'All' || statusFilter !== 'All') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setDeptFilter('All');
+                      setRoleFilter('All');
+                      setStatusFilter('All');
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-200/80 dark:bg-navy-800 hover:bg-slate-300 dark:hover:bg-navy-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
             </div>
 
@@ -968,7 +1024,8 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
                           {/* 1. Employee Name */}
                           <td className="p-3.5">
                             <button
-                              onClick={() => fetchEmployeeHistory(r.id)}
+                              type="button"
+                              onClick={() => fetchEmployeeHistory(r.id, historyRange, customHistoryStart, customHistoryEnd, r)}
                               className="font-bold text-slate-900 dark:text-white leading-tight flex items-center gap-2 hover:text-gold-600 dark:hover:text-gold-400 cursor-pointer text-left group"
                               title="Click to view full attendance history"
                             >
@@ -1100,7 +1157,7 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => fetchEmployeeHistory(r.id)}
+                                onClick={() => fetchEmployeeHistory(r.id, historyRange, customHistoryStart, customHistoryEnd, r)}
                                 className="px-2.5 py-1 rounded-xl bg-gold-50 dark:bg-gold-500/10 hover:bg-gold-100 dark:hover:bg-gold-500/20 text-gold-700 dark:text-gold-400 font-bold text-[11px] border border-gold-300 dark:border-gold-500/30 flex items-center gap-1 cursor-pointer transition shadow-2xs"
                                 title="View individual complete attendance history"
                               >
@@ -1197,9 +1254,15 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
                           <span>{emp.name ? emp.name[0] : 'E'}</span>
                         )}
                       </div>
-                      <div>
-                        <div className="font-bold text-slate-900 dark:text-white text-sm">{emp.name}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">{emp.id} • {emp.role}</div>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => fetchEmployeeHistory(emp.id || emp.employeeId, historyRange, customHistoryStart, customHistoryEnd, emp)}
+                          className="text-left group cursor-pointer"
+                        >
+                          <div className="font-bold text-slate-900 dark:text-white text-sm group-hover:underline group-hover:text-gold-600">{emp.name}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">{emp.id} • {emp.role}</div>
+                        </button>
                       </div>
                     </div>
 
@@ -1238,7 +1301,8 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
                       Shift: {emp.shiftName ? emp.shiftName.split('(')[0] : 'General Shift'}
                     </span>
                     <button
-                      onClick={() => fetchEmployeeHistory(emp.id)}
+                      type="button"
+                      onClick={() => fetchEmployeeHistory(emp.id || emp.employeeId, historyRange, customHistoryStart, customHistoryEnd, emp)}
                       className="text-xs font-bold text-gold-600 dark:text-gold-400 hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <span>View Dossier</span>
