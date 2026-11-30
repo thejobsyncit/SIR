@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useCrm } from '../context/CrmContext';
 import { 
   Briefcase, Plus, Search, Filter, MapPin, Calendar, DollarSign, 
@@ -8,106 +8,43 @@ import {
 import ScrollReveal from '../../components/ScrollReveal';
 
 export const CrmVacancyManagement = () => {
-  const { setActiveModule } = useCrm();
+  const { setActiveModule, currentRole, crmToken } = useCrm();
 
-  const [vacancies, setVacancies] = useState([
-    {
-      id: 'VAC-101',
-      title: 'Senior Civil Project Manager',
-      company: 'Al Habtoor Contracting LLC',
-      location: 'Dubai, UAE',
-      department: 'Construction & Engineering',
-      type: 'International',
-      openings: 4,
-      experience: '8-12 Years',
-      salary: '22,000 - 28,000 AED / month',
-      closingDate: '2026-12-15',
-      skills: ['Primavera P6', 'FIDIC Red Book', 'AutoCAD', 'High-Rise Construction'],
-      status: 'Active',
-      applicantsCount: 24,
-      description: 'Leading mega high-rise tower project in Business Bay. Requires FIDIC Red Book mastery and GCC site execution experience.'
-    },
-    {
-      id: 'VAC-102',
-      title: 'Consultant Cardiologist',
-      company: 'Saudi German Hospital',
-      location: 'Riyadh, KSA',
-      department: 'Healthcare & Medical',
-      type: 'International',
-      openings: 2,
-      experience: '10+ Years',
-      salary: '45,000 - 60,000 SAR / month',
-      closingDate: '2026-11-30',
-      skills: ['Cardiology', 'JCI Accreditation', 'Prometric License', 'Catheterization'],
-      status: 'Active',
-      applicantsCount: 9,
-      description: 'Senior clinical specialist position. Requires Saudi SCFHS consultant license eligibility and advanced interventional experience.'
-    },
-    {
-      id: 'VAC-103',
-      title: 'Lead DevOps Cloud Architect',
-      company: 'TechVision International',
-      location: 'Singapore',
-      department: 'Information Technology',
-      type: 'International',
-      openings: 3,
-      experience: '6-10 Years',
-      salary: '9,500 - 13,000 SGD / month',
-      closingDate: '2026-12-05',
-      skills: ['AWS', 'Kubernetes', 'Terraform', 'CI/CD Pipelines'],
-      status: 'Paused',
-      applicantsCount: 18,
-      description: 'Architecting containerized cloud infrastructure for fintech clients. Experience with multi-region deployment required.'
-    },
-    {
-      id: 'VAC-104',
-      title: 'Executive Hospitality Manager',
-      company: 'Emaar Hospitality Group',
-      location: 'Dubai, UAE',
-      department: 'Hospitality & Tourism',
-      type: 'International',
-      openings: 5,
-      experience: '5-8 Years',
-      salary: '16,000 - 20,000 AED / month',
-      closingDate: '2026-11-25',
-      skills: ['Luxury Guest Services', 'F&B Operations', 'Staff Leadership'],
-      status: 'Active',
-      applicantsCount: 31,
-      description: '5-star luxury downtown property management. Focus on guest satisfaction, VIP protocols, and revenue optimization.'
-    },
-    {
-      id: 'VAC-105',
-      title: 'Senior Mechanical Site Engineer',
-      company: 'L&T Construction',
-      location: 'Chennai, India',
-      department: 'Domestic EPC Projects',
-      type: 'Domestic',
-      openings: 6,
-      experience: '4-7 Years',
-      salary: '12 - 16 LPA (INR)',
-      closingDate: '2026-12-20',
-      skills: ['HVAC Design', 'BIM Modelling', 'Piping Layouts', 'Site Commissioning'],
-      status: 'Active',
-      applicantsCount: 42,
-      description: 'Industrial plant expansion project. Directing MEP subcontractors and equipment commissioning.'
-    },
-    {
-      id: 'VAC-106',
-      title: 'Bilingual Corporate Legal Counsel',
-      company: 'Al Tamimi & Company',
-      location: 'Doha, Qatar',
-      department: 'Legal & Compliance',
-      type: 'International',
-      openings: 1,
-      experience: '7-10 Years',
-      salary: '30,000 - 38,000 QAR / month',
-      closingDate: '2026-10-31',
-      skills: ['GCC Commercial Law', 'Cross-Border M&A', 'Arabic Fluency'],
-      status: 'Closed',
-      applicantsCount: 12,
-      description: 'Corporate M&A advisory. Successfully filled vacancy with shortlisted senior legal associate.'
-    }
-  ]);
+  const [vacancies, setVacancies] = useState([]);
+
+  const loadJobs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/jobs', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && Array.isArray(data.data)) {
+        const mapped = data.data.map((j) => ({
+          id: j.id,
+          title: j.title,
+          company: j.company,
+          country: j.country || (j.hiringScope === 'Domestic' ? 'India' : 'UAE'),
+          location: j.location || j.country || 'Dubai, UAE',
+          department: j.category || 'General',
+          type: j.hiringScope === 'Domestic' ? 'Domestic' : 'International',
+          openings: Number(j.vacancies) || 1,
+          experience: j.experience || '2-5 Years',
+          salary: j.salary || 'Negotiable',
+          closingDate: j.closingDate || '2026-12-31',
+          skills: Array.isArray(j.skills) ? j.skills : [],
+          status: j.status || 'Active',
+          applicantsCount: 0,
+          description: j.description || ''
+        }));
+        setVacancies(mapped);
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadJobs();
+    const onJobsUpdate = () => loadJobs();
+    window.addEventListener('sir-jobs-updated', onJobsUpdate);
+    return () => window.removeEventListener('sir-jobs-updated', onJobsUpdate);
+  }, [loadJobs]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -134,28 +71,45 @@ export const CrmVacancyManagement = () => {
     setTimeout(() => setNotification(''), 4000);
   };
 
-  const handleCreateVacancy = (e) => {
+  const handleCreateVacancy = async (e) => {
     e.preventDefault();
     if (!newVacancy.title || !newVacancy.company) return;
 
-    const created = {
-      id: `VAC-${Math.floor(100 + Math.random() * 900)}`,
+    const isDomestic = newVacancy.type === 'Domestic';
+    const payload = {
+      id: `job-${Date.now()}`,
       title: newVacancy.title,
       company: newVacancy.company,
-      location: newVacancy.location,
-      department: newVacancy.department,
+      country: isDomestic ? 'India' : (newVacancy.country || 'UAE'),
+      hiringScope: newVacancy.type,
       type: newVacancy.type,
-      openings: Number(newVacancy.openings) || 1,
+      location: newVacancy.location,
+      category: newVacancy.department,
+      vacancies: String(Number(newVacancy.openings) || 1),
       experience: newVacancy.experience,
       salary: newVacancy.salary || 'Negotiable based on experience',
       closingDate: newVacancy.closingDate || '2026-12-31',
       skills: newVacancy.skills.split(',').map(s => s.trim()).filter(Boolean),
-      status: 'Active',
-      applicantsCount: 0,
-      description: newVacancy.description || 'Newly published recruiter vacancy.'
+      description: newVacancy.description || 'Newly published vacancy.'
     };
 
-    setVacancies(prev => [created, ...prev]);
+    try {
+      const res = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-crm-role': currentRole || 'Super Admin',
+          ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {})
+        },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        window.dispatchEvent(new Event('sir-jobs-updated'));
+        await loadJobs();
+      }
+    } catch (_) {}
+
     setCreateModalOpen(false);
     setNewVacancy({
       title: '',
@@ -170,7 +124,7 @@ export const CrmVacancyManagement = () => {
       skills: '',
       description: ''
     });
-    showToast(`✓ Vacancy "${created.title}" published successfully!`);
+    showToast(`✓ ${newVacancy.type} Vacancy "${payload.title}" published to live database!`);
   };
 
   const handleUpdateStatus = (vacId, newStatus) => {

@@ -1385,12 +1385,15 @@ const [postedJobs, setPostedJobs] = useState(() => {
 });
 
 const addJob = async (jobData) => {
+  const normalizedCountry = jobData.hiringScope === 'Domestic' ? 'India' : (jobData.country || 'UAE');
+  const inferredScope = jobData.hiringScope || (String(normalizedCountry).toLowerCase() === 'india' ? 'Domestic' : 'International');
   const newJob = {
     id: 'job-' + Date.now(),
     title: jobData.title || 'Untitled Role',
     company: user?.companyName || jobData.company || 'Al Habtoor Contracting LLC',
-    country: jobData.country || 'UAE',
-    location: jobData.location || `${jobData.country || 'UAE'}, Business District`,
+    country: normalizedCountry,
+    hiringScope: inferredScope,
+    location: jobData.location || `${normalizedCountry}, Business District`,
     salary: jobData.salary || 'Negotiable',
     experience: jobData.experience || '2 - 5 Years',
     jobType: jobData.jobType || 'Full-time',
@@ -1411,11 +1414,15 @@ const addJob = async (jobData) => {
     contractType: jobData.contractType || jobData.jobType || 'Permanent',
     contractDuration: jobData.contractDuration || (jobData.contractType === 'Permanent' ? 'Indefinite' : '1 Year'),
     contractRenewal: jobData.contractRenewal || 'Yes, Renewable upon mutual agreement',
-    accommodation: jobData.accommodation || 'Allowance Provided',
-    transportation: jobData.transportation || 'Allowance Provided',
+    accommodation: jobData.accommodation || (inferredScope === 'Domestic' ? 'Not Required (Local Hire)' : 'Allowance Provided'),
+    transportation: jobData.transportation || (inferredScope === 'Domestic' ? 'Local Conveyance' : 'Allowance Provided'),
     livingAllowancesDetails: jobData.livingAllowancesDetails || '',
-    visaSponsorship: jobData.visaSponsorship || 'Visa sponsorship provided',
-    visaSupportDetails: jobData.visaSupportDetails || 'Full work visa sponsorship and processing support provided.',
+    visaSponsorship: inferredScope === 'Domestic'
+      ? 'Domestic Hiring (No Visa Required)'
+      : (jobData.visaSponsorship || 'Visa sponsorship provided'),
+    visaSupportDetails: inferredScope === 'Domestic'
+      ? 'Domestic role within India — no international work visa required.'
+      : (jobData.visaSupportDetails || 'Full work visa sponsorship and processing support provided.'),
     closingDate: jobData.closingDate || null,
     postedDate: 'Just now',
     featured: true,
@@ -1432,6 +1439,9 @@ const addJob = async (jobData) => {
       },
       body: JSON.stringify(newJob)
     });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sir-jobs-updated'));
+    }
   } catch (err) {
     console.warn('Backend offline, posting job to local state:', err);
   }

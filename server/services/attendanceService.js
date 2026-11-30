@@ -168,9 +168,12 @@ export const computeCheckInMetrics = (checkInDate, workDate, shiftConfig) => {
  * Calculates gross, break deduction, net working hours, overtime, and final status on check-out.
  */
 export const computeCheckOutMetrics = (attendanceRow, checkOutDate, totalBreakMinutes, shiftConfig) => {
-  const checkInMs = new Date(attendanceRow.checkInAt).getTime();
-  const checkOutMs = checkOutDate.getTime();
-  const grossMinutes = Math.max(0, Math.round((checkOutMs - checkInMs) / 60000));
+  const checkInMs = attendanceRow?.checkInAt ? new Date(attendanceRow.checkInAt).getTime() : NaN;
+  const checkOutMs = checkOutDate instanceof Date ? checkOutDate.getTime() : Date.now();
+  const grossMinutes =
+    Number.isFinite(checkInMs) && Number.isFinite(checkOutMs)
+      ? Math.max(0, Math.round((checkOutMs - checkInMs) / 60000))
+      : 0;
   const clampedBreakMinutes = Math.min(grossMinutes, Math.max(0, Math.round(Number(totalBreakMinutes) || 0)));
   const netWorkMinutes = Math.max(0, grossMinutes - clampedBreakMinutes);
 
@@ -178,7 +181,7 @@ export const computeCheckOutMetrics = (attendanceRow, checkOutDate, totalBreakMi
   const otThreshold = Number(shiftConfig?.overtimeThresholdMinutes ?? 480);
   const overtimeMinutes = overtimeEnabled && netWorkMinutes > otThreshold ? netWorkMinutes - otThreshold : 0;
 
-  const isLate = Number(attendanceRow.lateMinutes || 0) > 0;
+  const isLate = Number(attendanceRow?.lateMinutes || 0) > 0;
   const finalStatus = isLate ? 'Late' : 'Present';
 
   return {
