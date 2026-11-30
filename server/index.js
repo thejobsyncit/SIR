@@ -2682,7 +2682,7 @@ app.get('/api/candidate/applications', async (req, res) => {
     const reqRoleHeader = req.headers['x-user-role'] || req.query.userRole || '';
     const isHrOpsScoped = !isCandidateScoped && reqRoleHeader === 'HR Operations';
 
-    if (!isCandidateScoped && !isHrOpsScoped) {
+    if (!db.isSupabaseBacked && !isCandidateScoped && !isHrOpsScoped) {
       try {
         const sbApps = await fetchSupabaseApplications();
         if (Array.isArray(sbApps) && sbApps.length > 0) {
@@ -4429,10 +4429,12 @@ app.get('/api/candidates', async (req, res) => {
       documents
     ] = await Promise.all([
       db.all('SELECT * FROM candidates ORDER BY createdAt DESC').catch(() => []),
-      Promise.race([
-        fetchSupabaseCandidates(),
-        new Promise(resolve => setTimeout(() => resolve([]), 10000))
-      ]).catch(() => []),
+      db.isSupabaseBacked
+        ? Promise.resolve([])
+        : Promise.race([
+            fetchSupabaseCandidates(),
+            new Promise(resolve => setTimeout(() => resolve([]), 10000))
+          ]).catch(() => []),
       db.all('SELECT id, email, avatar, phone, name, createdAt FROM users').catch(() => []),
       db.all('SELECT email FROM google_auth_accounts').catch(() => []),
       db.all('SELECT * FROM candidate_profiles').catch(() => []),

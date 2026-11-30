@@ -1840,39 +1840,58 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
     return filtered.length > 0 ? filtered : displayEmployees;
   }, [shiftRosterData, employees, displayEmployees]);
 
-  const loadShiftRosterData = useCallback(async () => {
-    setShiftRosterLoading(true);
-    try {
-      let token = crmToken;
-      if (!token) {
-        try {
-          const previewRes = await fetch('/api/crm/auth/preview-token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              targetRole: currentRole || 'HR Lead',
-              targetEmail: user?.email,
-              employeeId: user?.id
-            })
-          });
-          const previewJson = await previewRes.json();
-          if (previewJson?.success && previewJson.token) {
-            token = previewJson.token;
-            if (setCrmToken) setCrmToken(token);
-          }
-        } catch (_) { }
-      }
+  const crmTokenRef = useRef(crmToken);
+  useEffect(() => {
+    crmTokenRef.current = crmToken;
+  }, [crmToken]);
+  const shiftLoadPromiseRef = useRef(null);
+  const lastShiftLoadMetaRef = useRef({ key: '', ts: 0 });
 
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        'x-user-data': JSON.stringify(user || { role: currentRole || 'HR Lead', email: user?.email }),
-        'x-employee-email': user?.email || '',
-        'x-crm-role': currentRole || 'HR Lead'
-      };
+  const loadShiftRosterData = useCallback(async ({ force = false } = {}) => {
+    const visibleMonthStr = `${monthlyViewYear}-${String(monthlyViewMonth + 1).padStart(2, '0')}`;
+    const loadKey = `${shiftSelectedDate}|${visibleMonthStr}|${readOnlyMode}`;
+    const now = Date.now();
 
-      const visibleMonthStr = `${monthlyViewYear}-${String(monthlyViewMonth + 1).padStart(2, '0')}`;
-      const [rosterRes, assignmentsRes, lateRes, tasksRes, myShiftsRes] = await Promise.all([
+    if (shiftLoadPromiseRef.current) {
+      return shiftLoadPromiseRef.current;
+    }
+    if (!force && lastShiftLoadMetaRef.current.key === loadKey && (now - lastShiftLoadMetaRef.current.ts) < 5000) {
+      return;
+    }
+
+    const run = (async () => {
+      setShiftRosterLoading(true);
+      try {
+        let token = crmTokenRef.current;
+        if (!token) {
+          try {
+            const previewRes = await fetch('/api/crm/auth/preview-token', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                targetRole: currentRole || 'HR Lead',
+                targetEmail: user?.email,
+                employeeId: user?.id
+              })
+            });
+            const previewJson = await previewRes.json();
+            if (previewJson?.success && previewJson.token) {
+              token = previewJson.token;
+              crmTokenRef.current = token;
+              if (setCrmToken) setCrmToken(token);
+            }
+          } catch (_) { }
+        }
+
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'x-user-data': JSON.stringify(user || { role: currentRole || 'HR Lead', email: user?.email }),
+          'x-employee-email': user?.email || '',
+          'x-crm-role': currentRole || 'HR Lead'
+        };
+
+        const [rosterRes, assignmentsRes, lateRes, tasksRes, myShiftsRes] = await Promise.all([
         fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers }),
         fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers }),
         fetch('/api/crm/shifts/late-approvals', { cache: 'no-store', headers }),
@@ -1998,31 +2017,38 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         const tList = Array.isArray(tasksJson?.tasks) ? tasksJson.tasks : (Array.isArray(tasksJson?.data) ? tasksJson.data : []);
         setAssignedTasksForCalendar(tList);
       }
-    } catch (err) {
-      console.warn('Failed to load shift roster from server:', err);
-    } finally {
-      setShiftRosterLoading(false);
-    }
-  }, [crmToken, currentRole, user?.email, user?.id, user?.employeeId, user?.name, setCrmToken, shiftSelectedDate, readOnlyMode, monthlyViewYear, monthlyViewMonth]);
+      } catch (err) {
+        console.warn('Failed to load shift roster from server:', err);
+      } finally {
+        lastShiftLoadMetaRef.current = { key: loadKey, ts: Date.now() };
+        setShiftRosterLoading(false);
+        shiftLoadPromiseRef.current = null;
+      }
+    })();
+
+    shiftLoadPromiseRef.current = run;
+    return run;
+  }, [currentRole, user?.email, user?.id, user?.employeeId, user?.name, setCrmToken, shiftSelectedDate, readOnlyMode, monthlyViewYear, monthlyViewMonth]);
 
   useEffect(() => {
     if (activeTab === 'shifts') {
-      loadShiftRosterData();
+      loadShiftRosterData({ force: true });
     }
   }, [activeTab, shiftSelectedDate, monthlyViewYear, monthlyViewMonth, loadShiftRosterData]);
 
   // Auto-sync shift calendar & tasks when updated from another tab or view
   useEffect(() => {
     if (activeTab !== 'shifts') return undefined;
-    const handleSync = () => loadShiftRosterData();
+    const handleSync = () => loadShiftRosterData({ force: false });
+    const handleForceSync = () => loadShiftRosterData({ force: true });
     const onVisibility = () => {
       if (document.visibilityState === 'visible') handleSync();
     };
     const onStorage = (e) => {
-      if (e.key === 'sir_shifts_updated_at' || e.key === 'sir_tasks_updated_at') handleSync();
+      if (e.key === 'sir_shifts_updated_at' || e.key === 'sir_tasks_updated_at') handleForceSync();
     };
-    window.addEventListener('sir-shifts-updated', handleSync);
-    window.addEventListener('sir-tasks-updated', handleSync);
+    window.addEventListener('sir-shifts-updated', handleForceSync);
+    window.addEventListener('sir-tasks-updated', handleForceSync);
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', handleSync);
     document.addEventListener('visibilitychange', onVisibility);
@@ -2032,18 +2058,22 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
     if (typeof BroadcastChannel !== 'undefined') {
       try {
         bcShift = new BroadcastChannel('sir_shift_assignments');
-        bcShift.onmessage = handleSync;
+        bcShift.onmessage = handleForceSync;
       } catch (_) { }
       try {
         bcTask = new BroadcastChannel('sir_hr_tasks');
-        bcTask.onmessage = handleSync;
+        bcTask.onmessage = handleForceSync;
       } catch (_) { }
     }
-    const timer = setInterval(handleSync, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 30000);
     return () => {
       clearInterval(timer);
-      window.removeEventListener('sir-shifts-updated', handleSync);
-      window.removeEventListener('sir-tasks-updated', handleSync);
+      window.removeEventListener('sir-shifts-updated', handleForceSync);
+      window.removeEventListener('sir-tasks-updated', handleForceSync);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', handleSync);
       document.removeEventListener('visibilitychange', onVisibility);

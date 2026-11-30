@@ -4183,7 +4183,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       res.set('Expires', '0');
 
       const db = await getDb();
-      await db.refreshTable?.('employee_shift_assignments');
+      await db.refreshTable?.('employee_shift_assignments', 15000);
 
       const employee = req.authEmployee;
       const empId = employee.employeeId || employee.id;
@@ -4194,19 +4194,6 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
 
       const allAssignments = await db.all(`SELECT * FROM employee_shift_assignments`);
       const empAssignments = filterAssignmentsForEmployee(allAssignments || [], employee);
-
-      console.log('[DEBUG /api/hr-ops/shifts/me]', {
-        reqUser: req.user || null,
-        authEmployee: {
-          id: employee.id,
-          employeeId: employee.employeeId,
-          email: employee.email,
-          role: employee.role
-        },
-        month: requestedMonth,
-        totalRows: (allAssignments || []).length,
-        matchingRowsCount: empAssignments.length
-      });
 
       const dates = getMonthDateList(requestedMonth);
       const days = dates.map((dateStr) => {

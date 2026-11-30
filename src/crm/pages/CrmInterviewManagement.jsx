@@ -126,39 +126,11 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     finalRecommendation: 'Selected'
   });
 
-  const ensureToken = useCallback(async () => {
-    if (crmToken) return crmToken;
-    try {
-      const res = await fetch('/api/crm/auth/preview-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targetRole: currentRole || 'Interviewer',
-          targetEmail: user?.email || currentEmployee?.email,
-          employeeId: currentEmployee?.employeeId || user?.employeeId || user?.id
-        })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.success && json.token) {
-        setCrmToken?.(json.token);
-        return json.token;
-      }
-    } catch (_) {}
-    return '';
-  }, [crmToken, currentRole, user, currentEmployee, setCrmToken]);
-
-  const buildHeaders = useCallback(async () => {
-    const token = await ensureToken();
-    const h = {
-      'Content-Type': 'application/json',
-      'x-crm-user': currentEmployee?.name || user?.name || 'Interviewer',
-      'x-crm-role': currentRole || 'Interviewer',
-      'x-crm-employee-id': currentEmployee?.employeeId || user?.employeeId || currentEmployee?.id || '',
-      'x-crm-email': currentEmployee?.email || user?.email || ''
-    };
-    if (token) h.Authorization = `Bearer ${token}`;
-    return h;
-  }, [ensureToken, currentEmployee, user, currentRole]);
+  const actorHeaders = useMemo(() => ({
+    'Content-Type': 'application/json',
+    'x-crm-user': currentEmployee?.name || user?.name || 'Interviewer',
+    'x-crm-role': currentRole || 'Interviewer'
+  }), [currentEmployee, user, currentRole]);
 
   const interviewersList = useMemo(() => {
     return (employees || []).filter((e) => e.role === 'Interviewer');
@@ -212,7 +184,20 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     const handleSync = () => loadData(true);
     window.addEventListener('focus', handleSync);
     window.addEventListener('sir-interview-queue-updated', handleSync);
-    const timer = setInterval(handleSync, 12000);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    let bc = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('sir_interview_queue');
+        bc.onmessage = handleSync;
+      } catch (_) { }
+    }
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 45000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', handleSync);
@@ -537,39 +522,46 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {[
-              { id: 'queue', label: `Assigned Interviews (${candidates.length})` },
-              { id: 'evaluations', label: `Pending Evaluations (${kpis.pendingEvaluations})` },
-              { id: 'history', label: `Completed (${kpis.completedInterviews})` },
-              { id: 'calendar', label: `Calendar (${allScheduledRounds.length})`, icon: Calendar },
-              { id: 'notifications', label: `Alerts (${notifications.length})`, icon: Bell }
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
-                    activeTab === t.id
-                      ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
-                      : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
-                  }`}
-                >
-                  {Icon && <Icon className="w-3.5 h-3.5" />}
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              onClick={() => setActiveTab('queue')}
+              className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer ${activeTab === 'queue'
+                  ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                  : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                }`}
+            >
+              Candidate Queue ({candidates.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('calendar')}
+              className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer flex items-center gap-1.5 ${activeTab === 'calendar'
+                  ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                  : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Interview Calendar ({allScheduledRounds.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('notifications')}
+              className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer flex items-center gap-1.5 ${activeTab === 'notifications'
+                  ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                  : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>Alerts &amp; Activity ({notifications.length})</span>
+            </button>
           </div>
         </div>
 
         {feedbackBanner && (
-          <div className={`p-3.5 rounded-2xl border font-bold flex items-center justify-between ${
-            feedbackBanner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-              : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
-          }`}>
+          <div className={`p-3.5 rounded-2xl border font-bold flex items-center justify-between ${feedbackBanner.type === 'success'
+            ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+            }`}>
             <span>{feedbackBanner.text}</span>
             <button type="button" onClick={() => setFeedbackBanner(null)} className="underline cursor-pointer">Dismiss</button>
           </div>
@@ -646,13 +638,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
               <div className="py-10 text-center text-slate-500 font-bold">Loading assigned interviews from database...</div>
             ) : filteredCandidates.length === 0 ? (
               <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
-                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">
-                  {activeTab === 'evaluations'
-                    ? 'No Pending Evaluations Right Now'
-                    : activeTab === 'history'
-                    ? 'No Completed Interview Evaluations Yet'
-                    : 'No Assigned Interviews Found'}
-                </p>
+                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">No HR-Approved Candidates in Queue</p>
                 <p className="text-slate-500 dark:text-slate-400">
                   {isInterviewerOnly
                     ? 'Only interviews explicitly assigned to your Interviewer account appear here.'
@@ -758,13 +744,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                               )}
                               <button
                                 type="button"
-                                onClick={() => openEvaluateModal(c, latestRound)}
-                                className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer ${
-                                  roundEvaluated
-                                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                    : 'bg-gold-500 text-navy-950 hover:opacity-90'
-                                }`}
-                                title={roundEvaluated ? 'View / Update Evaluation' : 'Conduct Interview & Submit Evaluation'}
+                                onClick={() => openEvaluateModal(c)}
+                                className="px-2.5 py-1.5 rounded-lg bg-gold-500 text-navy-950 hover:opacity-90 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Start Interview / Submit Evaluation"
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" /> {roundEvaluated ? 'Evaluated' : 'Evaluate'}
                               </button>

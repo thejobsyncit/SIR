@@ -86,7 +86,11 @@ export const CrmHrInterviewAssign = () => {
     window.addEventListener('focus', onSync);
     window.addEventListener('sir-interview-queue-updated', onSync);
     window.addEventListener('sir-tasks-updated', onSync);
-    const timer = setInterval(onSync, 10000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        onSync();
+      }
+    }, 45000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onSync);

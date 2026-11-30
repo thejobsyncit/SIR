@@ -455,7 +455,11 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
       } catch (_) { }
     }
 
-    const timer = setInterval(handleSync, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 30000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('sir-shifts-updated', handleSync);
@@ -525,11 +529,13 @@ const CrmHrOperationsDashboard = ({ initialSection } = {}) => {
     fetchCompanyAnnouncements(false);
   }, [fetchDashboardSummary, fetchCompanyAnnouncements]);
 
-  // Auto-refresh Company Announcements (polling every 10s + focus/visibility + cross-tab BroadcastChannel/storage)
+  // Auto-refresh Company Announcements (polling every 60s when visible + focus/visibility + cross-tab BroadcastChannel/storage)
   useEffect(() => {
     const intervalId = setInterval(() => {
-      fetchCompanyAnnouncements(true);
-    }, 10000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchCompanyAnnouncements(true);
+      }
+    }, 60000);
 
     const handleFocusOrSync = () => {
       fetchCompanyAnnouncements(true);
