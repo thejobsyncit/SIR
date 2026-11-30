@@ -1409,6 +1409,7 @@ export const SUPABASE_KEY_MAP = {
   overtimeminutes: 'overtimeMinutes',
   isovernightshift: 'isOvernightShift',
   employeename: 'employeeName',
+  closingdate: 'closingDate',
   customername: 'customerName',
   customeremail: 'customerEmail',
   customerphone: 'customerPhone',

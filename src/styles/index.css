@@ -19,11 +19,21 @@
     scroll-behavior: smooth;
     overflow-x: hidden;
     width: 100%;
-    scrollbar-gutter: stable;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   body {
     @apply bg-white text-navy-900 font-sans transition-colors duration-300 antialiased overflow-x-hidden w-full;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
 
   .dark body {
@@ -104,14 +114,14 @@
     inset: 0;
     z-index: 0;
     pointer-events: none;
-    background: url("/images/hero-city.jpg") center / cover no-repeat;
+    background: url("/images/hero-city.jpg") center 22% / cover no-repeat;
     filter: saturate(var(--hero-pic-saturate, 0.45));
     -webkit-filter: saturate(var(--hero-pic-saturate, 0.45));
     transition: filter 0.3s ease;
   }
 
   .dark .hero::before {
-    background: url("/images/hero-city-dark.jpg") center / cover no-repeat;
+    background: url("/images/hero-city-dark.jpg") center 22% / cover no-repeat;
     filter: saturate(var(--hero-pic-saturate, 0.45));
     -webkit-filter: saturate(var(--hero-pic-saturate, 0.45));
   }

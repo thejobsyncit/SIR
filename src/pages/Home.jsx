@@ -84,7 +84,7 @@ export const Home = () => {
             </h1>
 
             {/* Action CTAs */}
-            <div className="flex justify-center items-center pt-1 animate-fade-in-up" style={{ animationDelay: '0.3s' }}>
+            <div className="w-full flex justify-center items-center pt-12 pb-4 sm:pt-20 sm:pb-4 animate-fade-in-up" style={{ animationDelay: '0.3s' }}>
               <button
                 onClick={() => navigateTo('jobs')}
                 className="px-8 py-3.5 bg-gold-shimmer text-navy-950 font-extrabold text-sm rounded-xl shadow-gold-glow hover-lift active-scale flex items-center justify-center space-x-2 cursor-pointer"
@@ -97,10 +97,10 @@ export const Home = () => {
           </div>
         </section>
 
-        {/* TRUSTED COMPANIES LOGO BANNER - PROMINENT LARGE LOGO DISPLAY */}
-        <section className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-1 pb-8 sm:pt-2 sm:pb-12">
-          <div className="text-center space-y-2 mb-5 sm:mb-7">
-            <span className="bg-white/85 dark:bg-navy-900/85 backdrop-blur-sm text-gold-700 dark:text-gold-400 font-extrabold text-[11px] px-3.5 py-1 rounded-full uppercase tracking-widest border border-gold-500/30 shadow-sm">
+        {/* TRUSTED COMPANIES LOGO BANNER */}
+        <section className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-16 pb-2 sm:pt-28 sm:pb-2">
+          <div className="text-center space-y-2 mb-0">
+            <span className="inline-block text-gold-700 dark:text-gold-400 font-extrabold text-[11px] uppercase tracking-widest">
               Enterprise Client Network
             </span>
             <h2 className="font-serif text-2xl sm:text-3xl font-extrabold text-navy-900 dark:text-white tracking-tight drop-shadow-sm">
@@ -110,37 +110,12 @@ export const Home = () => {
               Over {SITE_CONFIG.stats.corporateClients.value}+ vetted corporate clients across GCC infrastructure, healthcare, energy, and engineering.
             </p>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {trustedLogos.map((item, idx) => {
-              const ItemIcon = item.icon || Building2;
-              return (
-                <div
-                  key={idx}
-                  className={`glass-card bg-gradient-to-br ${item.color} border p-6 rounded-2xl text-center shadow-md hover-lift transition-all duration-300 flex flex-col items-center justify-center space-y-3 group animate-fade-in-up`}
-                  style={{ animationDelay: `${idx * 0.1}s` }}
-                >
-                  <div className="w-14 h-14 rounded-2xl bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 shadow-sm flex items-center justify-center text-gold-500 group-hover:scale-105 transition-transform">
-                    <ItemIcon className="w-7 h-7 text-gold-500" />
-                  </div>
-                  <div>
-                    <h3 className="font-serif text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight leading-snug">
-                      {item.name}
-                    </h3>
-                    <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold block mt-1">
-                      {item.tag}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         </section>
       </div>
 
       {/* KEY STATISTICS COUNTERS */}
       <ScrollReveal>
-        <section className="max-w-7xl mx-auto px-4 sm:px-8">
+        <section className="max-w-7xl mx-auto px-4 sm:px-8 -mt-12 sm:-mt-16 relative z-10">
           <div className="bg-white dark:bg-navy-950 text-slate-900 dark:text-white border border-slate-200 dark:border-gold-500/30 rounded-3xl p-8 sm:p-12 shadow-luxury relative overflow-hidden">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-8 text-center divide-y lg:divide-y-0 lg:divide-x divide-navy-800 animate-fade-in-up">
               {stats.map((s, idx) => {
@@ -213,9 +188,6 @@ export const Home = () => {
                       <div className="w-12 h-12 rounded-xl bg-white dark:bg-navy-950 text-gold-500 border border-slate-200 dark:border-gold-500/30 flex items-center justify-center font-bold group-hover:bg-gold-500 group-hover:text-slate-900 dark:text-white transition">
                         <ServiceIcon className="w-6 h-6" />
                       </div>
-                      <span className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-extrabold text-[9px] px-2 py-0.5 rounded-full uppercase border border-emerald-500/30">
-                        ✨ Core Pathway
-                      </span>
                     </div>
                     <h4 className="font-serif text-lg font-bold text-navy-900 dark:text-white group-hover:text-gold-500 transition">
                       {srv.title}

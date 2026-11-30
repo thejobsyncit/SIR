@@ -1009,10 +1009,10 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         candidateName: candName,
         employeeName: req.hrLeadActor.name,
         employeeRole: req.hrLeadActor.role,
-        action: 'Assigned to Interviewer by HR Lead',
+        action: 'Assigned to Interviewer — Moved to Interview',
         previousStatus: existing.pipelineStage || 'Pending Interview Assignment',
         newStatus: 'HR Operations Approved',
-        remarks: `Assigned to ${interviewer.name} (${canonicalIntId})${remarks ? ` — ${remarks}` : ''}`,
+        remarks: `HR Lead assigned candidate to ${interviewer.name} (${canonicalIntId}) — moved to Interview${remarks ? ` — ${remarks}` : ''}`,
         notifyTitle: 'New Candidate Assigned for Interview',
         notifyMessage: `${candName} has been assigned to you by HR Lead (${req.hrLeadActor.name}).`,
         targetRole: 'Interviewer'

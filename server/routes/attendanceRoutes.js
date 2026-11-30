@@ -5239,5 +5239,388 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       res.status(500).json({ success: false, message: 'Failed to fetch daily reports.' });
     }
   });
+
+  // =========================================================================
+  // Employee Leave Management Routes (employee_leave_requests)
+  // =========================================================================
+  const resolveLeaveActor = async (db, req) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const requestedRole = String(req.headers['x-crm-role'] || req.query?.role || '').trim().toLowerCase();
+
+    if (token) {
+      const payload = verifyCrmSessionToken(token);
+      if (payload?.employeeId || payload?.email) {
+        const tokenEmp = await db.get(
+          `SELECT * FROM employees
+           WHERE (employeeId = ? OR id = ? OR LOWER(email) = LOWER(?))
+             AND LOWER(COALESCE(status, 'Active')) != 'inactive'
+           LIMIT 1`,
+          [payload.employeeId || '', payload.id || '', payload.email || '']
+        );
+        if (tokenEmp) {
+          const tokenRole = String(tokenEmp.role || '').trim().toLowerCase();
+          if (!requestedRole || requestedRole === tokenRole) {
+            return sanitizeEmployee(tokenEmp);
+          }
+        }
+      }
+    }
+
+    const headerEmpId = String(req.headers['x-employee-id'] || req.body?.employeeId || req.query?.employeeId || '').trim();
+    const headerEmail = String(req.headers['x-employee-email'] || req.body?.email || req.query?.email || '').trim().toLowerCase();
+    if (headerEmpId || headerEmail) {
+      const matched = await db.get(
+        `SELECT * FROM employees
+         WHERE (employeeId = ? OR LOWER(email) = ?)
+           AND LOWER(COALESCE(status, 'Active')) != 'inactive'
+         LIMIT 1`,
+        [headerEmpId, headerEmail]
+      );
+      if (matched) {
+        const matchedRole = String(matched.role || '').trim().toLowerCase();
+        if (!requestedRole || requestedRole === matchedRole) {
+          return sanitizeEmployee(matched);
+        }
+      }
+    }
+
+    return req.authEmployee;
+  };
+
+  const computeLeaveBalances = (employeesList, allLeaves) => {
+    const approvedByEmp = new Map();
+    for (const l of allLeaves || []) {
+      if (String(l.status || '').toLowerCase() !== 'approved') continue;
+      const empId = l.employeeId;
+      if (!empId) continue;
+      if (!approvedByEmp.has(empId)) {
+        approvedByEmp.set(empId, { casual: 0, sick: 0, paid: 0 });
+      }
+      const bucket = approvedByEmp.get(empId);
+      const days = Math.max(0.5, Number(l.days) || 1);
+      const lt = String(l.leaveType || '').toLowerCase();
+      if (lt.includes('sick') || lt.includes('medical')) {
+        bucket.sick += days;
+      } else if (lt.includes('paid') || lt.includes('privilege') || lt.includes('earned')) {
+        bucket.paid += days;
+      } else {
+        bucket.casual += days;
+      }
+    }
+
+    return (employeesList || [])
+      .filter((e) => {
+        if (String(e.status || 'Active').toLowerCase() === 'inactive') return false;
+        const emailLower = String(e.email || '').toLowerCase();
+        if (emailLower.startsWith('test.recruiter.') || emailLower.startsWith('qa.late.')) return false;
+        return true;
+      })
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+      .map((emp) => {
+        const used = approvedByEmp.get(emp.employeeId) || { casual: 0, sick: 0, paid: 0 };
+        const casual = Math.max(0, 8 - used.casual);
+        const sick = Math.max(0, 10 - used.sick);
+        const paid = Math.max(0, 15 - used.paid);
+        return {
+          id: emp.employeeId,
+          employeeId: emp.employeeId,
+          name: emp.name,
+          department: emp.department || 'Operations',
+          role: emp.role || 'Staff',
+          casual,
+          sick,
+          paid,
+          total: casual + sick + paid
+        };
+      });
+  };
+
+  app.get('/api/hr-ops/leaves', requireCrmAuth, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      const db = await getDb();
+      await refreshAttendanceTables(db, ['employee_leave_requests', 'employees'], 0);
+      const actor = await resolveLeaveActor(db, req);
+      const isLeadership = HR_LEADERSHIP_ROLES.includes(actor?.role || '');
+      const myOnly = String(req.query?.myOnly || '').toLowerCase() === 'true' || !isLeadership;
+
+      const [allLeaves, allEmps] = await Promise.all([
+        db.all(`SELECT * FROM employee_leave_requests`),
+        db.all(`SELECT * FROM employees`)
+      ]);
+
+      const empMap = new Map();
+      for (const e of allEmps || []) {
+        if (e.employeeId) empMap.set(e.employeeId, e);
+        if (e.id) empMap.set(e.id, e);
+      }
+
+      const enriched = (allLeaves || [])
+        .map((l) => {
+          const emp = empMap.get(l.employeeId);
+          return {
+            ...l,
+            name: l.employeeName || emp?.name || 'Employee',
+            role: emp?.role || 'Staff',
+            department: emp?.department || 'Operations',
+            type: l.leaveType,
+            leaveType: l.leaveType,
+            days: Number(l.days) || 1
+          };
+        })
+        .filter((l) => (!myOnly ? true : l.employeeId === actor?.employeeId))
+        .sort((a, b) => {
+          const dCmp = String(b.createdAt || b.startDate || '').localeCompare(String(a.createdAt || a.startDate || ''));
+          if (dCmp !== 0) return dCmp;
+          return String(b.startDate || '').localeCompare(String(a.startDate || ''));
+        });
+
+      const pendingCount = enriched.filter((l) => String(l.status || '').toLowerCase().includes('pending')).length;
+      const approvedCount = enriched.filter((l) => String(l.status || '').toLowerCase() === 'approved').length;
+      const declinedCount = enriched.filter((l) => {
+        const s = String(l.status || '').toLowerCase();
+        return s.includes('decline') || s.includes('reject');
+      }).length;
+
+      res.json({
+        success: true,
+        leaves: enriched,
+        stats: {
+          pendingCount,
+          approvedCount,
+          declinedCount,
+          totalCount: enriched.length
+        }
+      });
+    } catch (error) {
+      console.error('Fetch leave requests failed:', error);
+      res.status(500).json({ success: false, message: 'Failed to load leave requests.' });
+    }
+  });
+
+  app.get('/api/hr-ops/leaves/balances', requireCrmAuth, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      const db = await getDb();
+      await refreshAttendanceTables(db, ['employee_leave_requests', 'employees'], 0);
+      const actor = await resolveLeaveActor(db, req);
+      const isLeadership = HR_LEADERSHIP_ROLES.includes(actor?.role || '');
+
+      const [allEmps, allLeaves] = await Promise.all([
+        db.all(`SELECT * FROM employees`),
+        db.all(`SELECT * FROM employee_leave_requests`)
+      ]);
+
+      let balances = computeLeaveBalances(allEmps, allLeaves);
+      if (!isLeadership && actor?.employeeId) {
+        balances = balances.filter((b) => b.employeeId === actor.employeeId);
+      }
+
+      res.json({ success: true, balances });
+    } catch (error) {
+      console.error('Fetch leave balances failed:', error);
+      res.status(500).json({ success: false, message: 'Failed to load leave balances.' });
+    }
+  });
+
+  app.post('/api/hr-ops/leaves/apply', requireCrmAuth, async (req, res) => {
+    try {
+      const db = await getDb();
+      await refreshAttendanceTables(db, ['employee_leave_requests', 'employees'], 0);
+      const actor = await resolveLeaveActor(db, req);
+      if (!actor?.employeeId) {
+        return res.status(401).json({ success: false, message: 'Unable to identify authenticated employee.' });
+      }
+
+      const { leaveType, startDate, endDate, reason, isHalfDay } = req.body || {};
+      const cleanType = String(leaveType || '').trim();
+      const cleanStart = String(startDate || '').trim();
+      const cleanEnd = String(endDate || '').trim();
+      const cleanReason = String(reason || '').trim();
+
+      if (!cleanType) {
+        return res.status(400).json({ success: false, message: 'Leave category is required.' });
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanStart) || !/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
+        return res.status(400).json({ success: false, message: 'Valid start date and end date (YYYY-MM-DD) are required.' });
+      }
+      if (cleanEnd < cleanStart) {
+        return res.status(400).json({ success: false, message: 'End date cannot be earlier than start date.' });
+      }
+      if (!cleanReason) {
+        return res.status(400).json({ success: false, message: 'Please provide a reason for your leave request.' });
+      }
+
+      const d1 = new Date(`${cleanStart}T00:00:00Z`);
+      const d2 = new Date(`${cleanEnd}T00:00:00Z`);
+      if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid leave dates supplied.' });
+      }
+
+      const computedDays = Math.max(1, Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+      const finalDays = isHalfDay && cleanStart === cleanEnd ? 0.5 : computedDays;
+
+      // Prevent overlapping active (Pending or Approved) leave requests for the same employee
+      const existingLeaves = await db.all(
+        `SELECT * FROM employee_leave_requests WHERE employeeId = ?`,
+        [actor.employeeId]
+      );
+      const overlapping = (existingLeaves || []).find((l) => {
+        const st = String(l.status || '').toLowerCase();
+        if (st.includes('decline') || st.includes('reject') || st.includes('cancel')) return false;
+        return l.startDate <= cleanEnd && l.endDate >= cleanStart;
+      });
+      if (overlapping) {
+        return res.status(409).json({
+          success: false,
+          message: `You already have a ${overlapping.status} leave request (${overlapping.startDate} to ${overlapping.endDate}) overlapping these dates.`
+        });
+      }
+
+      const id = `LEV-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+
+      await db.run(
+        `INSERT INTO employee_leave_requests (
+          id, employeeId, employeeName, leaveType, startDate, endDate, days, reason, status, createdAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)`,
+        [id, actor.employeeId, actor.name, cleanType, cleanStart, cleanEnd, finalDays, cleanReason, nowIso]
+      );
+
+      // Notify HR Lead & Super Admin (non-blocking)
+      try {
+        const approvers = await db.all(
+          `SELECT employeeId FROM employees WHERE role IN ('HR Lead', 'Super Admin') AND LOWER(COALESCE(status, 'Active')) != 'inactive'`
+        );
+        for (const apr of approvers || []) {
+          if (!apr.employeeId || apr.employeeId === actor.employeeId) continue;
+          await db.run(
+            `INSERT INTO employee_notifications (id, employeeId, title, message, type, isRead, createdAt)
+             VALUES (?, ?, ?, ?, 'info', 0, ?)`,
+            [
+              `NTF-LEV-${id}-${apr.employeeId}`,
+              apr.employeeId,
+              'New Leave Request Submitted',
+              `${actor.name} (${actor.role}) applied for ${cleanType} (${cleanStart}${cleanEnd !== cleanStart ? ` to ${cleanEnd}` : ''}).`,
+              nowIso
+            ]
+          ).catch(() => {});
+        }
+      } catch (_) {}
+
+      await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
+      const created = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [id]);
+
+      res.status(201).json({
+        success: true,
+        message: 'Leave application submitted successfully.',
+        data: created || {
+          id,
+          employeeId: actor.employeeId,
+          employeeName: actor.name,
+          leaveType: cleanType,
+          startDate: cleanStart,
+          endDate: cleanEnd,
+          days: finalDays,
+          reason: cleanReason,
+          status: 'Pending',
+          createdAt: nowIso
+        }
+      });
+    } catch (error) {
+      console.error('Submit leave request failed:', error);
+      res.status(500).json({ success: false, message: 'Failed to submit leave request.' });
+    }
+  });
+
+  app.post('/api/hr-ops/leaves/:id/decision', requireCrmAuth, async (req, res) => {
+    try {
+      const db = await getDb();
+      await refreshAttendanceTables(db, ['employee_leave_requests', 'employees'], 0);
+      const actor = await resolveLeaveActor(db, req);
+
+      if (!HR_LEADERSHIP_ROLES.includes(actor?.role || '')) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Only HR Lead, Admin, or Super Admin can approve or decline leave requests.'
+        });
+      }
+
+      const existing = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [req.params.id]);
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Leave request not found.' });
+      }
+
+      if (!String(existing.status || '').toLowerCase().includes('pending')) {
+        return res.status(409).json({
+          success: false,
+          message: `This leave request has already been ${existing.status}.`
+        });
+      }
+
+      if (existing.employeeId === actor.employeeId) {
+        return res.status(403).json({
+          success: false,
+          message: 'You cannot approve or decline your own leave request.'
+        });
+      }
+
+      const targetEmp = await db.get(`SELECT role FROM employees WHERE employeeId = ? LIMIT 1`, [existing.employeeId]);
+      const isTargetHrLead = String(targetEmp?.role || '').toLowerCase().includes('lead');
+      if (actor.role === 'HR Lead' && isTargetHrLead) {
+        return res.status(403).json({
+          success: false,
+          message: 'HR Lead leave requests require Super Admin or Admin approval.'
+        });
+      }
+
+      const rawDecision = String(req.body?.decision || '').trim().toLowerCase();
+      let nextStatus = null;
+      if (rawDecision === 'approved' || rawDecision === 'approve') {
+        nextStatus = 'Approved';
+      } else if (rawDecision === 'declined' || rawDecision === 'decline' || rawDecision === 'rejected' || rawDecision === 'reject') {
+        nextStatus = 'Declined';
+      } else {
+        return res.status(400).json({ success: false, message: 'Invalid decision. Must be Approved or Declined.' });
+      }
+
+      const reviewedBy = `${actor.name} (${actor.role})`;
+      const reviewedAt = new Date().toISOString();
+
+      await db.run(
+        `UPDATE employee_leave_requests
+         SET status = ?, reviewedBy = ?, reviewedAt = ?
+         WHERE id = ?`,
+        [nextStatus, reviewedBy, reviewedAt, existing.id]
+      );
+
+      // Notify applicant (non-blocking)
+      await db.run(
+        `INSERT INTO employee_notifications (id, employeeId, title, message, type, isRead, createdAt)
+         VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        [
+          `NTF-LEV-DEC-${existing.id}-${Date.now()}`,
+          existing.employeeId,
+          `Leave Request ${nextStatus}`,
+          `Your ${existing.leaveType} (${existing.startDate}${existing.endDate !== existing.startDate ? ` to ${existing.endDate}` : ''}) was ${nextStatus.toLowerCase()} by ${reviewedBy}.`,
+          nextStatus === 'Approved' ? 'success' : 'warning',
+          reviewedAt
+        ]
+      ).catch(() => {});
+
+      await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
+      const updated = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [existing.id]);
+
+      res.json({
+        success: true,
+        message: `Leave request ${nextStatus}.`,
+        data: updated
+      });
+    } catch (error) {
+      console.error('Leave decision failed:', error);
+      res.status(500).json({ success: false, message: 'Failed to update leave request status.' });
+    }
+  });
 };
 

@@ -929,20 +929,62 @@ export const getCanonicalEnquiryType = (enquiry) => {
   return null;
 };
 
-export const resolveCandidateEnquiryTypes = (candidate) => {
-  const set = new Set();
+export const classifyEnquiryCategory = (enquiry, canonicalType) => {
+  const sId = (enquiry?.serviceId || '').toLowerCase().trim();
+  const sTitle = (enquiry?.serviceTitle || '').toLowerCase().trim();
+  const category = (enquiry?.category || '').toLowerCase().trim();
+  const enqType = (enquiry?.enquiryType || '').toLowerCase().trim();
+  const sourceTable = (enquiry?.sourceTable || '').toLowerCase().trim();
+  const label = (canonicalType || '').toLowerCase().trim();
+
+  if (
+    label === 'job seeker' ||
+    sId === 'intl-recruitment' ||
+    sId.includes('recruit') ||
+    sId.includes('job') ||
+    sId.includes('staff') ||
+    sTitle.includes('job') ||
+    sTitle.includes('recruitment') ||
+    sTitle.includes('candidate registration') ||
+    sTitle.includes('staffing') ||
+    category.includes('job') ||
+    category.includes('recruitment') ||
+    enqType.includes('job') ||
+    enqType.includes('recruitment') ||
+    sourceTable === 'candidates' ||
+    sourceTable === 'candidate_profiles' ||
+    sourceTable.includes('candidate')
+  ) {
+    return 'job';
+  }
+  return 'service';
+};
+
+export const resolveCandidateEnquiryItems = (candidate) => {
+  const itemsByLabel = new Map();
   for (const e of candidate.enquiries || []) {
     const t = getCanonicalEnquiryType(e);
-    if (t) set.add(t);
+    if (t && !itemsByLabel.has(t)) {
+      itemsByLabel.set(t, {
+        label: t,
+        category: classifyEnquiryCategory(e, t)
+      });
+    }
   }
   if (
-    set.size === 0 &&
+    itemsByLabel.size === 0 &&
     ((candidate.candidateProfileIds && candidate.candidateProfileIds.length > 0) ||
       (candidate.candidateRecordIds && candidate.candidateRecordIds.length > 0))
   ) {
-    set.add('Job Seeker');
+    itemsByLabel.set('Job Seeker', { label: 'Job Seeker', category: 'job' });
   }
-  return set.size > 0 ? Array.from(set) : ['Not specified'];
+  return itemsByLabel.size > 0
+    ? Array.from(itemsByLabel.values())
+    : [{ label: 'Not specified', category: 'none' }];
+};
+
+export const resolveCandidateEnquiryTypes = (candidate) => {
+  return resolveCandidateEnquiryItems(candidate).map((item) => item.label);
 };
 
 export const resolveCandidateUniqueId = (candidate) => {
@@ -991,13 +1033,17 @@ export const listHrCandidateDirectory = async (db, employee, { search = '', page
   const paged = filtered.slice(offset, offset + safeLimit);
 
   return {
-    candidates: paged.map((c) => ({
-      candidateKey: c.candidateKey,
-      candidateId: resolveCandidateUniqueId(c),
-      candidateReferenceNumber: c.candidateReferenceNumber,
-      fullName: c.fullName,
-      enquiryTypes: resolveCandidateEnquiryTypes(c)
-    })),
+    candidates: paged.map((c) => {
+      const enquiryItems = resolveCandidateEnquiryItems(c);
+      return {
+        candidateKey: c.candidateKey,
+        candidateId: resolveCandidateUniqueId(c),
+        candidateReferenceNumber: c.candidateReferenceNumber,
+        fullName: c.fullName,
+        enquiryTypes: enquiryItems.map((item) => item.label),
+        enquiryItems
+      };
+    }),
     pagination: {
       page: safePage,
       limit: safeLimit,
@@ -1045,6 +1091,7 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
   let followUpRows = [];
   let activityRows = [];
   let auditRows = [];
+  let recruitmentActivityRows = [];
 
   if (enquiryKeys.length > 0) {
     const placeholders = enquiryKeys.map(() => '?').join(', ');
@@ -1064,6 +1111,12 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
       `SELECT * FROM audit_logs WHERE entityId IN (${auditPlaceholders}) ORDER BY createdAt ASC`,
       entityAuditIds
     );
+    recruitmentActivityRows = await db
+      .all(
+        `SELECT * FROM recruitment_activity_logs WHERE candidateId IN (${auditPlaceholders}) ORDER BY createdAt ASC`,
+        entityAuditIds
+      )
+      .catch(() => []);
   }
 
   const followUps = (followUpRows || []).map((f) => {
@@ -1304,6 +1357,27 @@ export const getHrCandidateProfile = async (db, employee, candidateKey) => {
       actorName: log.userName || 'System',
       actorRole: log.role || null,
       timestamp: ts
+    });
+  }
+
+  // 5. Recruitment & Interview assignment activities (HR Lead -> Interviewer, etc.)
+  for (const r of recruitmentActivityRows || []) {
+    const actLower = (r.action || '').toLowerCase();
+    const eventType =
+      actLower.includes('assign') || actLower.includes('interview')
+        ? 'ENQUIRY_ASSIGNED'
+        : 'AUDIT_EVENT';
+    pushTimelineEvent({
+      id: `rec-act-${r.id}`,
+      eventType,
+      title: cleanStr(r.action) || 'Recruitment Activity',
+      description: cleanStr(r.remarks) || (r.newStatus ? `Moved to ${r.newStatus}` : cleanStr(r.action)),
+      enquiryId: null,
+      enquiryReference: candidate.candidateReferenceNumber,
+      serviceTitle: 'Interview & Placement',
+      actorName: r.employeeName || 'HR Lead',
+      actorRole: r.employeeRole || 'HR Lead',
+      timestamp: toIsoTimestamp(r.createdAt)
     });
   }
 
@@ -1564,7 +1638,7 @@ export const promoteCompletedEnquiryToInterviewQueue = async (db, enquiry, emplo
       `INSERT INTO candidates (
         id, name, email, phone, nationality, currentRole, experience, skills,
         stage, source, aiSummary, location, createdAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'hr_interview', ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'interview', ?, ?, ?, ?)`,
       [
         candidateId,
         candName,
@@ -1582,11 +1656,23 @@ export const promoteCompletedEnquiryToInterviewQueue = async (db, enquiry, emplo
     );
   } else {
     const curStage = cleanStr(cand.stage).toLowerCase();
-    if (!curStage || ['lead', 'new', 'screening', 'applied', 'in_progress'].includes(curStage)) {
+    if (!curStage || ['lead', 'new', 'screening', 'applied', 'in_progress', 'hr_interview'].includes(curStage)) {
       await db
-        .run(`UPDATE candidates SET stage = 'hr_interview' WHERE id = ?`, [candidateId])
+        .run(`UPDATE candidates SET stage = 'interview' WHERE id = ?`, [candidateId])
         .catch(() => {});
     }
+  }
+
+  // Also sync candidate_profiles.stage if a matching profile exists so Candidate Status reflects 'interview'
+  if (candEmail) {
+    await db
+      .run(
+        `UPDATE candidate_profiles SET stage = 'interview'
+         WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+           AND (stage IS NULL OR LOWER(TRIM(stage)) IN ('', 'lead', 'new', 'screening', 'applied', 'in_progress', 'hr_interview'))`,
+        [candEmail]
+      )
+      .catch(() => {});
   }
 
   const existingPipeline = await db
@@ -1752,12 +1838,18 @@ export const updateHrEnquiryStatus = async (db, employee, enquiryId, payload, lo
 
   const activityTitle = wasResolved && !isResolved
     ? `Enquiry Reopened (${status})`
-    : isResolved
-      ? `Enquiry ${status}`
-      : `Status Changed to ${status}`;
-  const activityNote = resolutionNotes
-    ? `Status changed from "${previousStatus}" to "${status}". Note: ${resolutionNotes}`
-    : `Status updated from "${previousStatus}" to "${status}".`;
+    : status === 'Completed'
+      ? 'Enquiry Completed & Forwarded to HR Lead'
+      : isResolved
+        ? `Enquiry ${status}`
+        : `Status Changed to ${status}`;
+  const activityNote = status === 'Completed'
+    ? (resolutionNotes
+        ? `HR Operations completed the enquiry and sent candidate to HR Lead. Note: ${resolutionNotes}`
+        : 'HR Operations completed the enquiry and sent candidate to HR Lead.')
+    : resolutionNotes
+      ? `Status changed from "${previousStatus}" to "${status}". Note: ${resolutionNotes}`
+      : `Status updated from "${previousStatus}" to "${status}".`;
 
   await db.run(
     `INSERT INTO enquiry_activities (id, enquiryId, organizationId, type, title, notes, createdBy)
