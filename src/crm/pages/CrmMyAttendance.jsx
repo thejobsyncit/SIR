@@ -391,68 +391,94 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
     return params.toString();
   }, [selectedMonth]);
 
+  const crmTokenRef = useRef(crmToken);
+  const getOrAcquireTokenRef = useRef(getOrAcquireToken);
+  const syncNotifsRef = useRef(syncAttendanceNotifications);
+  const attendancePunchRef = useRef(attendancePunch);
+  const userRef = useRef(user);
+  useEffect(() => {
+    crmTokenRef.current = crmToken;
+    getOrAcquireTokenRef.current = getOrAcquireToken;
+    syncNotifsRef.current = syncAttendanceNotifications;
+    attendancePunchRef.current = attendancePunch;
+    userRef.current = user;
+  }, [crmToken, getOrAcquireToken, syncAttendanceNotifications, attendancePunch, user]);
+
+  const dashboardInFlightRef = useRef(null);
+
   const fetchDashboard = useCallback(async (silent = false) => {
-    const cacheKey = `sir_crm_my_attendance_cache_${user?.employeeId || user?.id || currentRole || 'user'}_${selectedMonth}`;
-    
-    let token = crmToken;
-    if (!token) {
-      token = await getOrAcquireToken();
+    if (dashboardInFlightRef.current) {
+      return dashboardInFlightRef.current;
     }
 
-    if (!silent) setLoading(true);
-    setErrorMsg('');
+    const run = (async () => {
+      const curUser = userRef.current;
+      const cacheKey = `sir_crm_my_attendance_cache_${curUser?.employeeId || curUser?.id || currentRole || 'user'}_${selectedMonth}`;
 
-    try {
-      const qs = buildDashboardQuery();
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const { ok, json } = await safeFetchJson(`/api/hr-ops/attendance/dashboard?${qs}`, { headers });
-
-      if (ok && json?.success && json.data) {
-        setDashboard(json.data);
-        setErrorMsg('');
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(json.data));
-        } catch (_) {}
-        if (json.data?.notifications && syncAttendanceNotifications) {
-          syncAttendanceNotifications(json.data.notifications);
-        }
-        return;
+      let token = crmTokenRef.current;
+      if (!token && getOrAcquireTokenRef.current) {
+        token = await getOrAcquireTokenRef.current();
       }
 
-      // Check local cache if backend is temporarily unreachable
-      try {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.summary) {
-            setDashboard(parsed);
-            setErrorMsg('');
-            return;
-          }
-        }
-      } catch (_) {}
+      if (!silent) setLoading(true);
+      setErrorMsg('');
 
-      // Fallback: generate high-fidelity attendance dashboard for current user
-      const fallback = generateFallbackAttendanceDashboard(
-        user || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
-        selectedMonth,
-        attendancePunch
-      );
-      setDashboard(fallback);
-      setErrorMsg('');
-    } catch (_) {
-      // In case of any network or unexpected issue, maintain uninterrupted experience
-      const fallback = generateFallbackAttendanceDashboard(
-        user || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
-        selectedMonth,
-        attendancePunch
-      );
-      setDashboard(fallback);
-      setErrorMsg('');
-    } finally {
-      setLoading(false);
-    }
-  }, [crmToken, getOrAcquireToken, buildDashboardQuery, syncAttendanceNotifications, user, currentRole, selectedMonth, attendancePunch]);
+      try {
+        const qs = buildDashboardQuery();
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const { ok, json } = await safeFetchJson(`/api/hr-ops/attendance/dashboard?${qs}`, { headers });
+
+        if (ok && json?.success && json.data) {
+          setDashboard(json.data);
+          setErrorMsg('');
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(json.data));
+          } catch (_) {}
+          if (json.data?.notifications && syncNotifsRef.current) {
+            syncNotifsRef.current(json.data.notifications);
+          }
+          return;
+        }
+
+        // Check local cache if backend is temporarily unreachable
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed && parsed.summary) {
+              setDashboard(parsed);
+              setErrorMsg('');
+              return;
+            }
+          }
+        } catch (_) {}
+
+        // Fallback: generate high-fidelity attendance dashboard for current user
+        const fallback = generateFallbackAttendanceDashboard(
+          curUser || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
+          selectedMonth,
+          attendancePunchRef.current
+        );
+        setDashboard(fallback);
+        setErrorMsg('');
+      } catch (_) {
+        // In case of any network or unexpected issue, maintain uninterrupted experience
+        const fallback = generateFallbackAttendanceDashboard(
+          userRef.current || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
+          selectedMonth,
+          attendancePunchRef.current
+        );
+        setDashboard(fallback);
+        setErrorMsg('');
+      } finally {
+        setLoading(false);
+        dashboardInFlightRef.current = null;
+      }
+    })();
+
+    dashboardInFlightRef.current = run;
+    return run;
+  }, [buildDashboardQuery, currentRole, selectedMonth, user?.employeeId, user?.id]);
 
   useEffect(() => {
     if (isFirstLoadRef.current) {

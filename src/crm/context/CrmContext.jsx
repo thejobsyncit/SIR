@@ -967,7 +967,7 @@ export const CrmProvider = ({ children }) => {
 
   const [attendanceNotifications, setAttendanceNotifications] = useState([]);
 
-  const syncAttendanceNotifications = (serverNotifs = []) => {
+  const syncAttendanceNotifications = useCallback((serverNotifs = []) => {
     if (!Array.isArray(serverNotifs)) return;
     const mapped = serverNotifs.map((n) => ({
       id: n.id,
@@ -979,7 +979,7 @@ export const CrmProvider = ({ children }) => {
       read: Number(n.isRead) === 1
     }));
     setAttendanceNotifications(mapped);
-  };
+  }, []);
 
   const [activeModule, setActiveModuleState] = useState(() => {
     try {
