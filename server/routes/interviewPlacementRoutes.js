@@ -8,6 +8,12 @@
 
 import { verifyCrmSessionToken } from './attendanceRoutes.js';
 import { promoteCompletedEnquiryToInterviewQueue } from '../services/hrCandidateService.js';
+import {
+  ensureVisaVerificationTables,
+  computePlacementClearanceFromRecords,
+  evaluateCandidatePlacementClearance,
+  ensureSelectedCandidateVisaCase
+} from '../services/visaVerificationService.js';
 
 export const PIPELINE_STAGES_ORDER = [
   'HR Operations Approved',
@@ -235,6 +241,69 @@ const matchesActorPerson = (recordId, recordName, actor) => {
   return false;
 };
 
+const PLACEMENT_ROUTED_STAGES = new Set([
+  'Visa & Verification Pending',
+  'Selection Confirmed',
+  'Approved for Company Submission',
+  'Submitted to Employer',
+  'Employer Interview',
+  'Employer Selected',
+  'Offer Processing',
+  'Offer Released',
+  'Offer Accepted',
+  'Offer Declined',
+  'Joining Pending',
+  'Joined',
+  'Placement Completed',
+  'Successfully Placed'
+]);
+
+const isCandidateRoutedToPlacement = (record) => {
+  if (!record) return false;
+  return (
+    normalizeMatchStr(record.latestInterviewResult) === 'selected' ||
+    PLACEMENT_ROUTED_STAGES.has(record.pipelineStage) ||
+    PLACEMENT_ROUTED_STAGES.has(record.finalPlacementStatus)
+  );
+};
+
+const hasAssignedCoordinator = (record) =>
+  Boolean(String(record?.assignedCoordinatorId || '').trim() || String(record?.assignedCoordinatorName || '').trim());
+
+const canCoordinatorManageCandidate = (existing, actor) => {
+  if (!existing) return true;
+  if (!hasAssignedCoordinator(existing)) {
+    return isCandidateRoutedToPlacement(existing);
+  }
+  return matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor);
+};
+
+const resolveDefaultPlacementCoordinator = async (db) => {
+  const [emps, rows] = await Promise.all([
+    db.all('SELECT id, employeeId, name, role, status FROM employees').catch(() => []),
+    db.all('SELECT assignedCoordinatorId, assignedCoordinatorName, pipelineStage FROM recruitment_pipeline_records').catch(() => [])
+  ]);
+  const coords = (emps || []).filter(
+    (e) => e.role === 'Placement Coordinator' && String(e.status || 'Active').toLowerCase() !== 'inactive'
+  );
+  if (coords.length === 0) return null;
+  const ranked = coords
+    .map((emp) => {
+      const empId = emp.employeeId || emp.id || '';
+      const count = (rows || []).filter(
+        (r) =>
+          matchesActorPerson(r.assignedCoordinatorId, r.assignedCoordinatorName, {
+            id: emp.id,
+            employeeId: empId,
+            employeeName: emp.name
+          }) && !['Joined', 'Placement Completed', 'Successfully Placed', 'Rejected'].includes(r.pipelineStage)
+      ).length;
+      return { id: empId, name: emp.name, count };
+    })
+    .sort((a, b) => a.count - b.count);
+  return ranked[0];
+};
+
 /**
  * Resolve authenticated CRM actor from Bearer token (preferred) or verified employee lookup.
  */
@@ -312,6 +381,7 @@ const resolveWorkflowActor = async (req, db) => {
 const buildEnrichedCandidates = async (db) => {
   await ensureTables(db);
 
+  await ensureVisaVerificationTables(db);
   const [
     pipelineRows,
     candidates,
@@ -324,7 +394,10 @@ const buildEnrichedCandidates = async (db) => {
     submissions,
     employerInterviews,
     offers,
-    activityLogs
+    activityLogs,
+    visaCases,
+    visaDocs,
+    visaBgvs
   ] = await Promise.all([
     db.all('SELECT * FROM recruitment_pipeline_records ORDER BY updatedAt DESC').catch(() => []),
     db.all('SELECT * FROM candidates').catch(() => []),
@@ -337,7 +410,10 @@ const buildEnrichedCandidates = async (db) => {
     db.all('SELECT * FROM employer_submissions ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM employer_interviews ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM placement_offers ORDER BY createdAt DESC').catch(() => []),
-    db.all('SELECT * FROM recruitment_activity_logs ORDER BY createdAt DESC').catch(() => [])
+    db.all('SELECT * FROM recruitment_activity_logs ORDER BY createdAt DESC').catch(() => []),
+    db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+    db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, verificationStatus, remarks FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
+    db.all('SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC').catch(() => [])
   ]);
 
   const candById = new Map();
@@ -469,6 +545,16 @@ const buildEnrichedCandidates = async (db) => {
 
     const jobLocation = pr.jobLocation || latestApp.location || job.location || job.country || 'Dubai, UAE';
     const isDomestic = /india|chennai|mumbai|bangalore|delhi|hyderabad/i.test(jobLocation);
+    const verificationGate = computePlacementClearanceFromRecords({
+      candidateId,
+      candidateEmail: c.email || p.email || '',
+      isDomestic,
+      cases: visaCases,
+      docs: visaDocs,
+      bgvs: visaBgvs,
+      candVerifs: verifications,
+      pipelineRow: pr
+    });
 
     enriched.push({
       candidateId,
@@ -503,7 +589,8 @@ const buildEnrichedCandidates = async (db) => {
       hrCandidateInterest: pr.hrCandidateInterest || 'Confirmed',
       hrRemarks: pr.hrRemarks || 'Cleared HR Operations screening and document verification.',
       hrEligibility: pr.hrEligibility || 'Eligible',
-      docVerificationStatus: verif.overallStatus || pr.docVerificationStatus || 'Verified',
+      docVerificationStatus: verificationGate.docStatus || verif.overallStatus || pr.docVerificationStatus || 'Pending',
+      verificationGate,
       verifiedDocuments: candDocs,
       // Pipeline & Interview / Placement State
       pipelineStage: pr.pipelineStage || 'HR Operations Approved',
@@ -773,9 +860,10 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         if (!normalizeMatchStr(effectiveEmpId) && !normalizeMatchStr(effectiveEmpName)) {
           filtered = [];
         } else {
-          // Strict gating: Placement Coordinator ONLY sees candidates assigned to them
+          // Placement Coordinator sees candidates assigned to them PLUS Selected/Verified candidates auto-routed from Interviewer Desk
           filtered = candidates.filter((c) =>
-            matchesActorPerson(c.assignedCoordinatorId, c.assignedCoordinatorName, actorRef)
+            matchesActorPerson(c.assignedCoordinatorId, c.assignedCoordinatorName, actorRef) ||
+            (!hasAssignedCoordinator(c) && isCandidateRoutedToPlacement(c))
           );
         }
       }
@@ -889,7 +977,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         .filter((c) => Boolean(String(c.assignedInterviewerId || '').trim() || String(c.assignedInterviewerName || '').trim()))
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
-      res.json({ success: true, pending, assigned });
+      const completedForPlacement = withEnquiryMeta
+        .filter((c) => c.latestInterviewResult === 'Selected' || c.interviewStatus === 'Completed')
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({ success: true, pending, assigned, completedForPlacement });
     } catch (err) {
       console.error('Error loading HR Lead interview assign queue:', err);
       res.status(500).json({ success: false, message: 'Failed to load Interview Assign queue.' });
@@ -1181,18 +1273,25 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
     }
   );
 
-  // 3. Super Admin / HR Ops / Coordinator Assignment
+  // 3. Super Admin / HR Lead / HR Ops / Coordinator / Interviewer (completed Selected route) Assignment
   app.patch(
     '/api/interview-placement/candidates/:candidateId/assign',
     requireAllowedRoles(
-      ['Super Admin', 'Admin', 'HR Lead', 'HR Operations', 'Placement Coordinator'],
-      'Forbidden: Interviewers cannot reassign candidates or placement coordinators.'
+      ['Super Admin', 'Admin', 'HR Lead', 'HR Operations', 'Placement Coordinator', 'Interviewer'],
+      'Forbidden: Your role cannot update workflow assignments.'
     ),
     async (req, res) => {
       try {
         const db = req.db;
         const { candidateId } = req.params;
-        const { assignedInterviewerId, assignedInterviewerName, assignedCoordinatorId, assignedCoordinatorName, pipelineStage } = req.body || {};
+        const {
+          assignedInterviewerId,
+          assignedInterviewerName,
+          assignedCoordinatorId,
+          assignedCoordinatorName,
+          pipelineStage,
+          remarks = ''
+        } = req.body || {};
         const actor = getActor(req);
         const now = new Date().toISOString();
 
@@ -1202,11 +1301,55 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
 
         if (actor.employeeRole === 'Placement Coordinator') {
-          if (!matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+          if (!canCoordinatorManageCandidate(existing, actor)) {
             return res.status(403).json({ success: false, message: 'Forbidden: You can only coordinate candidates assigned to you.' });
           }
           if (assignedCoordinatorId || assignedCoordinatorName) {
-            return res.status(403).json({ success: false, message: 'Only HR Operations or Super Admin can reassign Placement Coordinators.' });
+            return res.status(403).json({ success: false, message: 'Only HR Operations, HR Lead, or Super Admin can reassign Placement Coordinators.' });
+          }
+        }
+
+        if (actor.employeeRole === 'Interviewer') {
+          if (assignedInterviewerId || assignedInterviewerName) {
+            return res.status(403).json({ success: false, message: 'Forbidden: Interviewers cannot reassign other interviewers.' });
+          }
+          if (!matchesActorPerson(existing.assignedInterviewerId, existing.assignedInterviewerName, actor)) {
+            return res.status(403).json({ success: false, message: 'Forbidden: You can only route your own assigned interview candidates to Placement.' });
+          }
+          if (normalizeMatchStr(existing.latestInterviewResult) !== 'selected') {
+            return res.status(400).json({ success: false, message: 'Complete interview evaluation as Selected before sending to Placement.' });
+          }
+        }
+
+        let nextStage = pipelineStage ?? null;
+        let verificationGate = null;
+        if (assignedCoordinatorId || assignedCoordinatorName) {
+          const candRow = await db.get('SELECT * FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+          const profRow = await db.get('SELECT * FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+          const jobLoc = existing.jobLocation || '';
+          const isDom = /india|chennai|mumbai|bangalore|delhi|hyderabad|domestic/i.test(jobLoc);
+
+          if (normalizeMatchStr(existing.latestInterviewResult) === 'selected') {
+            await ensureSelectedCandidateVisaCase(db, {
+              candidateId,
+              candidateName: candRow?.name || profRow?.name || candidateId,
+              candidateEmail: candRow?.email || profRow?.email || '',
+              candidatePhone: candRow?.phone || profRow?.phone || '',
+              jobTitle: existing.jobTitle || '',
+              jobLocation: jobLoc,
+              isDomestic: isDom,
+              actor
+            });
+          }
+
+          verificationGate = await evaluateCandidatePlacementClearance(db, {
+            candidateId,
+            candidateEmail: candRow?.email || profRow?.email || '',
+            isDomestic: isDom
+          });
+
+          if (!nextStage) {
+            nextStage = verificationGate.clearedForPlacement ? 'Selection Confirmed' : 'Visa & Verification Pending';
           }
         }
 
@@ -1217,6 +1360,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             assignedCoordinatorId = COALESCE(?, assignedCoordinatorId),
             assignedCoordinatorName = COALESCE(?, assignedCoordinatorName),
             pipelineStage = COALESCE(?, pipelineStage),
+            finalPlacementStatus = COALESCE(?, finalPlacementStatus),
             updatedAt = ?
            WHERE candidateId = ?`,
           [
@@ -1224,24 +1368,40 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             assignedInterviewerName ?? null,
             assignedCoordinatorId ?? null,
             assignedCoordinatorName ?? null,
-            pipelineStage ?? null,
+            nextStage,
+            nextStage,
             now,
             candidateId
           ]
         );
 
+        const targetCoordName = assignedCoordinatorName || existing.assignedCoordinatorName;
         await addActivityAndNotify(db, {
           candidateId,
           candidateName: candidateId,
           employeeName: actor.employeeName,
           employeeRole: actor.employeeRole,
-          action: 'Updated Workflow Assignment',
+          action: targetCoordName ? `Assigned to Placement Coordinator (${targetCoordName})` : 'Updated Workflow Assignment',
           previousStatus: existing.pipelineStage,
-          newStatus: pipelineStage || existing.pipelineStage,
-          remarks: `Interviewer: ${assignedInterviewerName || existing.assignedInterviewerName || '—'}, Coordinator: ${assignedCoordinatorName || existing.assignedCoordinatorName || '—'}`
+          newStatus: nextStage || existing.pipelineStage,
+          remarks: remarks || `Interviewer: ${assignedInterviewerName || existing.assignedInterviewerName || '—'}, Coordinator: ${targetCoordName || '—'}`
         });
 
-        res.json({ success: true });
+        if (targetCoordName) {
+          const notifTitle = verificationGate?.clearedForPlacement
+            ? 'Assigned for Placement — Verified & Ready'
+            : 'Assigned to Placement — Visa & Verification Pending';
+          const notifMsg = verificationGate?.clearedForPlacement
+            ? `Candidate ${candidateId} has been assigned to ${targetCoordName} and cleared Visa & Verification for Placement.`
+            : `Candidate ${candidateId} assigned to ${targetCoordName}. Pending Visa & Verification (${(verificationGate?.blockers || []).join('; ') || 'Check required'}).`;
+          await db.run(
+            `INSERT INTO recruitment_notifications (id, candidateId, candidateName, targetRole, title, message, type, isRead, createdAt)
+             VALUES (?, ?, ?, 'Placement Coordinator', ?, ?, 'workflow', 0, ?)`,
+            [`NTF-PLC-${candidateId}-${Date.now()}`, candidateId, candidateId, notifTitle, notifMsg, now]
+          ).catch(() => {});
+        }
+
+        res.json({ success: true, assignedCoordinatorName: targetCoordName, pipelineStage: nextStage || existing.pipelineStage, verificationGate });
       } catch (err) {
         console.error('Assign error:', err);
         res.status(500).json({ success: false, message: 'Failed to update assignment.' });
@@ -1287,10 +1447,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
 
         const actor = getActor(req);
         const existingPipeline = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
-        if (actor.employeeRole === 'Placement Coordinator' && existingPipeline) {
-          if (!matchesActorPerson(existingPipeline.assignedCoordinatorId, existingPipeline.assignedCoordinatorName, actor)) {
-            return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
-          }
+        if (actor.employeeRole === 'Placement Coordinator' && existingPipeline && !canCoordinatorManageCandidate(existingPipeline, actor)) {
+          return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
 
         // Resolve canonical interviewer ID & name from employees when provided
@@ -1401,6 +1559,85 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
     }
   );
 
+  // 4b. Interviewer Live Session Init (allows assigned Interviewer to evaluate an unscheduled/assigned candidate directly)
+  app.post(
+    '/api/interview-placement/interviews/start-live',
+    requireAllowedRoles(
+      ['Interviewer', 'Super Admin', 'Admin', 'HR Lead'],
+      'Forbidden: Only authorized Interviewers can initialize a live interview session.'
+    ),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const { candidateId, roundName = 'Round 1 — Technical Assessment', interviewMode = 'Online' } = req.body || {};
+        if (!candidateId) {
+          return res.status(400).json({ success: false, message: 'Candidate ID is required.' });
+        }
+
+        const existingPipeline = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+        if (!existingPipeline) {
+          return res.status(404).json({ success: false, message: 'Candidate workflow record not found.' });
+        }
+
+        const actor = getActor(req);
+        if (actor.employeeRole === 'Interviewer' && !matchesActorPerson(existingPipeline.assignedInterviewerId, existingPipeline.assignedInterviewerName, actor)) {
+          return res.status(403).json({ success: false, message: 'Forbidden: Only interviews assigned to you can be evaluated.' });
+        }
+
+        const openRound = await db.get(
+          `SELECT * FROM interview_rounds WHERE candidateId = ? AND (finalRecommendation IS NULL OR finalRecommendation = '') ORDER BY roundNumber DESC LIMIT 1`,
+          [candidateId]
+        );
+        if (openRound) {
+          return res.json({ success: true, round: openRound });
+        }
+
+        const existingRounds = await db.all('SELECT roundNumber FROM interview_rounds WHERE candidateId = ?', [candidateId]).catch(() => []);
+        const nextRoundNum = (existingRounds || []).reduce((m, r) => Math.max(m, Number(r.roundNumber || 0)), 0) + 1;
+        const now = new Date().toISOString();
+        const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+        const todayDate = nowIst.toISOString().slice(0, 10);
+        const nowTime = nowIst.toISOString().slice(11, 16);
+        const roundId = `RND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+        await db.run(
+          `INSERT INTO interview_rounds (
+            id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
+            interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
+            meetingLink, officeLocation, instructions, status, createdAt, updatedAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Revival International Hub', 'Live evaluation started by Interviewer', 'Confirmed', ?, ?)`,
+          [
+            roundId,
+            candidateId,
+            existingPipeline.jobId || '',
+            existingPipeline.jobTitle || '',
+            existingPipeline.companyName || '',
+            nextRoundNum,
+            nextRoundNum > 1 ? `Round ${nextRoundNum} — Assessment` : roundName,
+            existingPipeline.assignedInterviewerId || actor.employeeId,
+            existingPipeline.assignedInterviewerName || actor.employeeName,
+            todayDate,
+            nowTime,
+            interviewMode,
+            now,
+            now
+          ]
+        );
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET interviewStatus = 'Confirmed', pipelineStage = 'Interview Confirmed', updatedAt = ? WHERE candidateId = ?`,
+          [now, candidateId]
+        );
+
+        const saved = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
+        res.status(201).json({ success: true, round: saved });
+      } catch (err) {
+        console.error('Start live interview error:', err);
+        res.status(500).json({ success: false, message: 'Failed to start interview session.' });
+      }
+    }
+  );
+
   // 5. Update Interview Round Status / Attendance (blocks marking Completed without evaluation!)
   app.patch(
     '/api/interview-placement/interviews/:roundId/status',
@@ -1430,7 +1667,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             return res.status(403).json({ success: false, message: 'Forbidden: You can only update interviews assigned to you.' });
           }
         } else if (actor.employeeRole === 'Placement Coordinator' && pipeline) {
-          if (!matchesActorPerson(pipeline.assignedCoordinatorId, pipeline.assignedCoordinatorName, actor)) {
+          if (!canCoordinatorManageCandidate(pipeline, actor)) {
             return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
           }
         }
@@ -1559,12 +1796,42 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         let newFinalPlacementStatus = pipeline?.finalPlacementStatus || 'Placement In Progress';
         let notifyTitle = 'Interview Evaluation Submitted';
         let notifyMessage = `${candidateName || round.candidateId} evaluated by ${actor.employeeName}: ${finalRecommendation} (Score ${avg}/5).`;
+        let verificationGate = null;
 
         if (finalRecommendation === 'Selected') {
-          newPipelineStage = 'Selection Confirmed';
-          newFinalPlacementStatus = 'Selection Confirmed';
-          notifyTitle = 'Candidate Selected — Ready for Placement Tracking';
-          notifyMessage = `${candidateName || round.candidateId} passed interview (${avg}/5) — Selection Confirmed and routed to Placement Coordinator & HR Operations.`;
+          const candRow = await db.get('SELECT * FROM candidates WHERE id = ? LIMIT 1', [round.candidateId]).catch(() => null);
+          const profRow = await db.get('SELECT * FROM candidate_profiles WHERE id = ? LIMIT 1', [round.candidateId]).catch(() => null);
+          const jobLoc = pipeline?.jobLocation || round.jobLocation || '';
+          const isDom = /india|chennai|mumbai|bangalore|delhi|hyderabad|domestic/i.test(jobLoc);
+
+          await ensureSelectedCandidateVisaCase(db, {
+            candidateId: round.candidateId,
+            candidateName: candidateName || candRow?.name || profRow?.name || round.candidateId,
+            candidateEmail: candRow?.email || profRow?.email || '',
+            candidatePhone: candRow?.phone || profRow?.phone || '',
+            jobTitle: pipeline?.jobTitle || round.jobTitle || '',
+            jobLocation: jobLoc,
+            isDomestic: isDom,
+            actor
+          });
+
+          verificationGate = await evaluateCandidatePlacementClearance(db, {
+            candidateId: round.candidateId,
+            candidateEmail: candRow?.email || profRow?.email || '',
+            isDomestic: isDom
+          });
+
+          if (verificationGate.clearedForPlacement) {
+            newPipelineStage = 'Selection Confirmed';
+            newFinalPlacementStatus = 'Selection Confirmed';
+            notifyTitle = 'Candidate Selected & Verified — Ready for Placement';
+            notifyMessage = `${candidateName || round.candidateId} passed interview (${avg}/5) and Visa/Documents are verified — Ready for Placement Coordinator.`;
+          } else {
+            newPipelineStage = 'Visa & Verification Pending';
+            newFinalPlacementStatus = 'Visa & Verification Pending';
+            notifyTitle = 'Candidate Selected — Visa & Verification Check Required';
+            notifyMessage = `${candidateName || round.candidateId} passed interview (${avg}/5). Pending Visa & Verification (${verificationGate.blockers.join('; ')}) before Placement.`;
+          }
         } else if (finalRecommendation === 'Rejected') {
           newPipelineStage = 'Rejected';
           newFinalPlacementStatus = 'Rejected';
@@ -1619,7 +1886,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           [`NTF-HROPS-${round.candidateId}-${Date.now()}`, round.candidateId, candidateName || round.candidateId, 'HR Operations', notifyTitle, notifyMessage, now]
         ).catch(() => {});
 
-        res.json({ success: true, averageScore: avg, newPipelineStage, finalRecommendation });
+        res.json({ success: true, averageScore: avg, newPipelineStage, finalRecommendation, verificationGate });
       } catch (err) {
         console.error('Evaluate interview error:', err);
         res.status(500).json({ success: false, message: 'Failed to submit interview evaluation.' });
@@ -1658,7 +1925,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
 
         const actor = getActor(req);
         if (actor.employeeRole === 'Placement Coordinator') {
-          if (!matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+          if (!canCoordinatorManageCandidate(existing, actor)) {
             return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
           }
         }
@@ -1697,6 +1964,28 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
     }
   );
 
+  const requireVerifiedForPlacement = async (db, res, candidateId, existingPipeline) => {
+    const pipeline = existingPipeline || await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+    if (!pipeline || normalizeMatchStr(pipeline.latestInterviewResult) !== 'selected') {
+      res.status(400).json({
+        success: false,
+        message: 'Candidate must be marked Selected by Interviewer before moving to Placement.'
+      });
+      return { ok: false };
+    }
+    const gate = await evaluateCandidatePlacementClearance(db, { candidateId });
+    if (!gate.clearedForPlacement) {
+      res.status(400).json({
+        success: false,
+        code: 'VISA_VERIFICATION_PENDING',
+        verificationGate: gate,
+        message: `Visa & Verification check required before Placement: ${gate.blockers.join(' • ')}`
+      });
+      return { ok: false, gate };
+    }
+    return { ok: true, gate };
+  };
+
   // 7. Placement Coordinator Decision (Approve / Hold / Coordinate Next Round / Reject)
   app.post(
     '/api/interview-placement/placement/:candidateId/decision',
@@ -1732,8 +2021,13 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
 
         const actor = getActor(req);
-        if (actor.employeeRole === 'Placement Coordinator' && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
+        }
+
+        if (['Selection Confirmed', 'Approved for Company Submission', 'Offer Processing'].includes(decision)) {
+          const check = await requireVerifiedForPlacement(db, res, candidateId, existing);
+          if (!check.ok) return;
         }
 
         const now = new Date().toISOString();
@@ -1827,9 +2121,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
         const actor = getActor(req);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
+        const gateCheck = await requireVerifiedForPlacement(db, res, candidateId, existing);
+        if (!gateCheck.ok) return;
 
         const now = new Date().toISOString();
         const subId = `SUB-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -1892,7 +2188,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         if (!sub) return res.status(404).json({ success: false, message: 'Submission not found.' });
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [sub.candidateId]);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
 
@@ -1954,9 +2250,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
         const actor = getActor(req);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
+        const gateCheck = await requireVerifiedForPlacement(db, res, candidateId, existing);
+        if (!gateCheck.ok) return;
 
         const now = new Date().toISOString();
         const eiId = `EINT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -2012,7 +2310,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         if (!ei) return res.status(404).json({ success: false, message: 'Employer interview not found.' });
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [ei.candidateId]);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
 
@@ -2084,9 +2382,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
         const actor = getActor(req);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
+        const gateCheck = await requireVerifiedForPlacement(db, res, candidateId, existing);
+        if (!gateCheck.ok) return;
 
         const now = new Date().toISOString();
         const offerId = `OFF-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -2184,7 +2484,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         if (!offer) return res.status(404).json({ success: false, message: 'Offer not found.' });
 
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [offer.candidateId]);
-        if (actor.employeeRole === 'Placement Coordinator' && existing && !matchesActorPerson(existing.assignedCoordinatorId, existing.assignedCoordinatorName, actor)) {
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
 
@@ -2359,6 +2659,9 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         attendanceRecords,
         attendanceAudits,
         lateApprovals,
+        leaveRequests,
+        shiftAssignments,
+        regularizations,
         announcements,
         auditLogs,
         candidateRows
@@ -2377,7 +2680,10 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         db.all(`SELECT * FROM candidate_verifications ORDER BY updatedAt DESC LIMIT 500`).catch(() => []),
         db.all(`SELECT * FROM attendance_records ORDER BY workDate DESC, checkInAt DESC LIMIT 1000`).catch(() => []),
         db.all(`SELECT * FROM attendance_audit_logs ORDER BY createdAt DESC LIMIT 500`).catch(() => []),
-        db.all(`SELECT * FROM late_login_approval_requests ORDER BY reviewedAt DESC, createdAt DESC LIMIT 300`).catch(() => []),
+        db.all(`SELECT * FROM late_login_approval_requests ORDER BY decisionTimestamp DESC, createdAt DESC LIMIT 300`).catch(() => []),
+        db.all(`SELECT * FROM employee_leave_requests ORDER BY reviewedAt DESC, createdAt DESC LIMIT 300`).catch(() => []),
+        db.all(`SELECT * FROM employee_shift_assignments ORDER BY assignedAt DESC, createdAt DESC LIMIT 300`).catch(() => []),
+        db.all(`SELECT * FROM attendance_regularizations ORDER BY reviewedAt DESC, createdAt DESC LIMIT 300`).catch(() => []),
         db.all(`SELECT * FROM company_announcements ORDER BY created_at DESC LIMIT 200`).catch(() => []),
         db.all(`SELECT * FROM audit_logs ORDER BY createdAt DESC LIMIT 500`).catch(() => []),
         db.all(`SELECT id, name, currentRole FROM candidates`).catch(() => [])
@@ -2459,7 +2765,18 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             (aa) => matchesActorPerson(aa.actorId, aa.actorName, empActor)
           );
           const myLateApprovals = (lateApprovals || []).filter(
-            (la) => matchesEmpField(la.reviewedBy, emp)
+            (la) =>
+              matchesActorPerson(la.approverId, la.approverName, empActor) ||
+              matchesEmpField(la.reviewedBy, emp)
+          );
+          const myLeaveReviews = (leaveRequests || []).filter(
+            (lv) => matchesEmpField(lv.reviewedBy, emp)
+          );
+          const myShiftAssigns = (shiftAssignments || []).filter(
+            (sh) => matchesActorPerson(sh.assignedBy, sh.assignedByName, empActor)
+          );
+          const myRegReviews = (regularizations || []).filter(
+            (reg) => matchesActorPerson(reg.reviewerId, reg.reviewerName, empActor)
           );
           const myAnnouncements = (announcements || []).filter(
             (an) => matchesEmpField(an.created_by, emp) || matchesEmpField(an.created_by_name, emp)
@@ -2472,10 +2789,32 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             (a) => matchesActorPerson(a.employeeId, a.employeeName, empActor)
           );
 
+          const humanizeAuditAction = (au) => {
+            const act = String(au.action || '').trim();
+            const ent = String(au.entityType || '').trim();
+            if (/APPROVE_LATE/i.test(act)) return 'Approved Late Check-In';
+            if (/REJECT_LATE/i.test(act)) return 'Rejected Late Check-In';
+            if (/ASSIGN_SHIFT/i.test(act)) return 'Assigned Employee Shift';
+            if (/CREATE|POST/i.test(act) && /job/i.test(ent)) return 'Published New Vacancy';
+            if (/UPDATE|EDIT/i.test(act) && /job/i.test(ent)) return 'Updated Vacancy Details';
+            if (/CREATE|ADD/i.test(act) && /cand/i.test(ent)) return 'Added Candidate Profile';
+            if (/UPDATE|STAGE/i.test(act) && /cand/i.test(ent)) return 'Updated Candidate Pipeline';
+            return `${act.replace(/_/g, ' ')}${ent ? ` — ${ent}` : ''}`;
+          };
+
+          const humanizeAttendanceAction = (aa) => {
+            const act = String(aa.action || '').trim();
+            if (act === 'CHECK_IN') return `Checked In for Shift (${aa.workDate})`;
+            if (act === 'CHECK_OUT' || act === 'REPORT_AND_CHECK_OUT') return `Checked Out & Closed Shift (${aa.workDate})`;
+            if (act === 'LATE_APPROVED') return `Approved Late Entry (${aa.workDate})`;
+            if (act === 'LATE_REJECTED') return `Declined Late Entry (${aa.workDate})`;
+            return `${act.replace(/_/g, ' ')} (${aa.workDate})`;
+          };
+
           const timeline = [
             ...myRecruitLogs.map((l) => ({
               id: `rec-${l.id}`,
-              category: 'Recruitment Workflow',
+              category: 'Recruitment Pipeline',
               title: l.action || 'Workflow Action',
               targetName: l.candidateName || candidateNameMap.get(l.candidateId) || l.candidateId || '',
               status: l.newStatus || l.previousStatus || '',
@@ -2483,16 +2822,21 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
               timestamp: l.createdAt,
               dateKey: toIstDateStr(l.createdAt)
             })),
-            ...assignedTasks.map((t) => ({
-              id: `tsk-${t.id}`,
-              category: 'HR Task Assignment',
-              title: `${matchesActorPerson(t.assignedById, t.assignedByName, empActor) ? 'Assigned Task' : 'Handled Task'}: ${t.serviceTitle || t.operationTeam || 'Operations Task'}`,
-              targetName: t.customerName || t.referenceNumber || t.candidateKey || '',
-              status: Number(t.isCompleted) === 1 ? 'Completed' : (t.taskStatus || t.assignmentStatus || 'Assigned'),
-              detail: t.completionNotes || t.notes || '',
-              timestamp: t.completedAt || t.updatedAt || t.assignedAt || t.createdAt,
-              dateKey: toIstDateStr(t.completedAt || t.updatedAt || t.assignedAt || t.createdAt)
-            })),
+            ...assignedTasks.map((t) => {
+              const isAssigner = matchesActorPerson(t.assignedById, t.assignedByName, empActor);
+              return {
+                id: `tsk-${t.id}`,
+                category: isAssigner ? 'Task Assigned' : 'Task Handled',
+                title: isAssigner
+                  ? `Assigned "${t.serviceTitle || t.operationTeam || 'Task'}" to ${t.assignedEmployeeName || 'Team Member'}`
+                  : `Handled "${t.serviceTitle || t.operationTeam || 'Task'}"`,
+                targetName: t.customerName || t.referenceNumber || t.candidateKey || '',
+                status: Number(t.isCompleted) === 1 ? 'Completed' : (t.taskStatus || t.assignmentStatus || 'Assigned'),
+                detail: t.completionNotes || t.notes || '',
+                timestamp: t.completedAt || t.updatedAt || t.assignedAt || t.createdAt,
+                dateKey: toIstDateStr(t.completedAt || t.updatedAt || t.assignedAt || t.createdAt)
+              };
+            }),
             ...myRounds.map((r) => ({
               id: `int-${r.id}`,
               category: 'Interview Evaluation',
@@ -2536,7 +2880,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             ...myReports.map((rep) => ({
               id: `rep-${rep.id}`,
               category: 'Daily Work Report',
-              title: `EOD Report (${rep.reportDate})`,
+              title: `Submitted EOD Report (${rep.reportDate})`,
               targetName: rep.department || emp.department || '',
               status: rep.submissionStatus || 'SUBMITTED',
               detail: rep.workCompleted || rep.tasksCompleted || '',
@@ -2545,7 +2889,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             })),
             ...myFollowUps.map((f) => ({
               id: `fup-${f.id}`,
-              category: 'Follow-Up Call / Action',
+              category: 'Enquiry Follow-Up',
               title: `${f.title || 'Follow-Up'} (${f.purpose || 'General'})`,
               targetName: f.enquiryId || f.organizationId || '',
               status: f.status || 'Pending',
@@ -2575,18 +2919,48 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             })),
             ...myLateApprovals.map((la) => ({
               id: `late-${la.id}`,
-              category: 'Attendance Authorization',
-              title: `${la.status || 'Reviewed'} Late Arrival for ${la.employeeName || la.employeeId}`,
-              targetName: la.workDate || '',
+              category: 'Late Login Approval',
+              title: `${la.status || 'Reviewed'} Late Arrival (+${la.delayMinutes || 0}m) for ${la.employeeName || la.employeeId}`,
+              targetName: la.attendanceDate || la.workDate || '',
               status: la.status || 'Reviewed',
-              detail: la.reviewNotes || la.explanation || '',
-              timestamp: la.reviewedAt || la.createdAt,
-              dateKey: toIstDateStr(la.reviewedAt || la.createdAt)
+              detail: la.rejectionReason || la.explanation || la.shiftName || '',
+              timestamp: la.decisionTimestamp || la.reviewedAt || la.updatedAt || la.createdAt,
+              dateKey: la.attendanceDate || toIstDateStr(la.decisionTimestamp || la.createdAt)
+            })),
+            ...myLeaveReviews.map((lv) => ({
+              id: `lv-${lv.id}`,
+              category: 'Leave Approval',
+              title: `${lv.status || 'Reviewed'} ${lv.leaveType} (${lv.days || 1}d) for ${lv.employeeName}`,
+              targetName: `${lv.startDate} → ${lv.endDate}`,
+              status: lv.status || 'Reviewed',
+              detail: lv.reason || '',
+              timestamp: lv.reviewedAt || lv.createdAt,
+              dateKey: toIstDateStr(lv.reviewedAt || lv.createdAt)
+            })),
+            ...myShiftAssigns.map((sh) => ({
+              id: `sh-${sh.id}`,
+              category: 'Shift Assignment',
+              title: `Assigned ${sh.shiftName} to ${sh.employeeName}`,
+              targetName: `${sh.startDate}${sh.endDate ? ` → ${sh.endDate}` : ''}`,
+              status: sh.status || 'Active',
+              detail: sh.notes || `Timing: ${sh.scheduledStartTime} – ${sh.scheduledEndTime}`,
+              timestamp: sh.assignedAt || sh.createdAt,
+              dateKey: toIstDateStr(sh.assignedAt || sh.createdAt)
+            })),
+            ...myRegReviews.map((reg) => ({
+              id: `reg-${reg.id}`,
+              category: 'Attendance Approval',
+              title: `${reg.status || 'Reviewed'} Attendance Correction for ${reg.employeeName}`,
+              targetName: reg.attendanceDate || '',
+              status: reg.status || 'Reviewed',
+              detail: reg.reviewerComments || reg.reason || '',
+              timestamp: reg.reviewedAt || reg.updatedAt || reg.createdAt,
+              dateKey: toIstDateStr(reg.reviewedAt || reg.createdAt)
             })),
             ...myAttAudits.map((aa) => ({
               id: `attaud-${aa.id}`,
-              category: 'Attendance Management',
-              title: `${aa.action || 'Action'} (${aa.workDate})`,
+              category: 'Attendance & Shift',
+              title: humanizeAttendanceAction(aa),
               targetName: aa.employeeId || '',
               status: 'Recorded',
               detail: aa.details || '',
@@ -2596,7 +2970,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             ...myAnnouncements.map((an) => ({
               id: `ann-${an.id}`,
               category: 'Announcement Published',
-              title: an.title || 'Company Notice',
+              title: `Published Notice: ${an.title || 'Company Notice'}`,
               targetName: an.target_audience || 'All Employees',
               status: an.status || 'Published',
               detail: an.description || '',
@@ -2605,8 +2979,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             })),
             ...myAuditLogs.map((au) => ({
               id: `aud-${au.id}`,
-              category: 'CRM Audit Action',
-              title: `${au.action} (${au.entityType})`,
+              category: 'Dashboard Activity',
+              title: humanizeAuditAction(au),
               targetName: au.entityId || '',
               status: 'Recorded',
               detail: au.details || '',
@@ -2626,6 +3000,12 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             const pFollowUps = myFollowUps.filter((f) => isInPeriod(f.completedAt || f.createdAt, period));
             const pVerifs = myVerifications.filter((v) => isInPeriod(v.updatedAt || v.createdAt, period));
             const pAtt = myAttendanceRows.filter((a) => isInPeriod(a.workDate || a.checkInAt, period));
+            const pLateApps = myLateApprovals.filter((la) => isInPeriod(la.attendanceDate || la.decisionTimestamp || la.createdAt, period));
+            const pLeaveApps = myLeaveReviews.filter((lv) => isInPeriod(lv.reviewedAt || lv.createdAt, period));
+            const pShiftAss = myShiftAssigns.filter((sh) => isInPeriod(sh.assignedAt || sh.createdAt, period));
+            const pRegApps = myRegReviews.filter((reg) => isInPeriod(reg.reviewedAt || reg.createdAt, period));
+            const pAnns = myAnnouncements.filter((an) => isInPeriod(an.published_at || an.created_at, period));
+            const pRecLogs = myRecruitLogs.filter((rl) => isInPeriod(rl.createdAt, period));
 
             const hoursWorkedMinutes = pAtt.reduce((sum, a) => sum + computeAttNetMinutes(a), 0);
             const lateDays = pAtt.filter((a) => Number(a.lateMinutes || 0) > 0 || normalizeMatchStr(a.status) === 'late').length;
@@ -2635,13 +3015,20 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
               categoryCounts[item.category] = (categoryCounts[item.category] || 0) + 1;
             }
 
+            const tasksAssignedCount = pTasks.filter((t) => matchesActorPerson(t.assignedById, t.assignedByName, empActor)).length;
+            const tasksExecutedCount = pTasks.filter((t) => !matchesActorPerson(t.assignedById, t.assignedByName, empActor)).length;
+            const approvalsCount = pLateApps.length + pLeaveApps.length + pShiftAss.length + pRegApps.length;
+
             return {
               totalActions: pTimeline.length,
               tasksTotal: pTasks.length,
               tasksCompleted: pTasks.filter((t) => Number(t.isCompleted) === 1 || normalizeMatchStr(t.taskStatus) === 'completed').length,
+              tasksAssignedCount,
+              tasksExecutedCount,
               interviewsCount: pRounds.length,
               evaluatedInterviews: pRounds.filter((r) => Boolean(r.evaluatedAt || r.finalRecommendation)).length,
               pipelineManagedCount: pPipeline.length,
+              recruitmentActionsCount: pRecLogs.length,
               submissionsCount: pSubs.length,
               offersCount: pOffers.length,
               placedCount:
@@ -2649,6 +3036,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
                 pOffers.filter((o) => ['joined', 'placement completed', 'offer accepted'].includes(normalizeMatchStr(o.finalPlacementStatus || o.offerStatus))).length,
               followUpsCount: pFollowUps.length,
               verificationsCount: pVerifs.length,
+              approvalsCount,
+              lateApprovalsCount: pLateApps.length,
+              leaveApprovalsCount: pLeaveApps.length,
+              shiftAssignmentsCount: pShiftAss.length,
+              announcementsCount: pAnns.length,
               dailyReportsCount: pReports.length,
               attendanceDays: pAtt.length,
               lateDays,

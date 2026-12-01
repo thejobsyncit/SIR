@@ -59,6 +59,7 @@ const STATUS_BADGE_MAP = {
   Completed: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
   'Candidate No-Show': 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
   'Feedback Pending': 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 border-orange-300',
+  'Visa & Verification Pending': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
   'Selection Confirmed': 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
   'Offer Processing': 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
   'Offer Released': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
@@ -817,6 +818,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                       <th className="p-3 whitespace-nowrap">Interviewer Name</th>
                       <th className="p-3 whitespace-nowrap">Interview Date</th>
                       <th className="p-3 whitespace-nowrap">Interview Status</th>
+                      <th className="p-3 whitespace-nowrap">Visa &amp; Verification</th>
                       <th className="p-3 whitespace-nowrap">Placement Status</th>
                       {isExecutiveOverride && <th className="p-3 whitespace-nowrap">Coordinator</th>}
                       <th className="p-3 text-right whitespace-nowrap">Action</th>
@@ -829,12 +831,18 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                       const effIntStatus = lr?.status || c.interviewStatus || 'Scheduling Pending';
                       const effPlaceStatus =
                         lo?.finalPlacementStatus ||
-                        (c.latestInterviewResult === 'Selected' ? (c.pipelineStage || 'Selection Confirmed') : c.finalPlacementStatus || c.pipelineStage);
+                        (c.latestInterviewResult === 'Selected'
+                          ? (c.verificationGate?.clearedForPlacement
+                              ? (c.pipelineStage === 'Visa & Verification Pending' ? 'Selection Confirmed' : (c.pipelineStage || 'Selection Confirmed'))
+                              : 'Visa & Verification Pending')
+                          : c.finalPlacementStatus || c.pipelineStage);
                       const isSelectedCand =
                         c.latestInterviewResult === 'Selected' ||
                         (c.placementOffers || []).length > 0 ||
                         PLACEMENT_STATUS_OPTIONS.includes(c.pipelineStage) ||
                         c.pipelineStage === 'Successfully Placed';
+                      const isVerificationCleared = Boolean(c.verificationGate?.clearedForPlacement);
+                      const canOpenOfferModal = isSelectedCand && isVerificationCleared;
                       return (
                         <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
                           <td className="p-3 whitespace-nowrap">
@@ -868,6 +876,27 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                                 </p>
                               )}
                             </div>
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            {c.verificationGate ? (
+                              <div className="space-y-1">
+                                <span
+                                  className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                    isVerificationCleared
+                                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300'
+                                      : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300'
+                                  }`}
+                                  title={(c.verificationGate.blockers || []).join(' • ')}
+                                >
+                                  {c.verificationGate.statusLabel}
+                                </span>
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Docs: {c.verificationGate.docStatus} • BGV: {c.verificationGate.bgvStatus}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Not Initiated</span>
+                            )}
                           </td>
                           <td className="p-3 whitespace-nowrap">
                             <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effPlaceStatus] || 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 border-slate-300'}`}>
@@ -916,14 +945,20 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                               </button>
                               <button
                                 type="button"
-                                disabled={!isSelectedCand}
+                                disabled={!canOpenOfferModal}
                                 onClick={() => openPlacementModal(c)}
                                 className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 ${
-                                  isSelectedCand
+                                  canOpenOfferModal
                                     ? 'bg-gold-500 text-navy-950 cursor-pointer hover:opacity-90'
                                     : 'bg-slate-100 dark:bg-navy-800 text-slate-400 cursor-not-allowed'
                                 }`}
-                                title={isSelectedCand ? 'Manage Offer Letter & Joining Confirmation' : 'Available once candidate is Selected'}
+                                title={
+                                  canOpenOfferModal
+                                    ? 'Manage Offer Letter & Joining Confirmation'
+                                    : !isSelectedCand
+                                    ? 'Available once candidate is Selected'
+                                    : `Blocked until Visa & Verification clears: ${(c.verificationGate?.blockers || ['Pending check']).join(', ')}`
+                                }
                               >
                                 <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
                               </button>
@@ -1111,17 +1146,25 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                   <CalendarPlus className="w-3.5 h-3.5" /> Coordinate Next Interview Round
                 </button>
                 {resultCommsCandidate.latestInterviewResult === 'Selected' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = resultCommsCandidate;
-                      setResultCommsCandidate(null);
-                      openPlacementModal(target);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <Award className="w-3.5 h-3.5" /> Open Placement &amp; Offer Tracking
-                  </button>
+                  resultCommsCandidate.verificationGate?.clearedForPlacement ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = resultCommsCandidate;
+                        setResultCommsCandidate(null);
+                        openPlacementModal(target);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Award className="w-3.5 h-3.5" /> Open Placement &amp; Offer Tracking
+                    </button>
+                  ) : (
+                    <span className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 font-bold inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Placement Locked — {resultCommsCandidate.verificationGate?.statusLabel || 'Visa & Verification Pending'}
+                      {(resultCommsCandidate.verificationGate?.blockers || []).length > 0 && ` (${resultCommsCandidate.verificationGate.blockers.join('; ')})`}
+                    </span>
+                  )
                 )}
               </div>
             </div>
@@ -1216,6 +1259,23 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
               </div>
               <button type="button" onClick={() => setPlacementCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
+
+            {placementCandidate.verificationGate && (
+              <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 font-bold ${
+                placementCandidate.verificationGate.clearedForPlacement
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-300'
+              }`}>
+                <span>
+                  Visa &amp; Verification Gate: {placementCandidate.verificationGate.statusLabel} (Docs: {placementCandidate.verificationGate.docStatus}, BGV: {placementCandidate.verificationGate.bgvStatus}, Visa: {placementCandidate.verificationGate.visaStatus})
+                </span>
+                {!placementCandidate.verificationGate.clearedForPlacement && (
+                  <span className="text-[11px]">
+                    Pending: {(placementCandidate.verificationGate.blockers || []).join('; ')}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-center gap-2 text-amber-800 dark:text-amber-300 font-bold">
               <AlertTriangle className="w-4 h-4 shrink-0" />

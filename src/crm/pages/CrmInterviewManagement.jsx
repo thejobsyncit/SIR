@@ -24,7 +24,8 @@ import {
   ExternalLink,
   ShieldCheck,
   MapPin,
-  Link2
+  Link2,
+  ArrowRight
 } from 'lucide-react';
 
 const INTERVIEW_MODES = ['Online', 'Offline', 'Phone'];
@@ -67,16 +68,29 @@ const STATUS_BADGE_MAP = {
 const getLatestRound = (cand) => {
   const rounds = cand?.interviewRounds || [];
   if (rounds.length === 0) return null;
-  const pending = rounds.slice().reverse().find((r) => !r.finalRecommendation);
-  return pending || rounds[rounds.length - 1];
+  return rounds[rounds.length - 1];
+};
+
+const isCandidatePendingEval = (cand) => {
+  if (!cand) return false;
+  if (['Selected', 'Rejected'].includes(cand.latestInterviewResult)) return false;
+  const latest = getLatestRound(cand);
+  if (latest) return !latest.finalRecommendation;
+  return !cand.latestInterviewResult;
+};
+
+const isCandidateCompletedEval = (cand) => {
+  if (!cand) return false;
+  return Boolean(cand.latestInterviewResult) || (cand.interviewRounds || []).some((r) => Boolean(r.finalRecommendation));
 };
 
 const isNextRoundRec = (rec) =>
   ['Next Round Recommended', 'Second Round Required', 'Re-interview Required'].includes(rec);
 
 export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
-  const { crmToken, setCrmToken, currentRole, currentEmployee, user, employees } = useCrm();
+  const { crmToken, setCrmToken, currentRole, currentEmployee, user, employees, isSuperAdmin, switchRole, setActiveModule } = useCrm();
   const [candidates, setCandidates] = useState([]);
+  const [coordinatorsList, setCoordinatorsList] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +98,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
 
   useEffect(() => {
     setActiveTab(initialTab);
+    setStatusFilter('all');
   }, [initialTab]);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -96,6 +111,24 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
   const [scheduleCandidate, setScheduleCandidate] = useState(null);
   const [evaluateTarget, setEvaluateTarget] = useState(null);
   const [historyCandidate, setHistoryCandidate] = useState(null);
+  const [evalError, setEvalError] = useState('');
+  const [submittingEval, setSubmittingEval] = useState(false);
+
+  const [placementAssignCandidate, setPlacementAssignCandidate] = useState(null);
+  const [selectedCoordinatorId, setSelectedCoordinatorId] = useState('');
+  const [placementAssignNotes, setPlacementAssignNotes] = useState('');
+  const [placementAssignError, setPlacementAssignError] = useState('');
+  const [submittingPlacementAssign, setSubmittingPlacementAssign] = useState(false);
+
+  const canJumpToPlacement = isSuperAdmin || ['Placement Coordinator', 'Super Admin', 'Admin'].includes(currentRole);
+  const goToPlacementDashboard = useCallback(() => {
+    if (['Placement Coordinator', 'Super Admin', 'Admin'].includes(currentRole)) {
+      setActiveModule('plc-overview');
+    } else if (isSuperAdmin) {
+      switchRole('Placement Coordinator');
+      setTimeout(() => setActiveModule('plc-overview'), 50);
+    }
+  }, [currentRole, isSuperAdmin, setActiveModule, switchRole]);
 
   const isExecutiveOverride = currentRole === 'Super Admin' || currentRole === 'Admin' || currentRole === 'HR Lead';
   const isInterviewerOnly = currentRole === 'Interviewer';
@@ -177,14 +210,19 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         params.set('employeeName', currentEmployee?.name || user?.name);
       }
 
-      const [candRes, actRes] = await Promise.all([
+      const [candRes, actRes, coordRes] = await Promise.all([
         fetch(`/api/interview-placement/candidates?${params.toString()}`, { cache: 'no-store', headers }),
-        fetch('/api/interview-placement/activity', { cache: 'no-store', headers })
+        fetch('/api/interview-placement/activity', { cache: 'no-store', headers }),
+        fetch('/api/interview-placement/coordinators', { cache: 'no-store', headers })
       ]);
       const candData = await candRes.json().catch(() => ({}));
       const actData = await actRes.json().catch(() => ({}));
+      const coordData = await coordRes.json().catch(() => ({}));
       if (candRes.ok && candData.success) {
         setCandidates(candData.candidates || []);
+      }
+      if (coordRes.ok && coordData.success) {
+        setCoordinatorsList(coordData.coordinators || []);
       }
       if (actRes.ok && actData.success) {
         const assignedIds = new Set((candData.candidates || []).map((c) => c.candidateId));
@@ -254,11 +292,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     const completedInterviews = allScheduledRounds.filter(
       (r) => r.status === 'Completed' || Boolean(r.finalRecommendation)
     ).length;
-    const pendingEvaluations = candidates.filter((c) => {
-      const latest = getLatestRound(c);
-      if (latest) return !latest.finalRecommendation;
-      return !c.latestInterviewResult;
-    }).length;
+    const pendingEvaluations = candidates.filter((c) => isCandidatePendingEval(c)).length;
     const selectedCandidates = candidates.filter(
       (c) => c.latestInterviewResult === 'Selected' || (c.interviewRounds || []).some((r) => r.finalRecommendation === 'Selected')
     ).length;
@@ -288,13 +322,11 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     const q = searchQuery.trim().toLowerCase();
     return candidates.filter((c) => {
       const latestRound = getLatestRound(c);
-      if (activeTab === 'evaluations') {
-        const needsEval = latestRound ? !latestRound.finalRecommendation : !c.latestInterviewResult;
-        if (!needsEval) return false;
+      if (activeTab === 'evaluations' && !isCandidatePendingEval(c)) {
+        return false;
       }
-      if (activeTab === 'history') {
-        const hasDone = Boolean(c.latestInterviewResult) || (c.interviewRounds || []).some((r) => Boolean(r.finalRecommendation));
-        if (!hasDone) return false;
+      if (activeTab === 'history' && !isCandidateCompletedEval(c)) {
+        return false;
       }
       const matchesSearch = !q ||
         (c.name || '').toLowerCase().includes(q) ||
@@ -418,40 +450,17 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     }
   };
 
-  const openEvaluateModal = async (cand, specificRound = null) => {
-    let targetRound = specificRound || getLatestRound(cand);
-    if (!targetRound) {
-      if (isExecutiveOverride) {
-        const headers = await buildHeaders();
-        const res = await fetch('/api/interview-placement/interviews/schedule', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            candidateId: cand.candidateId,
-            candidateName: cand.name,
-            jobId: cand.jobId,
-            jobTitle: cand.jobTitle,
-            companyName: cand.companyName,
-            roundNumber: 1,
-            roundName: 'Round 1 — Live Interview',
-            interviewerId: cand.assignedInterviewerId || currentEmployee?.employeeId || '',
-            interviewerName: cand.assignedInterviewerName || currentEmployee?.name || user?.name || 'Interviewer',
-            interviewDate: new Date().toISOString().slice(0, 10),
-            interviewTime: new Date().toTimeString().slice(0, 5),
-            interviewMode: 'Online',
-            status: 'Confirmed'
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        targetRound = data.round;
-      } else {
-        setFeedbackBanner({
-          type: 'error',
-          text: `No scheduled interview round found for ${cand.name} yet. Wait for Placement Coordinator to schedule the interview session.`
-        });
-        return;
-      }
-    }
+  const openEvaluateModal = (cand, specificRound = null) => {
+    const existingRound = specificRound || getLatestRound(cand);
+    const nextRoundNum = (cand.interviewRounds?.length || 0) + 1;
+    const targetRound = existingRound || {
+      id: '',
+      isDraftLive: true,
+      roundNumber: nextRoundNum,
+      roundName: `Round ${nextRoundNum} — Live Interview`,
+      interviewMode: 'Online'
+    };
+    setEvalError('');
     setEvaluateTarget({ candidate: cand, round: targetRound });
     setEvalForm({
       scoreTechnical: targetRound?.scoreTechnical || 4,
@@ -471,10 +480,39 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
 
   const handleSubmitEvaluation = async (e) => {
     e.preventDefault();
-    if (!evaluateTarget?.round?.id) return;
+    if (!evaluateTarget?.candidate?.candidateId || submittingEval) return;
+    setEvalError('');
+    setSubmittingEval(true);
     try {
       const headers = await buildHeaders();
-      const res = await fetch(`/api/interview-placement/interviews/${encodeURIComponent(evaluateTarget.round.id)}/evaluate`, {
+      let roundId = evaluateTarget.round?.id || '';
+      if (!roundId) {
+        const startRes = await fetch('/api/interview-placement/interviews/start-live', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            candidateId: evaluateTarget.candidate.candidateId,
+            roundName: evaluateTarget.round?.roundName || 'Round 1 — Live Interview',
+            interviewMode: evaluateTarget.round?.interviewMode || 'Online'
+          })
+        });
+        if (startRes.status === 404) {
+          const msg = 'Backend server is running an older session. Please restart npm run dev (Ctrl+C, then npm run dev) and try again.';
+          setEvalError(msg);
+          setFeedbackBanner({ type: 'error', text: msg });
+          return;
+        }
+        const startData = await startRes.json().catch(() => ({}));
+        if (!startRes.ok || !startData.success || !startData.round?.id) {
+          const msg = startData.message || `Could not start live interview session for ${evaluateTarget.candidate.name}.`;
+          setEvalError(msg);
+          setFeedbackBanner({ type: 'error', text: msg });
+          return;
+        }
+        roundId = startData.round.id;
+      }
+
+      const res = await fetch(`/api/interview-placement/interviews/${encodeURIComponent(roundId)}/evaluate`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -484,7 +522,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setFeedbackBanner({ type: 'error', text: data.message || 'Failed to submit evaluation.' });
+        const msg = data.message || 'Failed to submit evaluation.';
+        setEvalError(msg);
+        setFeedbackBanner({ type: 'error', text: msg });
         return;
       }
       setEvaluateTarget(null);
@@ -493,12 +533,68 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         type: 'success',
         text:
           evalForm.finalRecommendation === 'Selected'
-            ? `${evaluateTarget.candidate.name} marked Selected! Evaluation shared with Placement Coordinator, HR Operations & Super Admin.`
+            ? (data.verificationGate?.clearedForPlacement
+                ? `${evaluateTarget.candidate.name} marked Selected & Visa/Documents are verified — Routed directly to Placement Coordinator!`
+                : `${evaluateTarget.candidate.name} marked Selected! Sent to Visa & Verification check before moving to Placement.`)
             : `Evaluation submitted for ${evaluateTarget.candidate.name} (${evalForm.finalRecommendation}). Visible to Placement Coordinator, HR Operations & Super Admin.`
       });
       await loadData();
     } catch {
-      setFeedbackBanner({ type: 'error', text: 'Network error while submitting evaluation.' });
+      const msg = 'Network error while submitting evaluation.';
+      setEvalError(msg);
+      setFeedbackBanner({ type: 'error', text: msg });
+    } finally {
+      setSubmittingEval(false);
+    }
+  };
+
+  const openPlacementAssignModal = (cand) => {
+    setPlacementAssignCandidate(cand);
+    setPlacementAssignError('');
+    setPlacementAssignNotes('');
+    const pre =
+      cand.assignedCoordinatorId ||
+      (coordinatorsList[0] ? (coordinatorsList[0].employeeId || coordinatorsList[0].id) : '');
+    setSelectedCoordinatorId(pre);
+  };
+
+  const handleConfirmPlacementAssign = async (openDashboardAfter = false) => {
+    if (!placementAssignCandidate || !selectedCoordinatorId || submittingPlacementAssign) return;
+    setSubmittingPlacementAssign(true);
+    setPlacementAssignError('');
+    try {
+      const headers = await buildHeaders();
+      const coord = coordinatorsList.find((x) => (x.employeeId || x.id) === selectedCoordinatorId);
+      const res = await fetch(`/api/interview-placement/candidates/${encodeURIComponent(placementAssignCandidate.candidateId)}/assign`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          assignedCoordinatorId: coord?.employeeId || coord?.id || selectedCoordinatorId,
+          assignedCoordinatorName: coord?.name || '',
+          remarks: placementAssignNotes.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setPlacementAssignError(data.message || 'Failed to assign candidate to Placement.');
+        return;
+      }
+      const candName = placementAssignCandidate.name;
+      setPlacementAssignCandidate(null);
+      window.dispatchEvent(new Event('sir-interview-queue-updated'));
+      setFeedbackBanner({
+        type: 'success',
+        showPlacementLink: true,
+        text: `${candName} assigned to Placement Coordinator ${coord?.name || ''} (${data.pipelineStage || 'Routed'}).`
+      });
+      await loadData(true);
+      if (openDashboardAfter && canJumpToPlacement) {
+        goToPlacementDashboard();
+      }
+    } catch {
+      setPlacementAssignError('Network error while assigning candidate to Placement.');
+    } finally {
+      setSubmittingPlacementAssign(false);
     }
   };
 
@@ -538,6 +634,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
 
           <div className="flex flex-wrap items-center gap-2">
             {[
+              { id: 'overview', label: 'Dashboard Overview' },
               { id: 'queue', label: `Assigned Interviews (${candidates.length})` },
               { id: 'evaluations', label: `Pending Evaluations (${kpis.pendingEvaluations})` },
               { id: 'history', label: `Completed (${kpis.completedInterviews})` },
@@ -565,13 +662,25 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         </div>
 
         {feedbackBanner && (
-          <div className={`p-3.5 rounded-2xl border font-bold flex items-center justify-between ${
+          <div className={`p-3.5 rounded-2xl border font-bold flex flex-wrap items-center justify-between gap-2 ${
             feedbackBanner.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
               : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
           }`}>
             <span>{feedbackBanner.text}</span>
-            <button type="button" onClick={() => setFeedbackBanner(null)} className="underline cursor-pointer">Dismiss</button>
+            <div className="flex items-center gap-3">
+              {feedbackBanner.type === 'success' && canJumpToPlacement && (feedbackBanner.showPlacementLink || String(feedbackBanner.text || '').includes('Placement')) && (
+                <button
+                  type="button"
+                  onClick={goToPlacementDashboard}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  <span>Go to Placement Dashboard</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button type="button" onClick={() => setFeedbackBanner(null)} className="underline cursor-pointer">Dismiss</button>
+            </div>
           </div>
         )}
 
@@ -600,8 +709,8 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
           })}
         </div>
 
-        {/* TABLE VIEW: Assigned Interviews / Pending Evaluations / Completed History */}
-        {['queue', 'evaluations', 'history'].includes(activeTab) && (
+        {/* TABLE VIEW: Overview / Assigned Interviews / Pending Evaluations / Completed History */}
+        {['overview', 'queue', 'evaluations', 'history'].includes(activeTab) && (
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center">
               <div className="relative flex-1 max-w-md">
@@ -722,6 +831,18 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                                   Score: {c.latestInterviewScore}/5
                                 </p>
                               )}
+                              {c.latestInterviewResult === 'Selected' && c.verificationGate && (
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${
+                                    c.verificationGate.clearedForPlacement
+                                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300'
+                                      : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300'
+                                  }`}
+                                  title={(c.verificationGate.blockers || []).join(' • ')}
+                                >
+                                  {c.verificationGate.statusLabel}
+                                </span>
+                              )}
                               {latestRound && !latestRound.finalRecommendation && (
                                 <select
                                   value={effStatus}
@@ -768,6 +889,27 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" /> {roundEvaluated ? 'Evaluated' : 'Evaluate'}
                               </button>
+                              {c.latestInterviewResult === 'Selected' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openPlacementAssignModal(c)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                  title="Assign to Placement Coordinator & Send to Placement Dashboard"
+                                >
+                                  <Award className="w-3.5 h-3.5" /> {c.assignedCoordinatorName ? `Placement (${c.assignedCoordinatorName.split(' ')[0]})` : 'Assign to Placement'}
+                                </button>
+                              )}
+                              {c.latestInterviewResult === 'Selected' && canJumpToPlacement && (
+                                <button
+                                  type="button"
+                                  onClick={goToPlacementDashboard}
+                                  className="px-2.5 py-1.5 rounded-lg bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                  title="Open Placement Coordinator Dashboard"
+                                >
+                                  <span>Placement Dashboard</span>
+                                  <ArrowRight className="w-3 h-3" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setHistoryCandidate(c)}
@@ -1116,9 +1258,16 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                   {FINAL_RECOMMENDATIONS.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
               </div>
+              {evalError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 font-bold">
+                  {evalError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEvaluateTarget(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">Submit Interview Evaluation</button>
+                <button type="submit" disabled={submittingEval} className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-60">
+                  {submittingEval ? 'Submitting...' : 'Submit Interview Evaluation'}
+                </button>
               </div>
             </form>
           </div>
@@ -1154,6 +1303,127 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ASSIGN COMPLETED CANDIDATE TO PLACEMENT COORDINATOR MODAL */}
+      {placementAssignCandidate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Award className="w-5 h-5 text-purple-600" />
+                  <span>Assign to Placement</span>
+                </h3>
+                <p className="text-slate-500">{placementAssignCandidate.name} • {placementAssignCandidate.jobTitle} • Score: {placementAssignCandidate.latestInterviewScore || '—'}/5</p>
+              </div>
+              <button type="button" onClick={() => setPlacementAssignCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            {placementAssignCandidate.verificationGate && (
+              <div className={`p-3 rounded-xl border text-xs font-bold ${
+                placementAssignCandidate.verificationGate.clearedForPlacement
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300'
+              }`}>
+                <div>Visa &amp; Verification: {placementAssignCandidate.verificationGate.statusLabel}</div>
+                {!placementAssignCandidate.verificationGate.clearedForPlacement && (placementAssignCandidate.verificationGate.blockers || []).length > 0 && (
+                  <div className="text-[11px] font-normal mt-0.5">
+                    Pending before Offer/Submission: {placementAssignCandidate.verificationGate.blockers.join('; ')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {placementAssignError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 font-bold">
+                {placementAssignError}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="block font-bold">Select Placement Coordinator *</label>
+              {coordinatorsList.length === 0 ? (
+                <p className="text-amber-700 dark:text-amber-300 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30">
+                  No active Placement Coordinator accounts found.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-52 overflow-y-auto">
+                  {coordinatorsList.map((coord) => {
+                    const idVal = coord.employeeId || coord.id;
+                    const checked = selectedCoordinatorId === idVal;
+                    return (
+                      <label
+                        key={idVal}
+                        className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
+                          checked
+                            ? 'border-purple-500 bg-purple-50/70 dark:bg-purple-950/20'
+                            : 'border-slate-200 dark:border-navy-800 hover:bg-slate-50 dark:hover:bg-navy-800/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="radio"
+                            name="plcCoordId"
+                            value={idVal}
+                            checked={checked}
+                            onChange={() => setSelectedCoordinatorId(idVal)}
+                            className="accent-purple-600"
+                          />
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-white">{coord.name}</div>
+                            <div className="text-[10px] text-slate-500">{coord.designation} • {coord.department}</div>
+                          </div>
+                        </div>
+                        <span className="text-[10px] text-slate-400">Active: {coord.activeAssignedCount ?? 0}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Handover Remarks (Optional)</label>
+              <textarea
+                rows={2}
+                value={placementAssignNotes}
+                onChange={(e) => setPlacementAssignNotes(e.target.value)}
+                placeholder="Notes for Placement Coordinator..."
+                className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+              />
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPlacementAssignCandidate(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!selectedCoordinatorId || submittingPlacementAssign}
+                onClick={() => handleConfirmPlacementAssign(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {submittingPlacementAssign ? 'Assigning...' : 'Assign Coordinator'}
+              </button>
+              {canJumpToPlacement && (
+                <button
+                  type="button"
+                  disabled={!selectedCoordinatorId || submittingPlacementAssign}
+                  onClick={() => handleConfirmPlacementAssign(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <span>{submittingPlacementAssign ? 'Opening...' : 'Assign & Go to Placement Dashboard'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
