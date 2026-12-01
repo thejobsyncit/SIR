@@ -84,6 +84,9 @@ const isCandidateCompletedEval = (cand) => {
   return Boolean(cand.latestInterviewResult) || (cand.interviewRounds || []).some((r) => Boolean(r.finalRecommendation));
 };
 
+const isAssignedToPlacement = (cand) =>
+  Boolean(String(cand?.assignedCoordinatorId || '').trim() || String(cand?.assignedCoordinatorName || '').trim());
+
 const isNextRoundRec = (rec) =>
   ['Next Round Recommended', 'Second Round Required', 'Re-interview Required'].includes(rec);
 
@@ -341,10 +344,34 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     };
   }, [candidates, allScheduledRounds, todayISO]);
 
+  const activeQueueCount = useMemo(
+    () => candidates.filter((c) => !isAssignedToPlacement(c)).length,
+    [candidates]
+  );
+
+  const pendingHandoffHistoryCount = useMemo(
+    () => candidates.filter((c) => isCandidateCompletedEval(c) && !isAssignedToPlacement(c)).length,
+    [candidates]
+  );
+
+  const sentToPlacementCount = useMemo(
+    () => candidates.filter((c) => isAssignedToPlacement(c)).length,
+    [candidates]
+  );
+
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return candidates.filter((c) => {
       const latestRound = getLatestRound(c);
+      const alreadyInPlacement = isAssignedToPlacement(c);
+
+      // Once a candidate is assigned to Placement, remove them from active Interviewer views (unless explicitly filtered)
+      if (statusFilter === 'Sent to Placement') {
+        if (!alreadyInPlacement) return false;
+      } else if (alreadyInPlacement) {
+        return false;
+      }
+
       if (activeTab === 'evaluations' && !isCandidatePendingEval(c)) {
         return false;
       }
@@ -362,6 +389,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
       const effStatus = latestRound?.status || c.interviewStatus || 'Pending';
       const matchesStatus =
         statusFilter === 'all' ||
+        statusFilter === 'Sent to Placement' ||
         effStatus === statusFilter ||
         c.interviewStatus === statusFilter ||
         c.latestInterviewResult === statusFilter ||
@@ -589,11 +617,23 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         setFeedbackBanner({ type: 'error', text: data.message || 'Failed to automatically assign to Placement.' });
         return;
       }
+      setCandidates((prev) =>
+        prev.map((item) =>
+          item.candidateId === cand.candidateId
+            ? {
+                ...item,
+                assignedCoordinatorId: data.assignedCoordinatorId || 'assigned',
+                assignedCoordinatorName: data.assignedCoordinatorName || 'Placement Coordinator',
+                pipelineStage: data.pipelineStage || item.pipelineStage
+              }
+            : item
+        )
+      );
       window.dispatchEvent(new Event('sir-interview-queue-updated'));
       setFeedbackBanner({
         type: 'success',
         showPlacementLink: true,
-        text: `${cand.name} automatically assigned to Placement Coordinator ${data.assignedCoordinatorName || ''} (${data.pipelineStage || 'Routed'}).`
+        text: `${cand.name} assigned to Placement Coordinator ${data.assignedCoordinatorName || ''} and moved out to Placement Dashboard (${data.pipelineStage || 'Routed'}).`
       });
       await loadData(true);
     } catch {
@@ -690,9 +730,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
           <div className="flex flex-wrap items-center gap-2">
             {[
               { id: 'overview', label: 'Dashboard Overview' },
-              { id: 'queue', label: `Assigned Interviews (${candidates.length})` },
+              { id: 'queue', label: `Assigned Interviews (${activeQueueCount})` },
               { id: 'evaluations', label: `Pending Evaluations (${kpis.pendingEvaluations})` },
-              { id: 'history', label: `Completed (${kpis.completedInterviews})` },
+              { id: 'history', label: `Completed (${pendingHandoffHistoryCount})` },
               { id: 'calendar', label: `Calendar (${allScheduledRounds.length})`, icon: Calendar },
               { id: 'notifications', label: `Alerts (${notifications.length})`, icon: Bell }
             ].map((t) => {
@@ -787,6 +827,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                   <option value="all">All Interview Statuses</option>
                   <option value="Today">Interviews Today</option>
                   <option value="Pending Evaluation">Pending Evaluation</option>
+                  <option value="Sent to Placement">Sent to Placement ({sentToPlacementCount})</option>
                   {INTERVIEW_STATUSES.map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}

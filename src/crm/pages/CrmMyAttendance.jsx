@@ -135,9 +135,16 @@ const safeFetchJson = async (url, options = {}) => {
         json = JSON.parse(text);
       }
     } catch (_) {}
-    return { ok: res.ok, status: res.status, json, text };
+    return { ok: res.ok, status: res.status, json, text, aborted: false };
   } catch (err) {
-    return { ok: false, status: 0, json: null, text: '', error: err.message || 'Network error' };
+    return {
+      ok: false,
+      status: 0,
+      json: null,
+      text: '',
+      aborted: err?.name === 'AbortError',
+      error: err.message || 'Network error'
+    };
   }
 };
 
@@ -366,6 +373,24 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
 
   const isFirstLoadRef = useRef(true);
+  const inFlightDashboardRef = useRef(null); // { key, controller, promise }
+  const memoryDashboardCacheRef = useRef(new Map()); // key -> { data, fetchedAt }
+  const latestCtxRef = useRef({
+    crmToken,
+    user,
+    currentRole,
+    attendancePunch,
+    syncAttendanceNotifications,
+    getOrAcquireToken
+  });
+  latestCtxRef.current = {
+    crmToken,
+    user,
+    currentRole,
+    attendancePunch,
+    syncAttendanceNotifications,
+    getOrAcquireToken
+  };
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -385,82 +410,155 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
     }
   }, []);
 
-  const buildDashboardQuery = useCallback(() => {
-    const params = new URLSearchParams();
-    params.set('month', selectedMonth);
-    return params.toString();
-  }, [selectedMonth]);
+  const actorCacheKey = user?.employeeId || user?.id || user?.email || currentRole || 'user';
 
-  const fetchDashboard = useCallback(async (silent = false) => {
-    const cacheKey = `sir_crm_my_attendance_cache_${user?.employeeId || user?.id || currentRole || 'user'}_${selectedMonth}`;
-    
-    let token = crmToken;
-    if (!token) {
-      token = await getOrAcquireToken();
+  const fetchDashboard = useCallback(async (opts = false) => {
+    const optionsObj = typeof opts === 'boolean' ? { silent: opts } : (opts || {});
+    const silent = Boolean(optionsObj.silent);
+    const force = Boolean(optionsObj.force);
+    const targetMonth = optionsObj.month || selectedMonth;
+    const reqKey = `${actorCacheKey}::${targetMonth}`;
+    const cacheKey = `sir_crm_my_attendance_cache_${actorCacheKey}_${targetMonth}`;
+
+    // Serve fresh in-memory cache immediately unless forced (e.g. manual Refresh or punch mutation)
+    if (!force) {
+      const cachedMem = memoryDashboardCacheRef.current.get(reqKey);
+      if (cachedMem && Date.now() - cachedMem.fetchedAt < 15000) {
+        setDashboard(cachedMem.data);
+        setErrorMsg('');
+        setLoading(false);
+        return cachedMem.data;
+      }
+    }
+
+    // Deduplicate concurrent identical requests
+    if (!force && inFlightDashboardRef.current?.key === reqKey) {
+      return inFlightDashboardRef.current.promise;
+    }
+
+    if (force && inFlightDashboardRef.current?.controller) {
+      try { inFlightDashboardRef.current.controller.abort(); } catch (_) {}
+    }
+
+    const controller = new AbortController();
+    const externalSignal = optionsObj.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) return null;
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
 
     if (!silent) setLoading(true);
     setErrorMsg('');
 
-    try {
-      const qs = buildDashboardQuery();
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const { ok, json } = await safeFetchJson(`/api/hr-ops/attendance/dashboard?${qs}`, { headers });
-
-      if (ok && json?.success && json.data) {
-        setDashboard(json.data);
-        setErrorMsg('');
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(json.data));
-        } catch (_) {}
-        if (json.data?.notifications && syncAttendanceNotifications) {
-          syncAttendanceNotifications(json.data.notifications);
-        }
-        return;
-      }
-
-      // Check local cache if backend is temporarily unreachable
+    const runRequest = async () => {
       try {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.summary) {
-            setDashboard(parsed);
-            setErrorMsg('');
-            return;
-          }
+        const ctx = latestCtxRef.current;
+        let token = ctx.crmToken;
+        if (!token && ctx.getOrAcquireToken) {
+          token = await ctx.getOrAcquireToken();
         }
-      } catch (_) {}
+        if (controller.signal.aborted) return null;
 
-      // Fallback: generate high-fidelity attendance dashboard for current user
-      const fallback = generateFallbackAttendanceDashboard(
-        user || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
-        selectedMonth,
-        attendancePunch
-      );
-      setDashboard(fallback);
-      setErrorMsg('');
-    } catch (_) {
-      // In case of any network or unexpected issue, maintain uninterrupted experience
-      const fallback = generateFallbackAttendanceDashboard(
-        user || { name: 'Priya Sharma', role: currentRole || 'HR Lead' },
-        selectedMonth,
-        attendancePunch
-      );
-      setDashboard(fallback);
-      setErrorMsg('');
-    } finally {
-      setLoading(false);
-    }
-  }, [crmToken, getOrAcquireToken, buildDashboardQuery, syncAttendanceNotifications, user, currentRole, selectedMonth, attendancePunch]);
+        const qsObj = { month: targetMonth };
+        if (force) qsObj.refresh = '1';
+        const qs = new URLSearchParams(qsObj).toString();
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const { ok, json, aborted } = await safeFetchJson(`/api/hr-ops/attendance/dashboard?${qs}`, {
+          headers,
+          signal: controller.signal
+        });
+
+        if (aborted || controller.signal.aborted) return null;
+
+        if (ok && json?.success && json.data) {
+          memoryDashboardCacheRef.current.set(reqKey, { data: json.data, fetchedAt: Date.now() });
+          setDashboard(json.data);
+          setErrorMsg('');
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(json.data));
+          } catch (_) {}
+          if (json.data?.notifications && latestCtxRef.current.syncAttendanceNotifications) {
+            latestCtxRef.current.syncAttendanceNotifications(json.data.notifications);
+          }
+          return json.data;
+        }
+
+        // Check local cache if backend is temporarily unreachable
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed && parsed.summary) {
+              setDashboard(parsed);
+              setErrorMsg('');
+              return parsed;
+            }
+          }
+        } catch (_) {}
+
+        const fallback = generateFallbackAttendanceDashboard(
+          latestCtxRef.current.user || { name: 'Priya Sharma', role: latestCtxRef.current.currentRole || 'HR Lead' },
+          targetMonth,
+          latestCtxRef.current.attendancePunch
+        );
+        setDashboard(fallback);
+        setErrorMsg('');
+        return fallback;
+      } catch (_) {
+        if (controller.signal.aborted) return null;
+        const fallback = generateFallbackAttendanceDashboard(
+          latestCtxRef.current.user || { name: 'Priya Sharma', role: latestCtxRef.current.currentRole || 'HR Lead' },
+          targetMonth,
+          latestCtxRef.current.attendancePunch
+        );
+        setDashboard(fallback);
+        setErrorMsg('');
+        return fallback;
+      } finally {
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+        if (inFlightDashboardRef.current?.controller === controller) {
+          inFlightDashboardRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    };
+
+    const promise = runRequest();
+    inFlightDashboardRef.current = { key: reqKey, controller, promise };
+    return promise;
+  }, [actorCacheKey, selectedMonth, crmToken]);
 
   useEffect(() => {
-    if (isFirstLoadRef.current) {
-      isFirstLoadRef.current = false;
-      fetchDashboard(false);
-    } else {
-      fetchDashboard(true);
-    }
+    if (currentRole === 'Super Admin' || currentRole === 'Admin') return;
+    const controller = new AbortController();
+    const isFirst = isFirstLoadRef.current;
+    isFirstLoadRef.current = false;
+    fetchDashboard({ silent: !isFirst, force: false, signal: controller.signal });
+    return () => {
+      controller.abort();
+    };
+  }, [fetchDashboard, currentRole]);
+
+  // Refresh dashboard cleanly once when another CRM component emits a punch/leave attendance update
+  useEffect(() => {
+    const onAttendanceUpdated = () => {
+      memoryDashboardCacheRef.current.clear();
+      fetchDashboard({ silent: true, force: true });
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_attendance_updated_at') onAttendanceUpdated();
+    };
+    window.addEventListener('sir-attendance-updated', onAttendanceUpdated);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('sir-attendance-updated', onAttendanceUpdated);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [fetchDashboard]);
 
   const runAttendanceAction = async (endpoint, payload = {}) => {
@@ -483,7 +581,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
       if (ok && json?.success) {
         setFeedback({ type: 'success', text: json.message || 'Attendance updated.' });
         setShiftNote('');
-        await fetchDashboard(true);
+        await fetchDashboard({ silent: true, force: true });
         try {
           localStorage.setItem('sir_attendance_updated_at', String(Date.now()));
           window.dispatchEvent(new CustomEvent('sir-attendance-updated', { detail: { endpoint } }));
@@ -545,7 +643,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
         method: 'PATCH',
         headers
       });
-      await fetchDashboard(true);
+      await fetchDashboard({ silent: true, force: true });
     } catch (_) {}
   };
 
@@ -557,7 +655,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
         method: 'PATCH',
         headers
       });
-      await fetchDashboard(true);
+      await fetchDashboard({ silent: true, force: true });
     } catch (_) {}
   };
 
@@ -726,7 +824,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
           {/* Refresh Button */}
           <button
             type="button"
-            onClick={() => fetchDashboard()}
+            onClick={() => fetchDashboard({ silent: false, force: true })}
             disabled={loading}
             className="h-10 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-gold-500 dark:hover:bg-gold-400 text-white dark:text-navy-950 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
             title="Refresh Attendance Data"
@@ -851,7 +949,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
       {errorMsg && (
         <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/30 rounded-xl p-4 text-sm text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => fetchDashboard()} className="underline font-semibold text-xs">
+          <button type="button" onClick={() => fetchDashboard({ silent: false, force: true })} className="underline font-semibold text-xs">
             Retry
           </button>
         </div>
