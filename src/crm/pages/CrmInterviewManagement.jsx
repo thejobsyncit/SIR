@@ -119,6 +119,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
   const [placementAssignNotes, setPlacementAssignNotes] = useState('');
   const [placementAssignError, setPlacementAssignError] = useState('');
   const [submittingPlacementAssign, setSubmittingPlacementAssign] = useState(false);
+  const [assigningPlacementId, setAssigningPlacementId] = useState('');
 
   const canJumpToPlacement = isSuperAdmin || ['Placement Coordinator', 'Super Admin', 'Admin'].includes(currentRole);
   const goToPlacementDashboard = useCallback(() => {
@@ -570,6 +571,38 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     }
   };
 
+  const handleAutoAssignPlacement = async (cand) => {
+    if (!cand?.candidateId || assigningPlacementId) return;
+    setAssigningPlacementId(cand.candidateId);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/candidates/${encodeURIComponent(cand.candidateId)}/assign`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          autoAssignCoordinator: true,
+          remarks: 'One-click automatic assignment to Placement Coordinator from Interviewer Desk'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setFeedbackBanner({ type: 'error', text: data.message || 'Failed to automatically assign to Placement.' });
+        return;
+      }
+      window.dispatchEvent(new Event('sir-interview-queue-updated'));
+      setFeedbackBanner({
+        type: 'success',
+        showPlacementLink: true,
+        text: `${cand.name} automatically assigned to Placement Coordinator ${data.assignedCoordinatorName || ''} (${data.pipelineStage || 'Routed'}).`
+      });
+      await loadData(true);
+    } catch {
+      setFeedbackBanner({ type: 'error', text: 'Network error while assigning candidate to Placement.' });
+    } finally {
+      setAssigningPlacementId('');
+    }
+  };
+
   const openPlacementAssignModal = (cand) => {
     setPlacementAssignCandidate(cand);
     setPlacementAssignError('');
@@ -904,11 +937,27 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                               {c.latestInterviewResult === 'Selected' && (
                                 <button
                                   type="button"
-                                  onClick={() => openPlacementAssignModal(c)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                  title="Assign to Placement Coordinator & Send to Placement Dashboard"
+                                  disabled={assigningPlacementId === c.candidateId}
+                                  onClick={() => (c.assignedCoordinatorName ? openPlacementAssignModal(c) : handleAutoAssignPlacement(c))}
+                                  className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                    c.assignedCoordinatorName
+                                      ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                                      : 'bg-purple-600 hover:bg-purple-500 text-white'
+                                  }`}
+                                  title={
+                                    c.assignedCoordinatorName
+                                      ? `Assigned to ${c.assignedCoordinatorName} — click to reassign`
+                                      : 'Click to automatically assign to Placement Coordinator'
+                                  }
                                 >
-                                  <Award className="w-3.5 h-3.5" /> {c.assignedCoordinatorName ? `Placement (${c.assignedCoordinatorName.split(' ')[0]})` : 'Assign to Placement'}
+                                  <Award className="w-3.5 h-3.5" />
+                                  <span>
+                                    {assigningPlacementId === c.candidateId
+                                      ? 'Assigning...'
+                                      : c.assignedCoordinatorName
+                                      ? `Assigned (${c.assignedCoordinatorName.split(' ')[0]})`
+                                      : 'Assign to Placement'}
+                                  </span>
                                 </button>
                               )}
                               {c.latestInterviewResult === 'Selected' && canJumpToPlacement && (

@@ -1289,6 +1289,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           assignedInterviewerName,
           assignedCoordinatorId,
           assignedCoordinatorName,
+          autoAssignCoordinator = false,
           pipelineStage,
           remarks = ''
         } = req.body || {};
@@ -1321,9 +1322,20 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           }
         }
 
+        let resolvedCoordId = assignedCoordinatorId;
+        let resolvedCoordName = assignedCoordinatorName;
+        if (autoAssignCoordinator && !resolvedCoordId && !resolvedCoordName) {
+          const defaultCoord = await resolveDefaultPlacementCoordinator(db);
+          if (!defaultCoord) {
+            return res.status(400).json({ success: false, message: 'No active Placement Coordinator found in Employees directory.' });
+          }
+          resolvedCoordId = defaultCoord.id;
+          resolvedCoordName = defaultCoord.name;
+        }
+
         let nextStage = pipelineStage ?? null;
         let verificationGate = null;
-        if (assignedCoordinatorId || assignedCoordinatorName) {
+        if (resolvedCoordId || resolvedCoordName) {
           const candRow = await db.get('SELECT * FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
           const profRow = await db.get('SELECT * FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
           const jobLoc = existing.jobLocation || '';
@@ -1366,8 +1378,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           [
             assignedInterviewerId ?? null,
             assignedInterviewerName ?? null,
-            assignedCoordinatorId ?? null,
-            assignedCoordinatorName ?? null,
+            resolvedCoordId ?? null,
+            resolvedCoordName ?? null,
             nextStage,
             nextStage,
             now,
@@ -1375,7 +1387,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           ]
         );
 
-        const targetCoordName = assignedCoordinatorName || existing.assignedCoordinatorName;
+        const targetCoordName = resolvedCoordName || existing.assignedCoordinatorName;
         await addActivityAndNotify(db, {
           candidateId,
           candidateName: candidateId,
