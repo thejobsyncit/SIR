@@ -1221,7 +1221,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
           }))
         );
       }
-    } catch (_) {}
+    } catch (_) { }
   }, [currentRole, user?.email, user?.employeeId, crmToken]);
 
   useEffect(() => {
@@ -1889,139 +1889,145 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         const headers = {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'x-user-data': JSON.stringify(user || { role: currentRole || 'HR Lead', email: user?.email }),
+          'x-user-data': JSON.stringify({
+            id: user?.id,
+            employeeId: user?.employeeId,
+            email: user?.email,
+            role: currentRole || user?.role || 'HR Lead',
+            name: user?.name
+          }),
           'x-employee-email': user?.email || '',
           'x-crm-role': currentRole || 'HR Lead'
         };
 
         const [rosterRes, assignmentsRes, lateRes, tasksRes, myShiftsRes] = await Promise.all([
-        fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers }),
-        fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers }),
-        !readOnlyMode
-          ? fetch('/api/crm/shifts/late-approvals', { cache: 'no-store', headers })
-          : Promise.resolve(null),
-        fetch('/api/hr-operations/tasks', {
-          cache: 'no-store',
-          headers: {
-            ...headers,
-            'x-user-role': currentRole || (readOnlyMode ? 'HR Operations' : 'HR Lead'),
-            'x-employee-id': user?.employeeId || user?.id || '',
-            'x-employee-name': user?.name || ''
-          }
-        }),
-        readOnlyMode
-          ? fetch(`/api/hr-ops/shifts/me?month=${visibleMonthStr}`, { cache: 'no-store', headers })
-          : Promise.resolve(null)
-      ]);
+          fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers }),
+          fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers }),
+          !readOnlyMode
+            ? fetch('/api/crm/shifts/late-approvals', { cache: 'no-store', headers })
+            : Promise.resolve(null),
+          fetch('/api/hr-operations/tasks', {
+            cache: 'no-store',
+            headers: {
+              ...headers,
+              'x-user-role': currentRole || (readOnlyMode ? 'HR Operations' : 'HR Lead'),
+              'x-employee-id': user?.employeeId || user?.id || '',
+              'x-employee-name': user?.name || ''
+            }
+          }),
+          readOnlyMode
+            ? fetch(`/api/hr-ops/shifts/me?month=${visibleMonthStr}`, { cache: 'no-store', headers })
+            : Promise.resolve(null)
+        ]);
 
-      const myEmailLower = String(user?.email || currentEmployee?.email || '').toLowerCase().trim();
-      const myEmpIdLower = String(user?.employeeId || user?.id || currentEmployee?.employeeId || currentEmployee?.id || '').toLowerCase().trim();
-      let myShiftsMatchedSelf = true;
+        const myEmailLower = String(user?.email || currentEmployee?.email || '').toLowerCase().trim();
+        const myEmpIdLower = String(user?.employeeId || user?.id || currentEmployee?.employeeId || currentEmployee?.id || '').toLowerCase().trim();
+        let myShiftsMatchedSelf = true;
 
-      if (myShiftsRes && myShiftsRes.ok) {
-        const myShiftsJson = await myShiftsRes.json().catch(() => null);
-        if (myShiftsJson?.success && Array.isArray(myShiftsJson.days)) {
-          const respEmpId = String(myShiftsJson.employeeId || '').toLowerCase().trim();
-          const respEmail = String(myShiftsJson.employeeEmail || '').toLowerCase().trim();
-          const matchesMe =
-            (!myEmpIdLower && !myEmailLower) ||
-            (myEmpIdLower && respEmpId === myEmpIdLower) ||
-            (myEmailLower && respEmail === myEmailLower);
-          if (matchesMe) {
-            const nextMap = {};
-            myShiftsJson.days.forEach((d) => {
-              if (d?.date) nextMap[d.date] = d;
-            });
-            setMyMonthlyShiftsMap(nextMap);
-          } else {
-            myShiftsMatchedSelf = false;
-          }
-        }
-      } else if (readOnlyMode && myShiftsRes && !myShiftsRes.ok) {
-        myShiftsMatchedSelf = false;
-      }
-
-      if (rosterRes.ok) {
-        const rosterJson = await rosterRes.json();
-        if (rosterJson?.success && Array.isArray(rosterJson.employees)) {
-          const hasSelfInRoster = !readOnlyMode || !myEmailLower || rosterJson.employees.some(
-            (e) => String(e.email || '').toLowerCase().trim() === myEmailLower
-          );
-          if ((!hasSelfInRoster || !myShiftsMatchedSelf) && (myEmailLower || myEmpIdLower)) {
-            // Self-heal stale crmToken belonging to a different HR Operations user
-            try {
-              const healTokRes = await fetch('/api/crm/auth/preview-token', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  targetRole: currentRole || 'HR Operations',
-                  targetEmail: user?.email || currentEmployee?.email,
-                  employeeId: user?.employeeId || user?.id || currentEmployee?.employeeId || currentEmployee?.id
-                })
+        if (myShiftsRes && myShiftsRes.ok) {
+          const myShiftsJson = await myShiftsRes.json().catch(() => null);
+          if (myShiftsJson?.success && Array.isArray(myShiftsJson.days)) {
+            const respEmpId = String(myShiftsJson.employeeId || '').toLowerCase().trim();
+            const respEmail = String(myShiftsJson.employeeEmail || '').toLowerCase().trim();
+            const matchesMe =
+              (!myEmpIdLower && !myEmailLower) ||
+              (myEmpIdLower && respEmpId === myEmpIdLower) ||
+              (myEmailLower && respEmail === myEmailLower);
+            if (matchesMe) {
+              const nextMap = {};
+              myShiftsJson.days.forEach((d) => {
+                if (d?.date) nextMap[d.date] = d;
               });
-              const healTokJson = await healTokRes.json().catch(() => ({}));
-              if (healTokRes.ok && healTokJson?.success && healTokJson.token) {
-                if (setCrmToken) setCrmToken(healTokJson.token);
-                try {
-                  const cur = JSON.parse(localStorage.getItem('sir_crm_session') || '{}');
-                  if (cur && cur.isAuthenticated) {
-                    localStorage.setItem('sir_crm_session', JSON.stringify({ ...cur, crmToken: healTokJson.token }));
-                  }
-                } catch (_) { }
-                const healHeaders = { ...headers, Authorization: `Bearer ${healTokJson.token}` };
-                const [hRoster, hAssign, hMyShifts] = await Promise.all([
-                  fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers: healHeaders }),
-                  fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers: healHeaders }),
-                  readOnlyMode
-                    ? fetch(`/api/hr-ops/shifts/me?month=${visibleMonthStr}`, { cache: 'no-store', headers: healHeaders })
-                    : Promise.resolve(null)
-                ]);
-                if (hMyShifts && hMyShifts.ok) {
-                  const hMyJson = await hMyShifts.json().catch(() => null);
-                  if (hMyJson?.success && Array.isArray(hMyJson.days)) {
-                    const nextMap = {};
-                    hMyJson.days.forEach((d) => {
-                      if (d?.date) nextMap[d.date] = d;
-                    });
-                    setMyMonthlyShiftsMap(nextMap);
-                  }
-                }
-                if (hRoster.ok) {
-                  const hRosterJson = await hRoster.json();
-                  if (hRosterJson?.success && Array.isArray(hRosterJson.employees)) {
-                    setShiftRosterData(hRosterJson.employees);
-                  }
-                }
-                if (hAssign.ok) {
-                  const hAssignJson = await hAssign.json();
-                  if (hAssignJson?.success && Array.isArray(hAssignJson.assignments)) {
-                    setShiftAssignmentsList(hAssignJson.assignments);
-                  }
-                }
-                return;
-              }
-            } catch (_) { }
+              setMyMonthlyShiftsMap(nextMap);
+            } else {
+              myShiftsMatchedSelf = false;
+            }
           }
-          setShiftRosterData(rosterJson.employees);
+        } else if (readOnlyMode && myShiftsRes && !myShiftsRes.ok) {
+          myShiftsMatchedSelf = false;
         }
-      }
-      if (assignmentsRes.ok) {
-        const asgnJson = await assignmentsRes.json();
-        if (asgnJson?.success && Array.isArray(asgnJson.assignments)) {
-          setShiftAssignmentsList(asgnJson.assignments);
+
+        if (rosterRes.ok) {
+          const rosterJson = await rosterRes.json();
+          if (rosterJson?.success && Array.isArray(rosterJson.employees)) {
+            const hasSelfInRoster = !readOnlyMode || !myEmailLower || rosterJson.employees.some(
+              (e) => String(e.email || '').toLowerCase().trim() === myEmailLower
+            );
+            if ((!hasSelfInRoster || !myShiftsMatchedSelf) && (myEmailLower || myEmpIdLower)) {
+              // Self-heal stale crmToken belonging to a different HR Operations user
+              try {
+                const healTokRes = await fetch('/api/crm/auth/preview-token', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    targetRole: currentRole || 'HR Operations',
+                    targetEmail: user?.email || currentEmployee?.email,
+                    employeeId: user?.employeeId || user?.id || currentEmployee?.employeeId || currentEmployee?.id
+                  })
+                });
+                const healTokJson = await healTokRes.json().catch(() => ({}));
+                if (healTokRes.ok && healTokJson?.success && healTokJson.token) {
+                  if (setCrmToken) setCrmToken(healTokJson.token);
+                  try {
+                    const cur = JSON.parse(localStorage.getItem('sir_crm_session') || '{}');
+                    if (cur && cur.isAuthenticated) {
+                      localStorage.setItem('sir_crm_session', JSON.stringify({ ...cur, crmToken: healTokJson.token }));
+                    }
+                  } catch (_) { }
+                  const healHeaders = { ...headers, Authorization: `Bearer ${healTokJson.token}` };
+                  const [hRoster, hAssign, hMyShifts] = await Promise.all([
+                    fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers: healHeaders }),
+                    fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers: healHeaders }),
+                    readOnlyMode
+                      ? fetch(`/api/hr-ops/shifts/me?month=${visibleMonthStr}`, { cache: 'no-store', headers: healHeaders })
+                      : Promise.resolve(null)
+                  ]);
+                  if (hMyShifts && hMyShifts.ok) {
+                    const hMyJson = await hMyShifts.json().catch(() => null);
+                    if (hMyJson?.success && Array.isArray(hMyJson.days)) {
+                      const nextMap = {};
+                      hMyJson.days.forEach((d) => {
+                        if (d?.date) nextMap[d.date] = d;
+                      });
+                      setMyMonthlyShiftsMap(nextMap);
+                    }
+                  }
+                  if (hRoster.ok) {
+                    const hRosterJson = await hRoster.json();
+                    if (hRosterJson?.success && Array.isArray(hRosterJson.employees)) {
+                      setShiftRosterData(hRosterJson.employees);
+                    }
+                  }
+                  if (hAssign.ok) {
+                    const hAssignJson = await hAssign.json();
+                    if (hAssignJson?.success && Array.isArray(hAssignJson.assignments)) {
+                      setShiftAssignmentsList(hAssignJson.assignments);
+                    }
+                  }
+                  return;
+                }
+              } catch (_) { }
+            }
+            setShiftRosterData(rosterJson.employees);
+          }
         }
-      }
-      if (lateRes && lateRes.ok) {
-        const lateJson = await lateRes.json();
-        if (lateJson?.success && Array.isArray(lateJson.requests)) {
-          setLateApprovalsList(lateJson.requests);
+        if (assignmentsRes.ok) {
+          const asgnJson = await assignmentsRes.json();
+          if (asgnJson?.success && Array.isArray(asgnJson.assignments)) {
+            setShiftAssignmentsList(asgnJson.assignments);
+          }
         }
-      }
-      if (tasksRes.ok) {
-        const tasksJson = await tasksRes.json();
-        const tList = Array.isArray(tasksJson?.tasks) ? tasksJson.tasks : (Array.isArray(tasksJson?.data) ? tasksJson.data : []);
-        setAssignedTasksForCalendar(tList);
-      }
+        if (lateRes && lateRes.ok) {
+          const lateJson = await lateRes.json();
+          if (lateJson?.success && Array.isArray(lateJson.requests)) {
+            setLateApprovalsList(lateJson.requests);
+          }
+        }
+        if (tasksRes.ok) {
+          const tasksJson = await tasksRes.json();
+          const tList = Array.isArray(tasksJson?.tasks) ? tasksJson.tasks : (Array.isArray(tasksJson?.data) ? tasksJson.data : []);
+          setAssignedTasksForCalendar(tList);
+        }
       } catch (err) {
         console.warn('Failed to load shift roster from server:', err);
       } finally {
@@ -2168,7 +2174,13 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
       const headers = {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        'x-user-data': JSON.stringify(user || { role: currentRole || 'HR Lead', email: user?.email }),
+        'x-user-data': JSON.stringify({
+          id: user?.id,
+          employeeId: user?.employeeId,
+          email: user?.email,
+          role: currentRole || user?.role || 'HR Lead',
+          name: user?.name
+        }),
         'x-employee-email': user?.email || '',
         'x-crm-role': currentRole || 'HR Lead'
       };
@@ -4871,7 +4883,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
           // Dynamic unique departments from workforce
           const allDepartments = Array.from(
             new Set(displayEmployees.map(e => e.department).filter(Boolean))
-          ).sort();
+          ).filter(d => !d.toLowerCase().includes('talent acquisition')).sort();
 
           // Search and Filters
           const filteredEmployees = displayEmployees.filter(emp => {
@@ -5102,11 +5114,6 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                       <h3 className="font-serif font-bold text-lg sm:text-xl text-slate-900 dark:text-white flex items-center gap-2">
                         <span>{readOnlyMode ? 'My Shift' : 'Shift Management'}</span>
                       </h3>
-                      {!readOnlyMode && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Unified workforce schedules, recurring assignments &amp; roster management
-                        </p>
-                      )}
                     </div>
                   </div>
 
@@ -5212,23 +5219,6 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                           <Calendar className="w-3.5 h-3.5" />
                           <span>Monthly</span>
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setShiftViewMode('approvals')}
-                          className={`h-8 px-3 rounded-lg font-bold text-xs transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap relative ${effectiveShiftViewMode === 'approvals'
-                            ? 'bg-amber-500 text-navy-950 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                            }`}
-                        >
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          <span>Late Approvals</span>
-                          {pendingLateApprovalsCount > 0 && (
-                            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-rose-600 text-white animate-pulse">
-                              {pendingLateApprovalsCount}
-                            </span>
-                          )}
-                        </button>
                       </div>
 
                       {/* Action: Assign Shift */}
@@ -5259,26 +5249,85 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                 {!readOnlyMode && (
                   <div className="space-y-4">
                     {/* Summary Metric Pills */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                      <div className="px-3.5 py-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200/80 dark:border-navy-800 flex flex-col justify-between min-h-[76px] shadow-2xs">
-                        <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">Total Workforce</div>
-                        <div className="font-mono font-bold text-base text-slate-900 dark:text-white mt-1 truncate">{displayEmployees.length} Staff</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+                      <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+                            Total Workforce
+                          </span>
+                          <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-200/80 dark:border-blue-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+                            <Users className="w-4 h-4 stroke-[2.2]" />
+                          </div>
+                        </div>
+                        <div className="mt-2">
+                          <p className="text-2xl sm:text-3xl font-bold font-mono text-slate-950 dark:text-white truncate">
+                            {displayEmployees.length}
+                          </p>
+                        </div>
                       </div>
-                      <div className="px-3.5 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex flex-col justify-between min-h-[76px] shadow-2xs">
-                        <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold uppercase tracking-wider truncate">On Time</div>
-                        <div className="font-mono font-bold text-base text-emerald-800 dark:text-emerald-300 mt-1">{onTimeCount}</div>
+
+                      <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+                            On Time
+                          </span>
+                          <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-200/80 dark:border-emerald-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+                            <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+                          </div>
+                        </div>
+                        <div className="mt-2">
+                          <p className="text-2xl sm:text-3xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                            {onTimeCount}
+                          </p>
+                        </div>
                       </div>
-                      <div className="px-3.5 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-col justify-between min-h-[76px] shadow-2xs">
-                        <div className="text-[10px] text-amber-700 dark:text-amber-400 font-bold uppercase tracking-wider truncate">Late Login</div>
-                        <div className="font-mono font-bold text-base text-amber-800 dark:text-amber-300 mt-1">{lateCount}</div>
+
+                      <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+                            Late Login
+                          </span>
+                          <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-gold-400 flex items-center justify-center shrink-0 border border-amber-200/80 dark:border-amber-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+                            <AlertCircle className="w-4 h-4 stroke-[2.2]" />
+                          </div>
+                        </div>
+                        <div className="mt-2">
+                          <p className="text-2xl sm:text-3xl font-bold font-mono text-amber-700 dark:text-gold-400">
+                            {lateCount}
+                          </p>
+                        </div>
                       </div>
-                      <div className="px-3.5 py-3 rounded-2xl bg-slate-100 dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-col justify-between min-h-[76px] shadow-2xs">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider truncate">Pending Clock-In</div>
-                        <div className="font-mono font-bold text-base text-slate-700 dark:text-slate-300 mt-1">{pendingCount}</div>
+
+                      <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+                            Pending Clock-In
+                          </span>
+                          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-500/10 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 border border-slate-200/80 dark:border-slate-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+                            <Clock className="w-4 h-4 stroke-[2.2]" />
+                          </div>
+                        </div>
+                        <div className="mt-2">
+                          <p className="text-2xl sm:text-3xl font-bold font-mono text-slate-800 dark:text-slate-200">
+                            {pendingCount}
+                          </p>
+                        </div>
                       </div>
-                      <div className="col-span-2 sm:col-span-1 lg:col-span-1 px-3.5 py-3 rounded-2xl bg-purple-50 dark:purple-950/30 border border-purple-200 dark:border-purple-800/60 flex flex-col justify-between min-h-[76px] shadow-2xs">
-                        <div className="text-[10px] text-purple-700 dark:text-purple-400 font-bold uppercase tracking-wider truncate">On Leave</div>
-                        <div className="font-mono font-bold text-base text-purple-800 dark:text-purple-300 mt-1">{leaveCount}</div>
+
+                      <div className="col-span-2 sm:col-span-1 lg:col-span-1 group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+                            On Leave
+                          </span>
+                          <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0 border border-purple-200/80 dark:border-purple-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+                            <Calendar className="w-4 h-4 stroke-[2.2]" />
+                          </div>
+                        </div>
+                        <div className="mt-2">
+                          <p className="text-2xl sm:text-3xl font-bold font-mono text-purple-700 dark:text-purple-300">
+                            {leaveCount}
+                          </p>
+                        </div>
                       </div>
                     </div>
 
@@ -5333,9 +5382,18 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                           title="Filter by Department"
                         >
                           <option value="all">All Departments ({allDepartments.length})</option>
-                          {allDepartments.map(d => (
-                            <option key={d} value={d}>{d}</option>
-                          ))}
+                          {allDepartments.map(d => {
+                            const deptLabels = {
+                              'Executive Management': 'Super Admin',
+                              'Human Resources': 'HR Lead',
+                              'Operations Management': 'Admin',
+                              'Placement & Industry Relations': 'Placement Co-ordinator',
+                              'Technical & Academic Assessment Panel': 'Interviewer'
+                            };
+                            return (
+                              <option key={d} value={d}>{deptLabels[d] || d}</option>
+                            );
+                          })}
                         </select>
                       </div>
                     </div>
@@ -5395,14 +5453,13 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                           <th className="py-3 px-3 text-center align-middle whitespace-nowrap min-w-[120px]">Scheduled Login</th>
                           <th className="py-3 px-3 text-center align-middle whitespace-nowrap min-w-[120px]">Actual Clock-In</th>
                           <th className="py-3 px-4 text-center align-middle whitespace-nowrap min-w-[150px]">Login Status</th>
-                          <th className="py-3 px-4 text-center align-middle whitespace-nowrap min-w-[140px]">Shift Period</th>
                           <th className="py-3 px-4 text-right align-middle whitespace-nowrap min-w-[120px]">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-navy-800 bg-white dark:bg-navy-900">
                         {filteredEmployees.length === 0 ? (
                           <tr>
-                            <td colSpan="10" className="py-16 text-center text-slate-400 space-y-2">
+                            <td colSpan="9" className="py-16 text-center text-slate-400 space-y-2">
                               <CalendarCheck className="w-10 h-10 mx-auto text-slate-300 dark:text-navy-700" />
                               <p className="font-bold text-sm text-slate-700 dark:text-slate-300">
                                 No employees found matching the filter criteria.
@@ -5532,13 +5589,6 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                                       </span>
                                     )}
                                   </div>
-                                </td>
-
-                                {/* 8. Shift Assignment Period */}
-                                <td className="py-3.5 px-4 text-center align-middle whitespace-nowrap">
-                                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                                    {emp.shiftAssignmentPeriod || 'Ongoing Default'}
-                                  </span>
                                 </td>
 
                                 {/* 9. Actions */}
@@ -5745,15 +5795,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                         <div className="p-4 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 shadow-xs space-y-3">
                           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                             <div>
-                              <div className="flex items-center gap-2">
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-900 dark:text-gold-300">
-                                  Monthly Roster View
-                                </span>
-                                <span className="text-xs font-mono text-slate-400">
-                                  {calendarDays.filter(d => d.isCurrentMonth).length} Days in Cycle
-                                </span>
-                              </div>
-                              <h3 className="font-serif font-bold text-base text-slate-900 dark:text-white mt-1">
+                              <h3 className="font-serif font-bold text-base text-slate-900 dark:text-white">
                                 Monthly Shift Calendar & Schedule
                               </h3>
                             </div>
@@ -6152,169 +6194,6 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
                         );
                       })()}
 
-                      {/* Leadership Only: Daily Roster Breakdown & Shift Distribution Cards */}
-                      {!readOnlyMode && (
-                        <>
-                          {/* Daily Roster Breakdown for Clicked Date */}
-                          <div className="p-4 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 shadow-xs space-y-3">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-navy-800 pb-3">
-                              <div>
-                                <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                                  Daily Workforce Allocation
-                                </div>
-                                <h4 className="font-serif font-bold text-sm text-slate-900 dark:text-white mt-0.5 flex items-center gap-2">
-                                  <span>Shift Schedule for {monthlyActiveDateStr}</span>
-                                  {monthlyActiveDateStr === todayStr && (
-                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold">
-                                      Today
-                                    </span>
-                                  )}
-                                </h4>
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs text-slate-500 dark:text-slate-400">
-                                  {activeDateDayRoster.filter(r => !r.shift.isOff).length} Active on Shift
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAssignModal()}
-                                  className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-navy-950 font-bold rounded-xl text-xs transition cursor-pointer flex items-center gap-1 shadow-2xs"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Assign Shift</span>
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Table of staff on selected date */}
-                            <div className="overflow-x-auto max-h-72 border border-slate-200/80 dark:border-navy-800 rounded-xl shadow-2xs">
-                              <table className="w-full text-left text-xs border-collapse">
-                                <thead className="bg-slate-50 dark:bg-navy-950/80 border-b border-slate-200 dark:border-navy-800 text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider sticky top-0">
-                                  <tr>
-                                    <th className="py-2.5 px-3 text-left align-middle whitespace-nowrap min-w-[180px]">Employee</th>
-                                    <th className="py-2.5 px-3 text-left align-middle whitespace-nowrap min-w-[140px]">Role & Dept</th>
-                                    <th className="py-2.5 px-3 text-left align-middle whitespace-nowrap min-w-[150px]">Assigned Shift</th>
-                                    <th className="py-2.5 px-3 text-center align-middle whitespace-nowrap min-w-[140px]">Working Hours</th>
-                                    <th className="py-2.5 px-3 text-center align-middle whitespace-nowrap min-w-[140px]">Assignment Type</th>
-                                    <th className="py-2.5 px-3 text-right align-middle whitespace-nowrap min-w-[110px]">Actions</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 dark:divide-navy-800 bg-white dark:bg-navy-900">
-                                  {activeDateDayRoster.map(({ emp, shift }) => {
-                                    const isEmpActive = (monthlySelectedEmpId === (emp.employeeId || emp.id));
-                                    return (
-                                      <tr
-                                        key={emp.employeeId || emp.id}
-                                        className={`hover:bg-slate-50 dark:hover:bg-navy-800/40 transition ${isEmpActive ? 'bg-amber-50/40 dark:bg-amber-950/20' : ''
-                                          }`}
-                                      >
-                                        <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white text-left align-middle whitespace-nowrap">
-                                          <div className="flex items-center gap-2">
-                                            <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-gold-400 font-bold text-[10px] flex items-center justify-center shrink-0 shadow-2xs">
-                                              {emp.name?.slice(0, 2).toUpperCase()}
-                                            </div>
-                                            <div>
-                                              <div className="leading-tight">{emp.name}</div>
-                                              <div className="text-[10px] text-slate-400 font-mono font-normal">
-                                                {emp.employeeId || emp.id}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        </td>
-                                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 text-left align-middle whitespace-nowrap">
-                                          <div className="font-semibold text-slate-800 dark:text-slate-200">{emp.role}</div>
-                                          <div className="text-[10px] text-slate-400">{emp.department}</div>
-                                        </td>
-                                        <td className="py-2.5 px-3 text-left align-middle whitespace-nowrap">
-                                          {shift.isOff ? (
-                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-navy-800 text-slate-500 border border-slate-200">
-                                              Weekly Off
-                                            </span>
-                                          ) : shift.id === 'SHIFT-MORNING' ? (
-                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                              Morning Shift
-                                            </span>
-                                          ) : shift.id === 'SHIFT-EVENING' ? (
-                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                                              Evening Shift
-                                            </span>
-                                          ) : (
-                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-gold-300 border border-amber-200 dark:border-amber-800">
-                                              General Shift
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300 text-center align-middle whitespace-nowrap">
-                                          {shift.timing || `${shift.scheduledLoginTime} – ${shift.scheduledLogoutTime}`}
-                                        </td>
-                                        <td className="py-2.5 px-3 text-center align-middle whitespace-nowrap">
-                                          {shift.isOverride ? (
-                                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-gold-300 border border-amber-200">
-                                              Active Override ({shift.frequency})
-                                            </span>
-                                          ) : (
-                                            <span className="text-[10px] text-slate-400">Baseline Default</span>
-                                          )}
-                                        </td>
-                                        <td className="py-2.5 px-3 text-right align-middle whitespace-nowrap">
-                                          <div className="flex items-center justify-end gap-1.5">
-                                            <button
-                                              type="button"
-                                              onClick={() => setMonthlySelectedEmpId(emp.employeeId || emp.id)}
-                                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-navy-800 dark:hover:bg-navy-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition cursor-pointer shadow-2xs"
-                                              title="Filter monthly calendar to this employee"
-                                            >
-                                              View Month
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleOpenAssignModal(emp)}
-                                              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-navy-950 text-[10px] font-bold transition cursor-pointer shadow-2xs"
-                                            >
-                                              Assign
-                                            </button>
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-
-                          {/* Distribution Overview Cards */}
-                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
-                            <h4 className="font-serif font-bold text-sm text-slate-900 dark:text-white">
-                              Monthly Shift Distribution & Recurring Assignments
-                            </h4>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                              Recurring workforce schedules assigned across the current monthly cycle. Predefined shifts repeat according to weekly off-day policies (Sundays off, Saturdays active).
-                            </p>
-
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
-                              {SHIFT_CONFIGS.map(sc => {
-                                const count = displayEmployees.filter(e => normalizeShiftId(e.assignedShiftId) === sc.id).length;
-                                return (
-                                  <div key={sc.id} className="p-3.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 space-y-1">
-                                    <div className="flex justify-between items-center">
-                                      <span className="font-bold text-xs text-slate-900 dark:text-white">{sc.shiftName}</span>
-                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/40 text-amber-900 dark:text-gold-300 font-mono">
-                                        {count} Staff
-                                      </span>
-                                    </div>
-                                    <div className="text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                                      {sc.timing}
-                                    </div>
-                                    <p className="text-[10px] text-slate-400">{sc.description}</p>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </>
-                      )}
                     </div>
                   );
                 })()}

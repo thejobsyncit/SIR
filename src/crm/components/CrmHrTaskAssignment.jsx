@@ -103,6 +103,8 @@ export const CrmHrTaskAssignment = () => {
   // Real candidate job applications state
   const [jobApplicationsList, setJobApplicationsList] = useState([]);
   const [loadingJobApps, setLoadingJobApps] = useState(false);
+  const applicationsRef = React.useRef(applications);
+  applicationsRef.current = applications;
 
   const loadApplications = React.useCallback(async () => {
     try {
@@ -120,17 +122,17 @@ export const CrmHrTaskAssignment = () => {
       const data = await res.json();
       if (data && data.success && Array.isArray(data.data)) {
         setJobApplicationsList(data.data);
-      } else if (Array.isArray(applications) && applications.length > 0) {
-        setJobApplicationsList(applications);
+      } else if (Array.isArray(applicationsRef.current) && applicationsRef.current.length > 0) {
+        setJobApplicationsList(applicationsRef.current);
       }
     } catch (err) {
-      if (Array.isArray(applications) && applications.length > 0) {
-        setJobApplicationsList(applications);
+      if (Array.isArray(applicationsRef.current) && applicationsRef.current.length > 0) {
+        setJobApplicationsList(applicationsRef.current);
       }
     } finally {
       setLoadingJobApps(false);
     }
-  }, [currentRole, currentEmployeeId, currentEmployeeName, currentEmployeeEmail, isHrOperations, applications]);
+  }, [currentRole, currentEmployeeId, currentEmployeeName, currentEmployeeEmail, isHrOperations]);
 
   useEffect(() => {
     loadApplications();
@@ -1104,31 +1106,6 @@ export const CrmHrTaskAssignment = () => {
           <h1 className="font-serif text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             HR Operations Task Assignment
           </h1>
-
-          {/* Live Status Counters */}
-          {/* Live Status Counters */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="px-3 py-1 sm:py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-center">
-              <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wide leading-none mb-0.5">Intl Pending</div>
-              <div className="text-sm sm:text-base font-extrabold text-blue-700 dark:text-blue-300 font-mono leading-none">{intlUnassignedCount}</div>
-            </div>
-            <div className="px-3 py-1 sm:py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-center">
-              <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold uppercase tracking-wide leading-none mb-0.5">Domestic Pending</div>
-              <div className="text-sm sm:text-base font-extrabold text-emerald-700 dark:text-emerald-300 font-mono leading-none">{enqUnassignedCount}</div>
-            </div>
-            <div className="px-3 py-1 sm:py-1.5 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800/60 text-center">
-              <div className="text-[10px] text-orange-600 dark:text-orange-400 font-bold uppercase tracking-wide leading-none mb-0.5">Jobs Pending</div>
-              <div className="text-sm sm:text-base font-extrabold text-orange-700 dark:text-orange-300 font-mono leading-none">{jobsUnassignedCount}</div>
-            </div>
-            <div className="px-3 py-1 sm:py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 text-center">
-              <div className="text-[10px] text-teal-600 dark:text-teal-400 font-bold uppercase tracking-wide leading-none mb-0.5">Assigned</div>
-              <div className="text-sm sm:text-base font-extrabold text-teal-700 dark:text-teal-300 font-mono leading-none">{totalAssignedCount}</div>
-            </div>
-            <div className="px-3 py-1 sm:py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-center">
-              <div className="text-[10px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wide leading-none mb-0.5">Completed</div>
-              <div className="text-sm sm:text-base font-extrabold text-amber-700 dark:text-amber-300 font-mono leading-none">{totalCompletedTasks}</div>
-            </div>
-          </div>
         </header>
       )}
 
@@ -1145,124 +1122,209 @@ export const CrmHrTaskAssignment = () => {
         </div>
       )}
 
-      {/* BRANCH TABS & ACTIONS */}
-      <div className="space-y-3 border-b border-slate-200 dark:border-navy-800 pb-3">
-        {/* ROW 1: Branch A (Intl), Branch B (Domestic), Jobs Enquiry, Assigned Tasks, and Task Assign */}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Branch A: International Enquiries */}
-          <button
-            type="button"
-            onClick={() => {
-              setOperationTab('intl-ops');
-              setCurrentPage(1);
-              setSelectedEnquiryIds([]);
-              setSelectedService('all');
-              setSelectedStatus('all');
-            }}
-            className={`flex items-center space-x-2.5 px-4 py-2.5 rounded-xl font-bold text-xs transition duration-200 cursor-pointer shadow-sm ${operationTab === 'intl-ops'
-              ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white ring-2 ring-blue-500/40 shadow-blue-500/20'
-              : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-navy-800 border border-slate-200 dark:border-navy-800'
-              }`}
+      {/* BRANCH TABS & ACTIONS — Design 4: Card Tabs with Bottom Active Line */}
+      <div className="space-y-3">
+        <div className="w-full bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-sm overflow-x-auto">
+          <div
+            className={`grid divide-x divide-slate-200 dark:divide-navy-800 ${
+              isAuthorizedToAssign
+                ? 'grid-cols-5 min-w-[760px]'
+                : 'grid-cols-3 min-w-[520px]'
+            }`}
           >
-            <Globe className="w-4 h-4 shrink-0" />
-            <span>{isHrLead ? 'International Enquiries' : 'International HR Operations'}</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${operationTab === 'intl-ops' ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
-              }`}>
-              {isHrLead ? `${intlUnassignedCount} Unassigned` : `${myIntlCount} Assigned to Me`}
-            </span>
-          </button>
-
-          {/* Branch B: Domestic Enquiries */}
-          <button
-            type="button"
-            onClick={() => {
-              setOperationTab('enq-ops');
-              setCurrentPage(1);
-              setSelectedEnquiryIds([]);
-              setSelectedService('all');
-              setSelectedStatus('all');
-            }}
-            className={`flex items-center space-x-2.5 px-4 py-2.5 rounded-xl font-bold text-xs transition duration-200 cursor-pointer shadow-sm ${operationTab === 'enq-ops'
-              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white ring-2 ring-emerald-500/40 shadow-emerald-500/20'
-              : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-navy-800 border border-slate-200 dark:border-navy-800'
-              }`}
-          >
-            <GraduationCap className="w-4 h-4 shrink-0" />
-            <span>{isHrLead ? 'Domestic Enquiries' : 'Enquiry HR Operations'}</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${operationTab === 'enq-ops' ? 'bg-white/20 text-white' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-              }`}>
-              {isHrLead ? `${enqUnassignedCount} Unassigned` : `${myEnqCount} Assigned to Me`}
-            </span>
-          </button>
-
-          {/* Job-Related Enquiries */}
-          <button
-            type="button"
-            onClick={() => {
-              setOperationTab('jobs-enquiry');
-              setCurrentPage(1);
-              setSelectedEnquiryIds([]);
-              setSelectedService('all');
-              setSelectedStatus('all');
-            }}
-            className={`flex items-center space-x-2.5 px-4 py-2.5 rounded-xl font-bold text-xs transition duration-200 cursor-pointer shadow-sm ${operationTab === 'jobs-enquiry'
-              ? 'bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 text-white ring-2 ring-orange-500/40 shadow-orange-500/20'
-              : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-300 hover:bg-orange-50 dark:hover:bg-navy-800 border border-slate-200 dark:border-navy-800'
-              }`}
-          >
-            <Briefcase className="w-4 h-4 shrink-0" />
-            <span>{isHrLead ? 'Job-Related Enquiries' : 'Jobs Enquiry'}</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${operationTab === 'jobs-enquiry' ? 'bg-white/20 text-white' : 'bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300'
-              }`}>
-              {isHrLead ? `${jobsUnassignedCount} Unassigned` : `${myJobsCount} Assigned to Me`}
-            </span>
-          </button>
-
-          {/* Dedicated Assigned Tasks Button (HR Lead only) - Beside Task Assign */}
-          {isAuthorizedToAssign && (
+            {/* 1. International Enquiries */}
             <button
               type="button"
               onClick={() => {
-                setOperationTab('assigned-tasks');
-                setAssignedCurrentPage(1);
+                setOperationTab('intl-ops');
+                setCurrentPage(1);
                 setSelectedEnquiryIds([]);
-                fetchAssignedTasks();
+                setSelectedService('all');
+                setSelectedStatus('all');
               }}
-              className={`flex items-center space-x-2.5 px-4 py-2.5 rounded-xl font-bold text-xs transition-all duration-200 cursor-pointer shadow-sm ${operationTab === 'assigned-tasks'
-                ? 'bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-700 text-white ring-2 ring-teal-500/50 shadow-teal-600/30'
-                : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-navy-800 border border-slate-200 dark:border-navy-800'
-                }`}
-              title="Open Dedicated Assigned Tasks Management Page"
+              className={`relative flex flex-col items-center justify-center gap-1.5 px-3 py-3.5 text-center transition-colors cursor-pointer ${
+                operationTab === 'intl-ops'
+                  ? 'bg-blue-50/40 dark:bg-blue-500/[0.06] text-blue-600 dark:text-blue-400'
+                  : 'text-slate-900 dark:text-slate-100 hover:bg-slate-50/80 dark:hover:bg-white/[0.03]'
+              }`}
             >
-              <ClipboardList className="w-4 h-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
-              <span className="tracking-wide">Assigned Tasks</span>
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold ${operationTab === 'assigned-tasks'
-                ? 'bg-white/20 text-white'
-                : 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300'
-                }`}>
-                {totalAssignedCount}
-              </span>
+              <Globe
+                className={`w-5 h-5 shrink-0 ${
+                  operationTab === 'intl-ops'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-slate-900 dark:text-slate-200'
+                }`}
+              />
+              <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                <span className="text-xs font-bold whitespace-nowrap">
+                  {isHrLead ? 'International Enquiries' : 'International HR Operations'}
+                </span>
+                <span
+                  className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-bold font-mono ${
+                    operationTab === 'intl-ops'
+                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-300'
+                      : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-500/20 dark:text-cyan-300'
+                  }`}
+                >
+                  {isHrLead ? intlUnassignedCount : myIntlCount}
+                </span>
+              </div>
+              {operationTab === 'intl-ops' && (
+                <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-blue-600 dark:bg-blue-400" />
+              )}
             </button>
-          )}
 
-          {/* Task Assign button - positioned on the right side of Assigned Tasks in the same horizontal row */}
-          {isAuthorizedToAssign && operationTab !== 'tracker' && (
+            {/* 2. Domestic Enquiries */}
             <button
               type="button"
-              onClick={() => setIsAssignModalOpen(true)}
-              className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all duration-200 cursor-pointer shadow-md ${selectedEnquiryIds.length > 0
-                ? 'bg-gradient-to-r from-gold-500 via-amber-500 to-yellow-500 hover:from-gold-600 hover:to-amber-600 text-navy-950 ring-2 ring-gold-400/60 shadow-gold-500/30 scale-[1.02]'
-                : 'bg-gradient-to-r from-amber-500 to-gold-500 hover:from-amber-600 hover:to-gold-600 text-navy-950 shadow-sm border border-gold-400/40'
-                }`}
-              title="Open Task Assignment Dialog"
+              onClick={() => {
+                setOperationTab('enq-ops');
+                setCurrentPage(1);
+                setSelectedEnquiryIds([]);
+                setSelectedService('all');
+                setSelectedStatus('all');
+              }}
+              className={`relative flex flex-col items-center justify-center gap-1.5 px-3 py-3.5 text-center transition-colors cursor-pointer ${
+                operationTab === 'enq-ops'
+                  ? 'bg-blue-50/40 dark:bg-blue-500/[0.06] text-blue-600 dark:text-blue-400'
+                  : 'text-slate-900 dark:text-slate-100 hover:bg-slate-50/80 dark:hover:bg-white/[0.03]'
+              }`}
             >
-              <UserCheck className="w-4 h-4 shrink-0 text-navy-950" />
-              <span className="tracking-wide">Task Assign</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-navy-950 text-gold-400 font-extrabold shadow-xs">
-                {selectedEnquiryIds.length}
-              </span>
+              <GraduationCap
+                className={`w-5 h-5 shrink-0 ${
+                  operationTab === 'enq-ops'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-slate-900 dark:text-slate-200'
+                }`}
+              />
+              <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                <span className="text-xs font-bold whitespace-nowrap">
+                  {isHrLead ? 'Domestic Enquiries' : 'Enquiry HR Operations'}
+                </span>
+                <span
+                  className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-bold font-mono ${
+                    operationTab === 'enq-ops'
+                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-300'
+                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  }`}
+                >
+                  {isHrLead ? enqUnassignedCount : myEnqCount}
+                </span>
+              </div>
+              {operationTab === 'enq-ops' && (
+                <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-blue-600 dark:bg-blue-400" />
+              )}
             </button>
-          )}
+
+            {/* 3. Job-Related Enquiries */}
+            <button
+              type="button"
+              onClick={() => {
+                setOperationTab('jobs-enquiry');
+                setCurrentPage(1);
+                setSelectedEnquiryIds([]);
+                setSelectedService('all');
+                setSelectedStatus('all');
+              }}
+              className={`relative flex flex-col items-center justify-center gap-1.5 px-3 py-3.5 text-center transition-colors cursor-pointer ${
+                operationTab === 'jobs-enquiry'
+                  ? 'bg-blue-50/40 dark:bg-blue-500/[0.06] text-blue-600 dark:text-blue-400'
+                  : 'text-slate-900 dark:text-slate-100 hover:bg-slate-50/80 dark:hover:bg-white/[0.03]'
+              }`}
+            >
+              <Briefcase
+                className={`w-5 h-5 shrink-0 ${
+                  operationTab === 'jobs-enquiry'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-slate-900 dark:text-slate-200'
+                }`}
+              />
+              <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                <span className="text-xs font-bold whitespace-nowrap">
+                  {isHrLead ? 'Job-Related Enquiries' : 'Jobs Enquiry'}
+                </span>
+                <span
+                  className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-bold font-mono ${
+                    operationTab === 'jobs-enquiry'
+                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-300'
+                      : 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-300'
+                  }`}
+                >
+                  {isHrLead ? jobsUnassignedCount : myJobsCount}
+                </span>
+              </div>
+              {operationTab === 'jobs-enquiry' && (
+                <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-blue-600 dark:bg-blue-400" />
+              )}
+            </button>
+
+            {/* 4. Assigned Tasks */}
+            {isAuthorizedToAssign && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOperationTab('assigned-tasks');
+                  setAssignedCurrentPage(1);
+                  setSelectedEnquiryIds([]);
+                  fetchAssignedTasks();
+                }}
+                title="Open Dedicated Assigned Tasks Management Page"
+                className={`relative flex flex-col items-center justify-center gap-1.5 px-3 py-3.5 text-center transition-colors cursor-pointer ${
+                  operationTab === 'assigned-tasks'
+                    ? 'bg-blue-50/40 dark:bg-blue-500/[0.06] text-blue-600 dark:text-blue-400'
+                    : 'text-slate-900 dark:text-slate-100 hover:bg-slate-50/80 dark:hover:bg-white/[0.03]'
+                }`}
+              >
+                <ClipboardList
+                  className={`w-5 h-5 shrink-0 ${
+                    operationTab === 'assigned-tasks'
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-slate-900 dark:text-slate-200'
+                  }`}
+                />
+                <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                  <span className="text-xs font-bold whitespace-nowrap">Assigned Tasks</span>
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-bold font-mono ${
+                      operationTab === 'assigned-tasks'
+                        ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-300'
+                        : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-500/20 dark:text-cyan-300'
+                    }`}
+                  >
+                    {totalAssignedCount}
+                  </span>
+                </div>
+                {operationTab === 'assigned-tasks' && (
+                  <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-blue-600 dark:bg-blue-400" />
+                )}
+              </button>
+            )}
+
+            {/* 5. Task Assign */}
+            {isAuthorizedToAssign && (
+              <button
+                type="button"
+                onClick={() => setIsAssignModalOpen(true)}
+                title="Open Task Assignment Dialog"
+                className={`relative flex flex-col items-center justify-center gap-1.5 px-3 py-3.5 text-center transition-all cursor-pointer ${
+                  isAssignModalOpen
+                    ? 'bg-gradient-to-r from-gold-500 via-amber-500 to-yellow-500 text-navy-950'
+                    : 'bg-gradient-to-r from-amber-400 via-gold-400 to-gold-500 hover:from-amber-500 hover:to-gold-600 text-navy-950'
+                }`}
+              >
+                <UserCheck className="w-5 h-5 shrink-0 text-navy-950" />
+                <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                  <span className="text-xs font-extrabold whitespace-nowrap text-navy-950">Task Assign</span>
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] leading-none font-bold font-mono bg-navy-950 text-gold-400 shadow-xs">
+                    {selectedEnquiryIds.length}
+                  </span>
+                </div>
+                {isAssignModalOpen && (
+                  <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-navy-950" />
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* ROW 2: Task Completion Tracker positioned below the branch-button row (Hidden for HR Lead) */}
@@ -2175,27 +2237,9 @@ export const CrmHrTaskAssignment = () => {
             {/* Modal Header */}
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-navy-800 pb-3">
               <div className="space-y-1">
-                <div className="flex items-center space-x-2">
-                  <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide ${operationTab === 'jobs-enquiry'
-                    ? 'bg-gold-500 text-navy-950 font-black'
-                    : operationTab === 'intl-ops' ? 'bg-blue-600 text-white' : 'bg-emerald-600 text-white'
-                    }`}>
-                    {operationTab === 'jobs-enquiry' ? 'Jobs Enquiry' : 'Flowchart Action'}
-                  </span>
-                  <span className="text-[11px] text-slate-400 font-semibold">
-                    {operationTab === 'jobs-enquiry' ? 'Candidate Applications' : (operationTab === 'intl-ops' ? 'Branch A' : 'Branch B')}
-                  </span>
-                </div>
                 <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
                   Assign to {operationTab === 'jobs-enquiry' ? 'HR Specialist or Recruiter' : (operationTab === 'intl-ops' ? 'International HR Operations' : 'Enquiry HR Operations')}
                 </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {operationTab === 'jobs-enquiry'
-                    ? 'Select an HR Specialist or Recruiter, point out instructions, and click Send / Assign.'
-                    : operationTab === 'intl-ops'
-                      ? 'Show only International HR Operations team members, select an HR member, point out instructions, and click Send / Assign.'
-                      : 'Show only Enquiry HR Operations team members, select an HR member, point out instructions, and click Send / Assign.'}
-                </p>
               </div>
 
               <button
@@ -2210,35 +2254,35 @@ export const CrmHrTaskAssignment = () => {
 
             {/* Selected Enquiry Counter Alert */}
             {selectedEnquiryIds.length === 0 ? (
-              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <AlertCircle className="w-5 h-5 text-amber-500 shrink-0" />
+                  <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                   <div>
                     <p className="font-bold">No enquiries currently selected</p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Select enquiries using table checkboxes, or click below to select all on this page.</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">Select enquiries using table checkboxes, or click below to select all on this page.</p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={handleSelectAllCurrentPage}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-navy-950 font-bold text-xs shrink-0 cursor-pointer shadow-xs transition"
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-navy-950 font-bold text-[11px] shrink-0 cursor-pointer shadow-xs transition"
                 >
                   Select Page ({paginatedEnquiries.length})
                 </button>
               </div>
             ) : (
-              <div className="p-3.5 rounded-2xl bg-gold-500/15 text-gold-700 dark:text-gold-300 border border-gold-500/30 flex items-center justify-between text-xs font-bold">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-gold-500 shrink-0" />
+              <div className="px-3 py-2 rounded-xl bg-gold-500/15 text-gold-700 dark:text-gold-300 border border-gold-500/30 flex items-center justify-between text-[11px] font-bold">
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-gold-500 shrink-0" />
                   <span>Selected for Assignment:</span>
-                  <span className="font-mono text-sm px-2.5 py-0.5 rounded-lg bg-navy-950 text-gold-400 font-extrabold">
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-navy-950 text-gold-400 font-bold">
                     {selectedEnquiryIds.length} {selectedEnquiryIds.length === 1 ? 'enquiry' : 'enquiries'}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedEnquiryIds([])}
-                  className="text-red-500 hover:text-red-600 text-xs font-semibold cursor-pointer underline"
+                  className="text-red-500 hover:text-red-600 text-[11px] font-semibold cursor-pointer underline"
                 >
                   Clear Selection
                 </button>
@@ -2251,9 +2295,6 @@ export const CrmHrTaskAssignment = () => {
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between">
                   <span>Select HR Specialist:</span>
-                  <span className="text-[10px] text-slate-400 font-normal">
-                    ({activeTeamList.length} members in branch)
-                  </span>
                 </label>
                 <select
                   value={selectedMemberId}
@@ -2279,57 +2320,12 @@ export const CrmHrTaskAssignment = () => {
                 </select>
               </div>
 
-              {/* 2. Priority Selection */}
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-900 dark:text-white">
-                  Task Priority Level:
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {['Normal', 'High', 'Urgent'].map((pri) => (
-                    <button
-                      key={pri}
-                      type="button"
-                      onClick={() => setSelectedPriority(pri)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer border ${selectedPriority === pri
-                        ? pri === 'Urgent'
-                          ? 'bg-red-600 text-white border-red-500 shadow-xs'
-                          : pri === 'High'
-                            ? 'bg-amber-500 text-navy-950 border-amber-400 shadow-xs'
-                            : 'bg-blue-600 text-white border-blue-500 shadow-xs'
-                        : 'bg-slate-50 dark:bg-navy-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-navy-800'
-                        }`}
-                    >
-                      {pri}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 3. Due Date Selection (Optional) */}
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between">
-                  <span>Target Due Date:</span>
-                  <span className="text-[10px] text-slate-400 font-normal">Optional deadline for employee</span>
-                </label>
-                <div className="relative">
-                  <Calendar className="w-4 h-4 absolute left-3 top-2.5 text-slate-400 pointer-events-none" />
-                  <input
-                    type="date"
-                    value={selectedDueDate}
-                    onChange={(e) => setSelectedDueDate(e.target.value)}
-                    min={new Date().toISOString().split('T')[0]}
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-gold-500 font-semibold cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              {/* 3. Pointed-out Specific Instructions */}
+              {/* 2. Pointed-out Specific Instructions */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                    <span>📌 Point-out Instructions to HR Specialist:</span>
+                    <span>Instructions to HR Specialist:</span>
                   </label>
-                  <span className="text-[10px] text-gold-600 dark:text-gold-400 font-bold">Point out notes</span>
                 </div>
                 <textarea
                   rows={4}
@@ -2338,66 +2334,6 @@ export const CrmHrTaskAssignment = () => {
                   placeholder="Point out specific instructions for this specialist (e.g. Call candidate today by 3 PM, verify IELTS score, prepare document checklist...)"
                   className="w-full p-2.5 text-xs bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-gold-500 resize-none"
                 />
-
-                {/* Quick presets for Branch A: International HR Operations */}
-                {operationTab === 'intl-ops' && (
-                  <div className="space-y-1 pt-1">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Quick Presets:</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Call on IELTS deadline and prepare university application dossier.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        📞 Call on IELTS Deadline
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Verify attested degree certificates and police clearance certificate.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        📝 Degree &amp; Police Clearance
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Coordinate 1-on-1 Zoom counseling session with senior admissions counselor.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        💻 Zoom Counseling
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Quick presets for Jobs Enquiry */}
-                {operationTab === 'jobs-enquiry' && (
-                  <div className="space-y-1 pt-1">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Quick Presets:</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Verify candidate CV, screening questionnaire, and schedule initial phone screen.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        📞 Phone Screening
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Review expected salary and present candidate dossier to employer hiring desk.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        💼 Employer Submission
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetInstruction('Shortlist candidate and coordinate technical interview round.')}
-                        className="px-2 py-1 rounded text-[10px] bg-slate-100 dark:bg-navy-950 hover:bg-gold-500 hover:text-navy-950 text-slate-700 dark:text-slate-300 transition cursor-pointer border border-slate-200 dark:border-navy-800"
-                      >
-                        📅 Interview Coordination
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* 4. Click Send / Assign */}
@@ -2434,17 +2370,6 @@ export const CrmHrTaskAssignment = () => {
                 </button>
               </div>
             </form>
-
-            {/* Flowchart step indicator (Only for International HR Operations) */}
-            {operationTab === 'intl-ops' && (
-              <div className="pt-2 border-t border-slate-100 dark:border-navy-800/80 text-[11px] text-slate-400 space-y-1">
-                <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold">
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Enquiries assigned &amp; updated in CRM</span>
-                </div>
-                <div>Enquiries are linked to the selected HR specialist with your custom pointed instructions.</div>
-              </div>
-            )}
 
           </div>
         </div>

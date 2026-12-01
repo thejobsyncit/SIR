@@ -2412,6 +2412,17 @@ const initDb = async (db) => {
       FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS candidate_saved_searches (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      userId TEXT,
+      candidateEmail TEXT,
+      name TEXT NOT NULL,
+      criteria TEXT NOT NULL,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS clients (
       id TEXT PRIMARY KEY,
       company TEXT NOT NULL,

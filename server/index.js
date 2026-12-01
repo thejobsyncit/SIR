@@ -3219,6 +3219,112 @@ app.post('/api/candidate/saved-jobs', async (req, res) => {
   }
 });
 
+// GET, CREATE, UPDATE & DELETE Candidate Saved Searches
+app.get('/api/candidate/saved-searches', async (req, res) => {
+  try {
+    const { candidateId } = req.query;
+    if (!candidateId) {
+      return res.status(400).json({ success: false, message: 'Candidate ID is required' });
+    }
+    const db = await getDb();
+    const rows = await db.all(
+      'SELECT * FROM candidate_saved_searches WHERE candidateId = ? OR candidateEmail = ? ORDER BY createdAt DESC',
+      [candidateId, candidateId]
+    );
+    res.json({ success: true, data: rows });
+  } catch (error) {
+    console.error('Failed to fetch saved searches:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+app.post('/api/candidate/saved-searches', async (req, res) => {
+  try {
+    const { candidateId, userId, candidateEmail, name, criteria } = req.body;
+    const cleanName = String(name || '').trim();
+    if (!candidateId || !cleanName) {
+      return res.status(400).json({ success: false, message: 'Candidate ID and search name are required' });
+    }
+    const db = await getDb();
+    const existing = await db.get(
+      'SELECT id FROM candidate_saved_searches WHERE candidateId = ? AND LOWER(TRIM(name)) = LOWER(?)',
+      [candidateId, cleanName]
+    );
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: `A saved search named "${cleanName}" already exists. Please choose a different name.`
+      });
+    }
+    const id = `srch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const criteriaStr = typeof criteria === 'string' ? criteria : JSON.stringify(criteria || {});
+    const now = new Date().toISOString();
+    await db.run(
+      'INSERT INTO candidate_saved_searches (id, candidateId, userId, candidateEmail, name, criteria, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, candidateId, userId || '', candidateEmail || '', cleanName, criteriaStr, now, now]
+    );
+    const created = await db.get('SELECT * FROM candidate_saved_searches WHERE id = ?', [id]);
+    res.status(201).json({ success: true, data: created });
+  } catch (error) {
+    console.error('Failed to save search:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+app.put('/api/candidate/saved-searches/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, candidateId } = req.body;
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'Search name is required' });
+    }
+    const db = await getDb();
+    const existing = await db.get('SELECT * FROM candidate_saved_searches WHERE id = ?', [id]);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Saved search not found' });
+    }
+    const ownerId = candidateId || existing.candidateId;
+    const duplicate = await db.get(
+      'SELECT id FROM candidate_saved_searches WHERE candidateId = ? AND LOWER(TRIM(name)) = LOWER(?) AND id != ?',
+      [ownerId, cleanName, id]
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `A saved search named "${cleanName}" already exists. Please choose a different name.`
+      });
+    }
+    const now = new Date().toISOString();
+    await db.run(
+      'UPDATE candidate_saved_searches SET name = ?, updatedAt = ? WHERE id = ?',
+      [cleanName, now, id]
+    );
+    const updated = await db.get('SELECT * FROM candidate_saved_searches WHERE id = ?', [id]);
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('Failed to update saved search:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+app.delete('/api/candidate/saved-searches/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { candidateId } = req.query;
+    const db = await getDb();
+    if (candidateId) {
+      await db.run('DELETE FROM candidate_saved_searches WHERE id = ? AND (candidateId = ? OR candidateEmail = ?)', [id, candidateId, candidateId]);
+    } else {
+      await db.run('DELETE FROM candidate_saved_searches WHERE id = ?', [id]);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Failed to delete saved search:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
 // GET Candidate Notifications
 app.get('/api/candidate/notifications', async (req, res) => {
   try {
