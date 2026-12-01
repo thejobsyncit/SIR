@@ -296,11 +296,16 @@ export const CrmHrInterviewAssign = () => {
     }
   };
 
+  const pendingPlacementList = useMemo(
+    () => placementReadyList.filter((c) => !String(c.assignedCoordinatorId || '').trim() && !String(c.assignedCoordinatorName || '').trim()),
+    [placementReadyList]
+  );
+
   const activeSource =
     viewTab === 'pending'
       ? pendingList
       : viewTab === 'placement'
-      ? placementReadyList
+      ? pendingPlacementList
       : assignedList;
 
   const filteredRows = useMemo(() => {
@@ -385,7 +390,7 @@ export const CrmHrInterviewAssign = () => {
           className="p-4 rounded-2xl bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/50 cursor-pointer hover:border-purple-400 transition"
         >
           <div className="text-[11px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300">Completed — Assign to Placement</div>
-          <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{placementReadyList.length}</div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{pendingPlacementList.length}</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Interview finished • Route to Placement Dashboard</div>
         </div>
         <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/50">
@@ -461,7 +466,7 @@ export const CrmHrInterviewAssign = () => {
               }`}
             >
               <Award className="w-3.5 h-3.5" />
-              <span>Completed — Assign Placement ({placementReadyList.length})</span>
+              <span>Completed — Assign Placement ({pendingPlacementList.length})</span>
             </button>
           </div>
 
