@@ -353,6 +353,7 @@ const CrmAppContent = () => {
       // Interview Management
       case 'interview-management':
       case 'int-overview':
+        return <CrmInterviewManagement initialTab="overview" />;
       case 'int-assigned':
         return <CrmInterviewManagement initialTab="queue" />;
       case 'int-schedule':

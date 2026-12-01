@@ -7,7 +7,8 @@ import {
   ensureVisaVerificationTables,
   getRequiredChecklistTemplate,
   listVisaCases,
-  getCandidateVisaVerificationBundle
+  getCandidateVisaVerificationBundle,
+  syncVisaClearanceToPipeline
 } from '../services/visaVerificationService.js';
 
 const makeId = (prefix) => `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -319,7 +320,14 @@ export const registerVisaVerificationRoutes = (app, { getDb, getClientIp, logAud
       }
 
       const updated = await db.get('SELECT * FROM visa_verification_cases WHERE id = ?', [caseId]);
-      res.json({ success: true, caseRecord: updated });
+      const placementSync = await syncVisaClearanceToPipeline(db, {
+        candidateKey: existing.candidateKey,
+        candidateId: existing.candidateId,
+        candidateEmail: existing.candidateEmail,
+        actorName: staff.name,
+        actorRole: staff.role
+      }).catch(() => null);
+      res.json({ success: true, caseRecord: updated, placementClearance: placementSync });
     } catch (err) {
       console.error('[VisaVerification] update case error:', err);
       res.status(500).json({ success: false, message: 'Failed to update visa case assessment.' });
@@ -476,7 +484,13 @@ export const registerVisaVerificationRoutes = (app, { getDb, getClientIp, logAud
         `SELECT id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, mimeType, fileSize, submittedAt, verificationStatus, reviewerId, reviewerName, remarks, missingOrCorrectionNote, reviewedAt FROM visa_case_documents WHERE id = ?`,
         [docId]
       );
-      res.json({ success: true, document: updatedDoc, caseDocumentStatus: nextCaseDocStatus });
+      const placementSync = await syncVisaClearanceToPipeline(db, {
+        candidateKey: doc.candidateKey,
+        candidateId: doc.candidateKey,
+        actorName: staff.name,
+        actorRole: staff.role
+      }).catch(() => null);
+      res.json({ success: true, document: updatedDoc, caseDocumentStatus: nextCaseDocStatus, placementClearance: placementSync });
     } catch (err) {
       console.error('[VisaVerification] review document error:', err);
       res.status(500).json({ success: false, message: 'Failed to review document.' });
@@ -573,7 +587,13 @@ export const registerVisaVerificationRoutes = (app, { getDb, getClientIp, logAud
       );
 
       const updated = await db.get('SELECT * FROM visa_case_bgv_records WHERE id = ?', [bgvId]);
-      res.json({ success: true, bgvRecord: updated });
+      const placementSync = await syncVisaClearanceToPipeline(db, {
+        candidateKey: existing.candidateKey,
+        candidateId: existing.candidateKey,
+        actorName: staff.name,
+        actorRole: staff.role
+      }).catch(() => null);
+      res.json({ success: true, bgvRecord: updated, placementClearance: placementSync });
     } catch (err) {
       res.status(500).json({ success: false, message: 'Failed to update BGV record.' });
     }

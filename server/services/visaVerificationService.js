@@ -489,3 +489,333 @@ export const getCandidateVisaVerificationBundle = async (db, candidateKey, candi
   };
 };
 
+const normStr = (v) => String(v || '').trim().toLowerCase();
+
+/**
+ * Compute whether a selected candidate has passed Document, BGV & Visa Verification
+ * before being allowed to move into Placement / Company Submissions / Offers.
+ */
+export const computePlacementClearanceFromRecords = ({
+  candidateId = '',
+  candidateEmail = '',
+  isDomestic = false,
+  cases = [],
+  docs = [],
+  bgvs = [],
+  candVerifs = [],
+  pipelineRow = null
+}) => {
+  const email = normStr(candidateEmail);
+  const cid = String(candidateId || '').trim();
+
+  const matchesCand = (row, idFields = ['candidateId', 'candidateKey']) => {
+    if (!row) return false;
+    for (const f of idFields) {
+      if (cid && row[f] && String(row[f]).trim() === cid) return true;
+    }
+    if (email && row.candidateEmail && normStr(row.candidateEmail) === email) return true;
+    return false;
+  };
+
+  const matchedCases = (cases || []).filter((c) => matchesCand(c, ['candidateId', 'candidateKey', 'enquiryId']));
+  const matchedDocs = (docs || []).filter((d) => matchesCand(d, ['candidateKey', 'candidateId', 'enquiryId']));
+  const matchedBgvs = (bgvs || []).filter((b) => matchesCand(b, ['candidateKey', 'candidateId', 'enquiryId']));
+  const matchedVerifs = (candVerifs || []).filter((v) => matchesCand(v, ['candidateId', 'caseId']));
+
+  const latestCase = matchedCases[0] || null;
+  const latestVerif = matchedVerifs[0] || null;
+
+  const rejectedDoc = matchedDocs.find((d) => normStr(d.verificationStatus).includes('reject') || normStr(d.verificationStatus).includes('correction'));
+  const flaggedBgv = matchedBgvs.find((b) => normStr(b.status).includes('flag') || normStr(b.status).includes('reject'));
+  const rejectedCase = latestCase && ['ineligible', 'officially rejected'].includes(normStr(latestCase.caseStatus));
+  const rejectedOfficial = latestCase && ['ineligible', 'officially rejected'].includes(normStr(latestCase.officialDecision));
+  const rejectedElig = latestCase && normStr(latestCase.eligibilityStatus) === 'ineligible';
+
+  const docsVerifiedByCase = latestCase && normStr(latestCase.documentStatus) === 'verified';
+  const docsVerifiedByFiles = matchedDocs.length > 0 && matchedDocs.every((d) => normStr(d.verificationStatus) === 'verified');
+  const docsVerifiedByVerif = latestVerif && ['verified', 'completed', 'approved'].includes(normStr(latestVerif.overallStatus));
+  const docCleared = !rejectedDoc && Boolean(docsVerifiedByCase || docsVerifiedByFiles || docsVerifiedByVerif);
+
+  const bgvPending = matchedBgvs.find((b) => ['pending', 'in progress'].includes(normStr(b.status)));
+  const bgvCleared =
+    !flaggedBgv &&
+    !bgvPending &&
+    (matchedBgvs.length > 0 ? matchedBgvs.some((b) => normStr(b.status) === 'verified') : docCleared);
+
+  let visaCleared = false;
+  let visaStatus = latestCase?.caseStatus || (isDomestic ? 'Not Required' : 'Pending Assessment');
+  if (isDomestic) {
+    visaCleared = !rejectedCase && !rejectedOfficial && !rejectedElig;
+    if (!latestCase) visaStatus = 'Not Required (Domestic)';
+  } else {
+    const cStat = normStr(latestCase?.caseStatus);
+    const eStat = normStr(latestCase?.eligibilityStatus);
+    const oStat = normStr(latestCase?.officialDecision);
+    visaCleared =
+      Boolean(latestCase) &&
+      !rejectedCase &&
+      !rejectedOfficial &&
+      !rejectedElig &&
+      (['eligible', 'officially approved', 'not required'].includes(cStat) ||
+        eStat === 'eligible' ||
+        oStat === 'officially approved');
+  }
+
+  const blockers = [];
+  if (rejectedDoc) blockers.push(`Document rejected/needs correction (${rejectedDoc.docName})`);
+  else if (!docCleared) blockers.push('Document verification pending in Visa & Verification');
+
+  if (flaggedBgv) blockers.push(`BGV flagged discrepancy (${flaggedBgv.checkType || 'Background Check'})`);
+  else if (bgvPending) blockers.push(`BGV check ${bgvPending.status} (${bgvPending.checkType || 'Background Check'})`);
+  else if (!bgvCleared) blockers.push('Background verification pending');
+
+  if (rejectedCase || rejectedOfficial || rejectedElig) blockers.push('Visa eligibility marked Ineligible / Rejected');
+  else if (!visaCleared) blockers.push('Visa eligibility / approval pending');
+
+  const clearedForPlacement = blockers.length === 0;
+  const docStatus = rejectedDoc
+    ? 'Action Required'
+    : docCleared
+    ? 'Verified'
+    : latestCase?.documentStatus || (matchedDocs.length > 0 ? 'Under Review' : 'Pending');
+  const bgvStatus = flaggedBgv
+    ? 'Flagged Discrepancy'
+    : bgvPending
+    ? bgvPending.status
+    : bgvCleared
+    ? 'Verified'
+    : 'Pending';
+
+  const statusLabel = clearedForPlacement
+    ? 'Verified & Cleared for Placement'
+    : blockers.some((b) => /reject|flag|ineligible/i.test(b))
+    ? 'Verification Action Required'
+    : 'Pending Visa & Verification';
+
+  return {
+    clearedForPlacement,
+    statusLabel,
+    docCleared,
+    bgvCleared,
+    visaCleared,
+    docStatus,
+    bgvStatus,
+    visaStatus,
+    caseId: latestCase?.id || null,
+    pipelineStage: pipelineRow?.pipelineStage || '',
+    blockers
+  };
+};
+
+export const evaluateCandidatePlacementClearance = async (db, { candidateId, candidateEmail = '', isDomestic = null }) => {
+  await ensureVisaVerificationTables(db);
+  await Promise.all([
+    db.refreshTable?.('visa_verification_cases', 0),
+    db.refreshTable?.('visa_case_documents', 0),
+    db.refreshTable?.('visa_case_bgv_records', 0),
+    db.refreshTable?.('candidate_verifications', 0),
+    db.refreshTable?.('recruitment_pipeline_records', 0)
+  ]);
+
+  const [cases, docs, bgvs, candVerifs, pipelineRow] = await Promise.all([
+    db.all(`SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC`).catch(() => []),
+    db.all(`SELECT id, caseId, candidateKey, enquiryId, docName, docType, verificationStatus, remarks FROM visa_case_documents ORDER BY submittedAt DESC`).catch(() => []),
+    db.all(`SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC`).catch(() => []),
+    db.all(`SELECT * FROM candidate_verifications ORDER BY updatedAt DESC`).catch(() => []),
+    candidateId
+      ? db.get(`SELECT * FROM recruitment_pipeline_records WHERE candidateId = ? LIMIT 1`, [candidateId]).catch(() => null)
+      : null
+  ]);
+
+  let resolvedEmail = candidateEmail;
+  let resolvedDomestic = isDomestic;
+  if (pipelineRow && (resolvedDomestic === null || resolvedDomestic === undefined)) {
+    const loc = String(pipelineRow.jobLocation || pipelineRow.jobCategory || '');
+    resolvedDomestic = /india|domestic|chennai|mumbai|bangalore|delhi|hyderabad/i.test(loc);
+  }
+  if (!resolvedEmail && candidateId) {
+    const cand = await db.get(`SELECT email FROM candidates WHERE id = ? LIMIT 1`, [candidateId]).catch(() => null);
+    if (cand?.email) resolvedEmail = cand.email;
+  }
+
+  return computePlacementClearanceFromRecords({
+    candidateId,
+    candidateEmail: resolvedEmail,
+    isDomestic: Boolean(resolvedDomestic),
+    cases,
+    docs,
+    bgvs,
+    candVerifs,
+    pipelineRow
+  });
+};
+
+/**
+ * Automatically creates a Visa & Verification case when a candidate passes Interview (Selected)
+ * if one does not already exist for that candidate.
+ */
+export const ensureSelectedCandidateVisaCase = async (
+  db,
+  {
+    candidateId,
+    candidateName = '',
+    candidateEmail = '',
+    candidatePhone = '',
+    jobTitle = '',
+    jobLocation = '',
+    isDomestic = false,
+    actor = {}
+  }
+) => {
+  await ensureVisaVerificationTables(db);
+  await db.refreshTable?.('visa_verification_cases', 0);
+
+  const email = normStr(candidateEmail);
+  const existingCases = await db.all(`SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC`).catch(() => []);
+  const matched = (existingCases || []).find(
+    (c) =>
+      (candidateId && (c.candidateId === candidateId || c.candidateKey === candidateId || c.enquiryId === candidateId)) ||
+      (email && c.candidateEmail && normStr(c.candidateEmail) === email)
+  );
+  if (matched) return matched;
+
+  const destinationCountry = isDomestic ? 'India (Domestic)' : (jobLocation || extractCountryFromText(jobTitle) || 'UAE (Dubai)');
+  const visaCategory = isDomestic ? 'Domestic Verification' : 'Work Permit / Employment Visa';
+  const caseId = makeId('VVC');
+  const checklist = getRequiredChecklistTemplate(destinationCountry, visaCategory);
+  const now = new Date().toISOString();
+
+  await db.run(
+    `INSERT INTO visa_verification_cases (
+      id, candidateKey, candidateId, candidateName, candidateEmail, candidatePhone,
+      enquiryId, applicationId, serviceId, serviceType, destinationCountry, visaCategory, purpose,
+      assignedEmployeeId, assignedEmployeeName, visaRequired, requirementStatus, documentStatus,
+      eligibilityStatus, caseStatus, assessmentNotes, requiredDocsJson, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'interview-selected', ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?)`,
+    [
+      caseId,
+      candidateId,
+      candidateId,
+      candidateName || candidateId,
+      candidateEmail || '',
+      candidatePhone || '',
+      candidateId,
+      isDomestic ? 'Domestic Placement Verification' : 'International Placement & Visa Verification',
+      destinationCountry,
+      visaCategory,
+      `Selected in interview for ${jobTitle || 'Role'} — Pre-Placement Verification`,
+      actor.employeeId || '',
+      actor.employeeName || 'Interviewer',
+      isDomestic ? 0 : 1,
+      isDomestic ? 'Not Required' : 'Needs Assessment',
+      isDomestic ? 'Not Required' : 'Eligibility Assessment Pending',
+      isDomestic ? 'Pending Documents' : 'Needs Assessment',
+      `Auto-routed after Interviewer marked Selected (${jobTitle || 'Role'}). Verify documents, BGV & visa eligibility before moving to Placement.`,
+      JSON.stringify(checklist),
+      now,
+      now
+    ]
+  );
+
+  await db.run(
+    `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole)
+     VALUES (?, ?, ?, ?, 'VISA_CASE_CREATED', ?, ?, ?, ?)`,
+    [
+      makeId('VVA'),
+      caseId,
+      candidateId,
+      candidateId,
+      `Interview Selected — Auto-created Visa & Verification case for ${destinationCountry} prior to Placement.`,
+      actor.employeeId || '',
+      actor.employeeName || 'System',
+      actor.employeeRole || 'Interviewer'
+    ]
+  ).catch(() => {});
+
+  return await db.get(`SELECT * FROM visa_verification_cases WHERE id = ?`, [caseId]);
+};
+
+/**
+ * Synchronize Visa & Verification clearance back to recruitment_pipeline_records so
+ * candidates move into Placement Coordinator ('Selection Confirmed') once all checks pass.
+ */
+export const syncVisaClearanceToPipeline = async (db, { candidateKey = '', candidateId = '', candidateEmail = '', actorName = 'Verification Team', actorRole = 'HR Operations' }) => {
+  await db.refreshTable?.('recruitment_pipeline_records', 0);
+  const targetIds = [candidateId, candidateKey].filter(Boolean);
+  let pipeline = null;
+  for (const tid of targetIds) {
+    pipeline = await db.get(`SELECT * FROM recruitment_pipeline_records WHERE candidateId = ? LIMIT 1`, [tid]).catch(() => null);
+    if (pipeline) break;
+  }
+  if (!pipeline && candidateEmail) {
+    const cand = await db.get(`SELECT id FROM candidates WHERE LOWER(email) = LOWER(?) LIMIT 1`, [candidateEmail]).catch(() => null);
+    if (cand?.id) {
+      pipeline = await db.get(`SELECT * FROM recruitment_pipeline_records WHERE candidateId = ? LIMIT 1`, [cand.id]).catch(() => null);
+    }
+  }
+  if (!pipeline) return null;
+
+  const isSelected = normStr(pipeline.latestInterviewResult) === 'selected';
+  if (!isSelected) return null;
+
+  const clearance = await evaluateCandidatePlacementClearance(db, {
+    candidateId: pipeline.candidateId,
+    candidateEmail
+  });
+
+  const now = new Date().toISOString();
+  const stageNorm = normStr(pipeline.pipelineStage);
+  const isWaitingForVisa = stageNorm.includes('visa') || stageNorm.includes('verification') || stageNorm === 'selection confirmed' || stageNorm === 'interview selected';
+
+  if (clearance.clearedForPlacement && isWaitingForVisa && pipeline.pipelineStage !== 'Selection Confirmed') {
+    await db.run(
+      `UPDATE recruitment_pipeline_records
+       SET docVerificationStatus = 'Verified', pipelineStage = 'Selection Confirmed', finalPlacementStatus = 'Selection Confirmed', updatedAt = ?
+       WHERE candidateId = ?`,
+      [now, pipeline.candidateId]
+    );
+    clearance.pipelineStage = 'Selection Confirmed';
+
+    const cand = await db.get(`SELECT name FROM candidates WHERE id = ? LIMIT 1`, [pipeline.candidateId]).catch(() => null);
+    const actId = `ACT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const notifId = `NTF-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO recruitment_activity_logs (id, candidateId, candidateName, employeeName, employeeRole, action, previousStatus, newStatus, remarks, createdAt)
+       VALUES (?, ?, ?, ?, ?, 'Visa & Verification Cleared — Moved to Placement', ?, 'Selection Confirmed', ?, ?)`,
+      [
+        actId,
+        pipeline.candidateId,
+        cand?.name || pipeline.candidateId,
+        actorName,
+        actorRole,
+        pipeline.pipelineStage,
+        `Documents (${clearance.docStatus}), BGV (${clearance.bgvStatus}) & Visa (${clearance.visaStatus}) verified — ready for Placement Coordinator.`,
+        now
+      ]
+    ).catch(() => {});
+    await db.run(
+      `INSERT INTO recruitment_notifications (id, candidateId, candidateName, targetRole, title, message, type, isRead, createdAt)
+       VALUES (?, ?, ?, 'Placement Coordinator', ?, ?, 'workflow', 0, ?)`,
+      [
+        notifId,
+        pipeline.candidateId,
+        cand?.name || pipeline.candidateId,
+        'Visa & Verification Cleared — Ready for Placement',
+        `${cand?.name || pipeline.candidateId} passed Visa & Verification and moved to Placement Coordinator.`,
+        now
+      ]
+    ).catch(() => {});
+  } else if (!clearance.clearedForPlacement && stageNorm === 'selection confirmed') {
+    await db.run(
+      `UPDATE recruitment_pipeline_records
+       SET pipelineStage = 'Visa & Verification Pending', finalPlacementStatus = 'Visa & Verification Pending', updatedAt = ?
+       WHERE candidateId = ?`,
+      [now, pipeline.candidateId]
+    );
+    clearance.pipelineStage = 'Visa & Verification Pending';
+  }
+
+  return clearance;
+};
+
+

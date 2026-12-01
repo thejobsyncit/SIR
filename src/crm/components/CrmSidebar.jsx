@@ -170,7 +170,7 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
         { id: 'vacancies', label: 'Job & Vacancy Management', icon: Briefcase },
         { id: 'interview-management', label: 'Interview Management', icon: CalendarCheck },
         { id: 'placement-coordinator', label: 'Placement Coordinator', icon: Award },
-        { id: 'pipeline', label: 'Recruitment Pipeline', icon: GitMerge }
+        { id: 'pipeline', label: 'Team Work & Pipeline', icon: GitMerge }
       ]
     },
     {

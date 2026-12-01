@@ -38,6 +38,58 @@ const WORK_PERIOD_LABELS = [
   { id: 'overall', label: 'Overall' }
 ];
 
+const getCategoryBadgeClass = (category) => {
+  const c = String(category || '').toLowerCase();
+  if (c.includes('task assigned') || c.includes('task handled')) return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/20';
+  if (c.includes('recruitment') || c.includes('pipeline')) return 'bg-amber-500/15 text-amber-800 dark:text-gold-300 border border-amber-500/25';
+  if (c.includes('interview')) return 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/20';
+  if (c.includes('placement') || c.includes('submission') || c.includes('offer')) return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20';
+  if (c.includes('approval') || c.includes('shift') || c.includes('attendance')) return 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20';
+  if (c.includes('daily work report')) return 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20';
+  if (c.includes('follow-up') || c.includes('verification')) return 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/20';
+  return 'bg-slate-200/80 dark:bg-navy-800 text-slate-700 dark:text-slate-300 border border-slate-300/60 dark:border-navy-700';
+};
+
+const buildRoleWorkHighlights = (member, ps) => {
+  const highlights = [];
+  if (ps.hoursWorkedMinutes > 0 || ps.attendanceDays > 0) {
+    highlights.push(`Logged ${ps.hoursWorkedFormatted || '0h 00m'} across ${ps.attendanceDays || 0} attendance day(s)`);
+  }
+  if ((ps.tasksAssignedCount || 0) > 0) {
+    highlights.push(`Assigned ${ps.tasksAssignedCount} HR task(s)`);
+  }
+  if ((ps.tasksExecutedCount || 0) > 0) {
+    highlights.push(`Handled ${ps.tasksExecutedCount} assigned enquiry/task(s) (${ps.tasksCompleted || 0} completed)`);
+  } else if ((ps.tasksCompleted || 0) > 0 && (ps.tasksAssignedCount || 0) === 0) {
+    highlights.push(`Completed ${ps.tasksCompleted} of ${ps.tasksTotal || 0} task(s)`);
+  }
+  if ((ps.recruitmentActionsCount || 0) > 0) {
+    highlights.push(`Performed ${ps.recruitmentActionsCount} pipeline/interview handoff(s)`);
+  }
+  if ((ps.approvalsCount || 0) > 0) {
+    highlights.push(`Processed ${ps.approvalsCount} approval/shift action(s)`);
+  }
+  if ((ps.interviewsCount || 0) > 0) {
+    highlights.push(`Handled ${ps.interviewsCount} interview(s) (${ps.evaluatedInterviews || 0} evaluated)`);
+  }
+  if ((ps.submissionsCount || 0) + (ps.offersCount || 0) > 0 || (ps.placedCount || 0) > 0) {
+    highlights.push(`Coordinated ${ps.submissionsCount || 0} company submission(s), ${ps.offersCount || 0} offer(s), ${ps.placedCount || 0} placed`);
+  }
+  if ((ps.followUpsCount || 0) + (ps.verificationsCount || 0) > 0) {
+    highlights.push(`Logged ${ps.followUpsCount || 0} follow-up(s) & ${ps.verificationsCount || 0} verification(s)`);
+  }
+  if ((ps.announcementsCount || 0) > 0) {
+    highlights.push(`Published ${ps.announcementsCount} company announcement(s)`);
+  }
+  if ((ps.dailyReportsCount || 0) > 0) {
+    highlights.push(`Submitted ${ps.dailyReportsCount} EOD work report(s)`);
+  }
+  if (highlights.length === 0) {
+    highlights.push(`No dashboard work entries recorded yet for ${member.name} in this period.`);
+  }
+  return highlights;
+};
+
 export const CrmPipeline = () => {
   const { candidates, updateCandidateStage, isSuperAdmin, deleteCandidate, crmToken, currentRole, user } = useCrm();
   const [searchTerm, setSearchTerm] = useState('');
@@ -180,9 +232,9 @@ export const CrmPipeline = () => {
       <ScrollReveal>
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-gradient-to-r dark:from-[#0f1c3f] dark:via-[#0a132b] dark:to-[#060a17] p-6 rounded-3xl border border-slate-200 dark:border-gold-500/40 shadow-sm border-l-4 border-l-gold-500">
         <div>
-          <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-1 rounded uppercase tracking-wider">Kanban Recruitment Workflow</span>
-          <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1">18-Stage Enterprise Recruitment Pipeline</h1>
-          <p className="text-slate-600 dark:text-slate-300">Track candidates seamlessly from Lead to Joined & Deployment status.</p>
+          <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-1 rounded uppercase tracking-wider">Role Work Monitor &amp; Pipeline</span>
+          <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1">Team Work &amp; Recruitment Pipeline</h1>
+          <p className="text-slate-600 dark:text-slate-300">Inspect what every employee across all roles has done on their dashboard (Day / Week / Month / Overall) and manage candidates across all 18 stages.</p>
         </div>
 
         <div className="flex items-center space-x-2 text-xs font-bold">
@@ -859,14 +911,38 @@ export const CrmPipeline = () => {
               })}
             </div>
 
-            {/* Selected Period Deep Metrics Bar */}
+            {/* Plain-English "What They Did On Their Dashboard" Summary */}
+            <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-50/90 to-slate-50 dark:from-navy-900/90 dark:to-[#070e20] border border-amber-300/70 dark:border-gold-500/30 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-gold-400 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" />
+                  Dashboard Work Summary ({WORK_PERIOD_LABELS.find((p) => p.id === workPeriod)?.label}) — {viewRecruiterModal.role}
+                </span>
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  {ps.totalActions || 0} Total Recorded Actions • {ps.hoursWorkedFormatted || '0h 00m'} Worked
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {buildRoleWorkHighlights(viewRecruiterModal, ps).map((hl, i) => (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px] font-semibold text-slate-800 dark:text-slate-200 shadow-2xs"
+                  >
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                    <span>{hl}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Selected Period Deep Metrics Bar (Role-Aware & Progress Highlighted) */}
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-100 dark:bg-[#060b18] p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-center">
               <div>
-                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Actions Logged</p>
+                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Total Work Done</p>
                 <p className="font-bold text-sm text-gold-600 dark:text-gold-400">{ps.totalActions || 0}</p>
               </div>
               <div>
-                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Hours & Attendance</p>
+                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Hours Worked</p>
                 <p className="font-bold text-sm text-cyan-600 dark:text-cyan-400 font-mono">
                   {ps.hoursWorkedFormatted || '0h 00m'} <span className="text-[10px] font-sans text-slate-500">({ps.attendanceDays || 0}d)</span>
                 </p>
@@ -878,19 +954,19 @@ export const CrmPipeline = () => {
                 </p>
               </div>
               <div>
-                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Interviews</p>
+                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Approvals / Shifts</p>
+                <p className="font-bold text-sm text-amber-600 dark:text-amber-400">
+                  {ps.approvalsCount || 0}
+                </p>
+              </div>
+              <div>
+                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Interviews / Placed</p>
                 <p className="font-bold text-sm text-purple-600 dark:text-purple-400">
-                  {ps.evaluatedInterviews || 0} / {ps.interviewsCount || 0}
+                  {ps.evaluatedInterviews || 0}/{ps.interviewsCount || 0} • <span className="text-emerald-600 dark:text-emerald-400">{ps.placedCount || 0}</span>
                 </p>
               </div>
               <div>
-                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Placements</p>
-                <p className="font-bold text-sm text-emerald-600 dark:text-emerald-400">
-                  {(ps.submissionsCount || 0) + (ps.offersCount || 0)} ({ps.placedCount || 0} Placed)
-                </p>
-              </div>
-              <div>
-                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Verif / EOD</p>
+                <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">Follow-Ups / EOD</p>
                 <p className="font-bold text-sm text-slate-800 dark:text-slate-200">
                   {(ps.verificationsCount || 0) + (ps.followUpsCount || 0)} / {ps.dailyReportsCount || 0}
                 </p>
@@ -986,7 +1062,7 @@ export const CrmPipeline = () => {
                     <div key={item.id} className="p-3 bg-slate-50 dark:bg-[#070e20] border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-2 py-0.5 rounded bg-gold-500/15 text-gold-700 dark:text-gold-300 text-[9px] font-extrabold uppercase">
+                          <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold uppercase ${getCategoryBadgeClass(item.category)}`}>
                             {item.category}
                           </span>
                           <span className="font-bold text-slate-900 dark:text-white">{item.title}</span>
