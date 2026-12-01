@@ -168,7 +168,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         body: JSON.stringify({
           targetRole: currentRole || 'Interviewer',
           targetEmail: user?.email || currentEmployee?.email,
-          employeeId: currentEmployee?.employeeId || user?.employeeId || user?.id
+          employeeId: currentEmployee?.employeeId || user?.employeeId || currentEmployee?.id
         })
       });
       const json = await res.json().catch(() => ({}));
@@ -248,13 +248,35 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
 
   useEffect(() => {
     const handleSync = () => loadData(true);
+    const onStorage = (e) => {
+      if (e.key === 'sir_interview_queue_updated_at') handleSync();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') handleSync();
+    };
     window.addEventListener('focus', handleSync);
     window.addEventListener('sir-interview-queue-updated', handleSync);
-    const timer = setInterval(handleSync, 12000);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    let bc = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('sir_interview_queue');
+        bc.onmessage = handleSync;
+      } catch (_) { }
+    }
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 45000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', handleSync);
       window.removeEventListener('sir-interview-queue-updated', handleSync);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+      try { bc?.close(); } catch (_) { }
     };
   }, [loadData]);
 
@@ -755,13 +777,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
               <div className="py-10 text-center text-slate-500 font-bold">Loading assigned interviews from database...</div>
             ) : filteredCandidates.length === 0 ? (
               <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
-                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">
-                  {activeTab === 'evaluations'
-                    ? 'No Pending Evaluations Right Now'
-                    : activeTab === 'history'
-                    ? 'No Completed Interview Evaluations Yet'
-                    : 'No Assigned Interviews Found'}
-                </p>
+                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">No HR-Approved Candidates in Queue</p>
                 <p className="text-slate-500 dark:text-slate-400">
                   {isInterviewerOnly
                     ? 'Only interviews explicitly assigned to your Interviewer account appear here.'
@@ -879,13 +895,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                               )}
                               <button
                                 type="button"
-                                onClick={() => openEvaluateModal(c, latestRound)}
-                                className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer ${
-                                  roundEvaluated
-                                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                    : 'bg-gold-500 text-navy-950 hover:opacity-90'
-                                }`}
-                                title={roundEvaluated ? 'View / Update Evaluation' : 'Conduct Interview & Submit Evaluation'}
+                                onClick={() => openEvaluateModal(c)}
+                                className="px-2.5 py-1.5 rounded-lg bg-gold-500 text-navy-950 hover:opacity-90 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Start Interview / Submit Evaluation"
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" /> {roundEvaluated ? 'Evaluated' : 'Evaluate'}
                               </button>

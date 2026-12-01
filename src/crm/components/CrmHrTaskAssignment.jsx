@@ -307,7 +307,11 @@ export const CrmHrTaskAssignment = () => {
         bc.onmessage = handleSync;
       } catch (_) {}
     }
-    const timer = setInterval(handleSync, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleSync();
+      }
+    }, 30000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', handleSync);

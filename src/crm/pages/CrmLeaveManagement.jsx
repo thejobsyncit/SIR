@@ -92,10 +92,12 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
 
   useEffect(() => {
     fetchLeavesAndBalances(true);
-    // Live 3-second polling so approvals/rejections or new applications reflect in real time
+    // Gentle 30-second polling only while tab is visible (mutations also refresh immediately)
     const interval = setInterval(() => {
-      fetchLeavesAndBalances(false);
-    }, 3000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchLeavesAndBalances(false);
+      }
+    }, 30000);
     return () => clearInterval(interval);
   }, [fetchLeavesAndBalances]);
 

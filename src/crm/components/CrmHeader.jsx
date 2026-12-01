@@ -385,7 +385,7 @@ export const CrmHeader = ({ collapsed, setCollapsed }) => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         fetchPendingCount();
       }
-    }, 15000);
+    }, 45000);
     return () => {
       isMounted = false;
       window.removeEventListener('late-approvals-updated', handleRefreshEvent);

@@ -46,7 +46,11 @@ export async function fetchSupabaseCandidates() {
   if (!client) return [];
   try {
     const [{ data: cands, error: errC }, { data: users, error: errU }] = await Promise.all([
-      client.from('candidates').select('*').order('createdat', { ascending: false }).limit(200),
+      client
+        .from('candidates')
+        .select('id, name, email, phone, nationality, currentemployer, currentrole, currentsalary, expectedsalary, score, stage, skills, source, passport, aisummary, experience, createdat')
+        .order('createdat', { ascending: false })
+        .limit(200),
       client.from('users').select('id, email, phone, avatar, createdat').eq('role', 'candidate').limit(200)
     ]);
 
@@ -436,7 +440,11 @@ export async function fetchSupabaseApplications() {
   if (!client) return [];
   try {
     const [{ data: apps, error: errA }, { data: cands, error: errC }] = await Promise.all([
-      client.from('candidate_applications').select('*').order('applieddate', { ascending: false }).limit(300),
+      client
+        .from('candidate_applications')
+        .select('id, candidateid, userid, jobid, jobtitle, company, location, applieddate, status, applicantname, applicantemail, applicantphone, createdat')
+        .order('applieddate', { ascending: false })
+        .limit(300),
       client.from('candidates').select('id, name, email, phone, nationality, experience').limit(300)
     ]);
 

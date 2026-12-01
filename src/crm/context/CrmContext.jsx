@@ -860,15 +860,21 @@ export const CrmProvider = ({ children }) => {
     window.addEventListener('candidate-registered', fetchCandidates);
     window.addEventListener('candidate-profile-updated', fetchCandidates);
     window.addEventListener('candidate-deleted', fetchCandidates);
-    const handleFocusSync = () => {
+    let lastFocusSyncAt = 0;
+    const triggerCoalescedSync = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 15000) return;
+      lastFocusSyncAt = now;
       fetchCandidates();
       fetchApplications();
+    };
+    const handleFocusSync = () => {
+      triggerCoalescedSync();
     };
     window.addEventListener('focus', handleFocusSync);
     const handleVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        fetchCandidates();
-        fetchApplications();
+        triggerCoalescedSync();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -883,14 +889,14 @@ export const CrmProvider = ({ children }) => {
     };
     window.addEventListener('storage', handleStorageChange);
 
-    // Event-driven & gentle periodic background sync (every 60s only if tab is visible)
+    // Event-driven & gentle periodic background sync (every 3m only if tab is visible)
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         fetchCandidates();
         fetchApplications();
         fetchLeads();
       }
-    }, 60000);
+    }, 180000);
     return () => {
       clearInterval(interval);
       window.removeEventListener('lead-submitted', handleLeadSubmitted);

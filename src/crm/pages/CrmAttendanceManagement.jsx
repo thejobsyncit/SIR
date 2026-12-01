@@ -254,10 +254,12 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
   // Polling intervals & initial fetch
   useEffect(() => {
     fetchLiveRegister(true);
-    // Real-time automatic polling every 6 seconds to update live punches without requiring page refresh
+    // Poll every 30 seconds only when tab is visible
     const interval = setInterval(() => {
-      fetchLiveRegister(false);
-    }, 6000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchLiveRegister(false);
+      }
+    }, 30000);
     return () => clearInterval(interval);
   }, [selectedDate, effectiveRole]);
 

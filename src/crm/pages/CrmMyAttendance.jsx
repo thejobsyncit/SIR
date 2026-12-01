@@ -297,14 +297,20 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
     currentRole === 'HR_LEAD' ||
     String(currentRole || '').toLowerCase().includes('lead') ||
     String(user?.role || '').toLowerCase().includes('lead');
+  const isHrOps =
+    currentRole === 'HR Operations' ||
+    currentRole === 'HR_OPERATIONS' ||
+    String(currentRole || '').toLowerCase().includes('operations') ||
+    String(user?.role || '').toLowerCase().includes('operations');
+  const hideWorkingHoursTab = isHrLead || isHrOps;
 
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'calendar' | 'hours'
 
   useEffect(() => {
-    if (isHrLead && activeTab === 'hours') {
+    if (hideWorkingHoursTab && activeTab === 'hours') {
       setActiveTab('overview');
     }
-  }, [isHrLead, activeTab]);
+  }, [hideWorkingHoursTab, activeTab]);
   const [selectedMonth, setSelectedMonth] = useState(getInitialMonth);
   const [rangeMode, setRangeMode] = useState('monthly'); // 'weekly' | 'monthly' | 'custom'
   const [customStart, setCustomStart] = useState('');
@@ -979,7 +985,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
         {[
           { id: 'overview', label: 'Attendance History', icon: History },
           { id: 'calendar', label: 'Attendance Calendar', icon: CalendarIcon },
-          ...(!isHrLead ? [{ id: 'hours', label: 'My Working Hours', icon: BarChart3 }] : [])
+          ...(!hideWorkingHoursTab ? [{ id: 'hours', label: 'My Working Hours', icon: BarChart3 }] : [])
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -1410,7 +1416,7 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
       )}
 
       {/* TAB 3: MY WORKING HOURS BREAKDOWN */}
-      {!isHrLead && activeTab === 'hours' && (
+      {!hideWorkingHoursTab && activeTab === 'hours' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-white/10 rounded-2xl p-5 shadow-sm">

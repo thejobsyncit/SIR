@@ -79,7 +79,7 @@ export const ShiftLateArrivalApprovalSection = ({ currentRole = 'Super Admin', c
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         fetchPendingLateApprovals(false);
       }
-    }, 10000);
+    }, 30000);
     return () => clearInterval(interval);
   }, [fetchPendingLateApprovals]);
 
