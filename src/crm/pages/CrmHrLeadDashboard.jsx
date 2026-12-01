@@ -448,6 +448,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
   const [reviewingRegId, setReviewingRegId] = useState('');
 
   const loadHrAttendanceData = async () => {
+    if (readOnlyMode) return;
     let token = crmToken;
     if (!token) {
       try {
@@ -491,8 +492,10 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
   };
 
   useEffect(() => {
-    loadHrAttendanceData();
-  }, [crmToken, currentRole, activeTab]);
+    if (!readOnlyMode) {
+      loadHrAttendanceData();
+    }
+  }, [crmToken, currentRole, activeTab, readOnlyMode]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -1894,7 +1897,9 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
         const [rosterRes, assignmentsRes, lateRes, tasksRes, myShiftsRes] = await Promise.all([
         fetch(`/api/crm/shifts/roster?date=${shiftSelectedDate}`, { cache: 'no-store', headers }),
         fetch('/api/crm/shifts/assignments', { cache: 'no-store', headers }),
-        fetch('/api/crm/shifts/late-approvals', { cache: 'no-store', headers }),
+        !readOnlyMode
+          ? fetch('/api/crm/shifts/late-approvals', { cache: 'no-store', headers })
+          : Promise.resolve(null),
         fetch('/api/hr-operations/tasks', {
           cache: 'no-store',
           headers: {
@@ -2006,7 +2011,7 @@ export const CrmHrLeadDashboard = ({ initialSection, isReadOnly = false }) => {
           setShiftAssignmentsList(asgnJson.assignments);
         }
       }
-      if (lateRes.ok) {
+      if (lateRes && lateRes.ok) {
         const lateJson = await lateRes.json();
         if (lateJson?.success && Array.isArray(lateJson.requests)) {
           setLateApprovalsList(lateJson.requests);
