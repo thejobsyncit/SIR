@@ -241,21 +241,6 @@ export const Home = () => {
                       <span>Service Details</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (setSelectedServiceId) setSelectedServiceId(srv.id);
-                        if (srv.id === 'intl-consult') {
-                          navigateTo('international-consulting');
-                        } else {
-                          setActiveModal('education-enquiry');
-                        }
-                      }}
-                      className="px-3 py-1.5 bg-gold-shimmer text-navy-950 font-bold text-[11px] rounded-lg shadow-sm hover:opacity-95 transition cursor-pointer"
-                    >
-                      Inquire Now
-                    </button>
                   </div>
                 </div>
               );

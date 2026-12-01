@@ -104,6 +104,15 @@ export const EducationEnquiryModal = ({
     preselectedServiceId === 'career-guidance';
 
   useEffect(() => {
+    if (isOpen) {
+      setSubmittedLead(null);
+      setSubmitError(null);
+      setFormErrors({});
+      setPhone(user?.phone || '');
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (preselectedServiceId) {
       setServiceId(preselectedServiceId);
     }

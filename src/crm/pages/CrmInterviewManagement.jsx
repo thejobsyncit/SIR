@@ -107,10 +107,14 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [scopeFilter, setScopeFilter] = useState('all');
+  const [historyFilter, setHistoryFilter] = useState('all'); // 'all' | 'ready' | 'sent'
   const [feedbackBanner, setFeedbackBanner] = useState(null);
 
   // Modals
   const [profileCandidate, setProfileCandidate] = useState(null);
+  const [verifyCheckTarget, setVerifyCheckTarget] = useState(null);
+  const [liveSessionTarget, setLiveSessionTarget] = useState(null);
+  const [liveSessionNotes, setLiveSessionNotes] = useState('');
   const [scheduleCandidate, setScheduleCandidate] = useState(null);
   const [evaluateTarget, setEvaluateTarget] = useState(null);
   const [historyCandidate, setHistoryCandidate] = useState(null);
@@ -349,8 +353,13 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     };
   }, [candidates, allScheduledRounds, todayISO]);
 
+  const activeScheduledRounds = useMemo(
+    () => allScheduledRounds.filter((r) => !r.finalRecommendation && r.status !== 'Completed'),
+    [allScheduledRounds]
+  );
+
   const activeQueueCount = useMemo(
-    () => candidates.filter((c) => !isAssignedToPlacement(c)).length,
+    () => candidates.filter((c) => isCandidatePendingEval(c) && !isAssignedToPlacement(c)).length,
     [candidates]
   );
 
@@ -359,10 +368,35 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     [candidates]
   );
 
+  const allCompletedCount = useMemo(
+    () => candidates.filter((c) => isCandidateCompletedEval(c)).length,
+    [candidates]
+  );
+
   const sentToPlacementCount = useMemo(
     () => candidates.filter((c) => isAssignedToPlacement(c)).length,
     [candidates]
   );
+
+  const completedHistoryCandidates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return candidates.filter((c) => {
+      if (!isCandidateCompletedEval(c)) return false;
+      const inPlacement = isAssignedToPlacement(c);
+      if (historyFilter === 'ready' && inPlacement) return false;
+      if (historyFilter === 'sent' && !inPlacement) return false;
+      const matchesSearch =
+        !q ||
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
+        (c.candidateId || '').toLowerCase().includes(q) ||
+        (c.jobTitle || '').toLowerCase().includes(q) ||
+        (c.companyName || '').toLowerCase().includes(q);
+      const matchesScope = scopeFilter === 'all' || c.domesticOrInternational === scopeFilter;
+      return matchesSearch && matchesScope;
+    });
+  }, [candidates, historyFilter, searchQuery, scopeFilter]);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -377,6 +411,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         return false;
       }
 
+      if (activeTab === 'queue' && statusFilter === 'all' && !isCandidatePendingEval(c)) {
+        return false;
+      }
       if (activeTab === 'evaluations' && !isCandidatePendingEval(c)) {
         return false;
       }
@@ -506,6 +543,12 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     }
   };
 
+  const openLiveSessionModal = (cand, specificRound = null) => {
+    const existingRound = specificRound || getLatestRound(cand);
+    setLiveSessionNotes(existingRound?.interviewerRemarks || '');
+    setLiveSessionTarget({ candidate: cand, round: existingRound });
+  };
+
   const openEvaluateModal = (cand, specificRound = null) => {
     const existingRound = specificRound || getLatestRound(cand);
     const nextRoundNum = (cand.interviewRounds?.length || 0) + 1;
@@ -590,11 +633,13 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         text:
           evalForm.finalRecommendation === 'Selected'
             ? (data.verificationGate?.clearedForPlacement
-                ? `${evaluateTarget.candidate.name} marked Selected & Visa/Documents are verified — Routed directly to Placement Coordinator!`
-                : `${evaluateTarget.candidate.name} marked Selected! Sent to Visa & Verification check before moving to Placement.`)
-            : `Evaluation submitted for ${evaluateTarget.candidate.name} (${evalForm.finalRecommendation}). Visible to Placement Coordinator, HR Operations & Super Admin.`
+                ? `${evaluateTarget.candidate.name} marked Selected & Visa/Documents are verified — Moved to Pending Placement Send!`
+                : `${evaluateTarget.candidate.name} marked Selected! Moved to Pending Placement Send / Visa check.`)
+            : `Evaluation submitted for ${evaluateTarget.candidate.name} (${evalForm.finalRecommendation}). Moved to Completed & History.`
       });
-      await loadData();
+      await loadData(true);
+      setHistoryFilter(evalForm.finalRecommendation === 'Selected' ? 'ready' : 'all');
+      setActiveTab('history');
     } catch {
       const msg = 'Network error while submitting evaluation.';
       setEvalError(msg);
@@ -635,6 +680,9 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         )
       );
       window.dispatchEvent(new Event('sir-interview-queue-updated'));
+      if (activeTab === 'history' && historyFilter === 'ready') {
+        setHistoryFilter('sent');
+      }
       setFeedbackBanner({
         type: 'success',
         showPlacementLink: true,
@@ -679,13 +727,29 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         setPlacementAssignError(data.message || 'Failed to assign candidate to Placement.');
         return;
       }
+      const targetId = placementAssignCandidate.candidateId;
       const candName = placementAssignCandidate.name;
+      setCandidates((prev) =>
+        prev.map((item) =>
+          item.candidateId === targetId
+            ? {
+                ...item,
+                assignedCoordinatorId: data.assignedCoordinatorId || coord?.employeeId || coord?.id || selectedCoordinatorId,
+                assignedCoordinatorName: data.assignedCoordinatorName || coord?.name || 'Placement Coordinator',
+                pipelineStage: data.pipelineStage || item.pipelineStage
+              }
+            : item
+        )
+      );
       setPlacementAssignCandidate(null);
       window.dispatchEvent(new Event('sir-interview-queue-updated'));
+      if (activeTab === 'history' && historyFilter === 'ready') {
+        setHistoryFilter('sent');
+      }
       setFeedbackBanner({
         type: 'success',
         showPlacementLink: true,
-        text: `${candName} assigned to Placement Coordinator ${coord?.name || ''} (${data.pipelineStage || 'Routed'}).`
+        text: `${candName} sent to Placement Coordinator ${coord?.name || ''} and moved to Sent to Placement.`
       });
       await loadData(true);
       if (openDashboardAfter && canJumpToPlacement) {
@@ -737,8 +801,8 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
               { id: 'overview', label: 'Dashboard Overview' },
               { id: 'queue', label: `Assigned Interviews (${activeQueueCount})` },
               { id: 'evaluations', label: `Pending Evaluations (${kpis.pendingEvaluations})` },
-              { id: 'history', label: `Completed (${pendingHandoffHistoryCount})` },
-              { id: 'calendar', label: `Calendar (${allScheduledRounds.length})`, icon: Calendar },
+              { id: 'history', label: `Completed (${allCompletedCount})` },
+              { id: 'calendar', label: `Calendar (${activeScheduledRounds.length})`, icon: Calendar },
               { id: 'notifications', label: `Alerts (${notifications.length})`, icon: Bell }
             ].map((t) => {
               const Icon = t.icon;
@@ -784,33 +848,159 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
           </div>
         )}
 
-        {/* 8 Exact Live DB KPI Cards */}
+        {/* 8 Exact Live DB KPI Cards (Clickable Navigation) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
           {[
-            { label: 'Total Assigned Interviews', value: kpis.totalAssignedInterviews, icon: Users, color: 'text-blue-600 dark:text-blue-400' },
-            { label: 'Interviews Today', value: kpis.interviewsToday, icon: Clock, color: 'text-indigo-600 dark:text-indigo-400' },
-            { label: 'Upcoming Interviews', value: kpis.upcomingInterviews, icon: Calendar, color: 'text-cyan-600 dark:text-cyan-400' },
-            { label: 'Completed Interviews', value: kpis.completedInterviews, icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400' },
-            { label: 'Pending Evaluations', value: kpis.pendingEvaluations, icon: ClipboardCheck, color: 'text-amber-600 dark:text-amber-400' },
-            { label: 'Selected Candidates', value: kpis.selectedCandidates, icon: Award, color: 'text-emerald-700 dark:text-emerald-300' },
-            { label: 'Rejected Candidates', value: kpis.rejectedCandidates, icon: XCircle, color: 'text-rose-600 dark:text-rose-400' },
-            { label: 'Next Round Candidates', value: kpis.nextRoundCandidates, icon: RotateCcw, color: 'text-purple-600 dark:text-purple-400' }
+            { label: 'Total Assigned Interviews', value: kpis.totalAssignedInterviews, icon: Users, color: 'text-blue-600 dark:text-blue-400', onClick: () => { setActiveTab('queue'); setStatusFilter('all'); } },
+            { label: 'Interviews Today', value: kpis.interviewsToday, icon: Clock, color: 'text-indigo-600 dark:text-indigo-400', onClick: () => { setActiveTab('queue'); setStatusFilter('Today'); } },
+            { label: 'Upcoming Interviews', value: kpis.upcomingInterviews, icon: Calendar, color: 'text-cyan-600 dark:text-cyan-400', onClick: () => setActiveTab('calendar') },
+            { label: 'Completed Interviews', value: kpis.completedInterviews, icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400', onClick: () => { setActiveTab('history'); setHistoryFilter('all'); } },
+            { label: 'Pending Evaluations', value: kpis.pendingEvaluations, icon: ClipboardCheck, color: 'text-amber-600 dark:text-amber-400', onClick: () => setActiveTab('evaluations') },
+            { label: 'Selected Candidates', value: kpis.selectedCandidates, icon: Award, color: 'text-emerald-700 dark:text-emerald-300', onClick: () => { setActiveTab('history'); setHistoryFilter('all'); } },
+            { label: 'Rejected Candidates', value: kpis.rejectedCandidates, icon: XCircle, color: 'text-rose-600 dark:text-rose-400', onClick: () => { setActiveTab('history'); setHistoryFilter('all'); } },
+            { label: 'Next Round Candidates', value: kpis.nextRoundCandidates, icon: RotateCcw, color: 'text-purple-600 dark:text-purple-400', onClick: () => setActiveTab('calendar') }
           ].map((k) => {
             const Icon = k.icon;
             return (
-              <div key={k.label} className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 rounded-2xl shadow-sm">
+              <button
+                type="button"
+                key={k.label}
+                onClick={k.onClick}
+                className="text-left bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 hover:border-gold-400 p-4 rounded-2xl shadow-sm transition cursor-pointer"
+              >
                 <div className="flex items-center justify-between gap-1 mb-1">
                   <span className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 leading-tight">{k.label}</span>
                   <Icon className={`w-4 h-4 shrink-0 ${k.color}`} />
                 </div>
                 <p className={`font-serif text-2xl font-bold ${k.color}`}>{k.value}</p>
-              </div>
+              </button>
             );
           })}
         </div>
 
-        {/* TABLE VIEW: Overview / Assigned Interviews / Pending Evaluations / Completed History */}
-        {['overview', 'queue', 'evaluations', 'history'].includes(activeTab) && (
+        {/* TAB 1: INTERVIEWER DASHBOARD OVERVIEW (Distinct Verification & Readiness Hub) */}
+        {activeTab === 'overview' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Panel 1: Match, Resume & Pre-Interview Check */}
+            <div className="lg:col-span-2 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
+                    Candidate Match, Resume &amp; Verification Readiness
+                  </h3>
+                  <p className="text-slate-500 dark:text-slate-400">
+                    Check job skill fit, uploaded CV, Visa, Doc &amp; BGV verification before evaluating and sending to Placement Coordinator.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('evaluations')}
+                  className="px-3.5 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1"
+                >
+                  <ClipboardCheck className="w-4 h-4" /> Pending Evaluations ({kpis.pendingEvaluations})
+                </button>
+              </div>
+
+              {loading ? (
+                <p className="text-slate-500 py-8 text-center font-bold">Loading verification readiness...</p>
+              ) : candidates.filter((c) => isCandidatePendingEval(c) && !isAssignedToPlacement(c)).length === 0 ? (
+                <div className="p-8 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                  All candidates in this stage are evaluated! Check <strong>Placement Handoff</strong> or <strong>Completed ({allCompletedCount})</strong> for next steps.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {candidates.filter((c) => isCandidatePendingEval(c) && !isAssignedToPlacement(c)).slice(0, 6).map((c) => {
+                    const vg = c.verificationGate || {};
+                    const pm = c.profileMatch || {};
+                    return (
+                      <div key={c.candidateId} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-slate-900 dark:text-white">{c.name}</span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300">
+                              Match: {pm.matchScore ?? 75}%
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${c.resumeUrl ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                              {c.resumeUrl ? 'Resume Uploaded' : 'Resume Missing'}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${vg.clearedForPlacement ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300'}`}>
+                              Visa &amp; Docs: {vg.clearedForPlacement ? 'All Verified' : (vg.docStatus || 'Pending')}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400">
+                            <strong>{c.jobTitle}</strong> at {c.companyName} ({c.domesticOrInternational}) • Exp: {c.totalExperience}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button type="button" onClick={() => setProfileCandidate(c)} className="px-3 py-1.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 font-bold cursor-pointer inline-flex items-center gap-1">
+                            <Eye className="w-3.5 h-3.5" /> Inspect Checks
+                          </button>
+                          {c.latestInterviewResult === 'Selected' ? (
+                            <button type="button" onClick={() => openPlacementAssignModal(c)} className="px-3 py-1.5 rounded-xl bg-purple-600 text-white font-extrabold cursor-pointer inline-flex items-center gap-1">
+                              <Award className="w-3.5 h-3.5" /> Send to Placement
+                            </button>
+                          ) : isCandidateCompletedEval(c) ? (
+                            <button type="button" onClick={() => setHistoryCandidate(c)} className="px-3 py-1.5 rounded-xl bg-slate-800 text-white font-bold cursor-pointer inline-flex items-center gap-1">
+                              <History className="w-3.5 h-3.5" /> View Result
+                            </button>
+                          ) : (
+                            <button type="button" onClick={() => { setSearchQuery(c.name); setActiveTab('evaluations'); }} className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1">
+                              <ArrowRight className="w-3.5 h-3.5" /> Review in Evaluations
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Panel 2: Selected Candidates -> Send to Placement Coordinator */}
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Award className="w-4 h-4 text-purple-600" /> Placement Coordinator Handoff
+                </h3>
+                <button type="button" onClick={() => { setHistoryFilter('sent'); setActiveTab('history'); }} className="text-xs font-bold text-gold-700 dark:text-gold-400 hover:underline cursor-pointer">
+                  Sent ({sentToPlacementCount}) →
+                </button>
+              </div>
+              {candidates.filter((c) => c.latestInterviewResult === 'Selected' && !isAssignedToPlacement(c)).length === 0 ? (
+                <p className="text-slate-500 py-8 text-center">No pending Selected candidates awaiting handoff. Sent records appear under <strong>Completed → Sent to Placement ({sentToPlacementCount})</strong>.</p>
+              ) : (
+                <div className="space-y-3">
+                  {candidates.filter((c) => c.latestInterviewResult === 'Selected' && !isAssignedToPlacement(c)).map((c) => {
+                    const vg = c.verificationGate || {};
+                    return (
+                      <div key={c.candidateId} className="p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
+                            <p className="text-[11px] text-slate-500">{c.jobTitle} • Score: {c.latestInterviewScore || '—'}/5</p>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${vg.clearedForPlacement ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-amber-100 text-amber-800 border-amber-300'}`}>
+                            {vg.clearedForPlacement ? 'Verified' : 'Check Visa/Docs'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openPlacementAssignModal(c)}
+                          className="w-full py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Award className="w-3.5 h-3.5" /> Send to Placement Coordinator
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: ASSIGNED INTERVIEWS QUEUE (With Job Match, Resume & Visa/Verification Checks) */}
+        {activeTab === 'queue' && (
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center">
               <div className="relative flex-1 max-w-md">
@@ -856,7 +1046,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
               <div className="py-10 text-center text-slate-500 font-bold">Loading assigned interviews from database...</div>
             ) : filteredCandidates.length === 0 ? (
               <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
-                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">No HR-Approved Candidates in Queue</p>
+                <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">No Assigned Candidates in Active Queue</p>
                 <p className="text-slate-500 dark:text-slate-400">
                   {isInterviewerOnly
                     ? 'Only interviews explicitly assigned to your Interviewer account appear here.'
@@ -868,16 +1058,12 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
-                      <th className="p-3 whitespace-nowrap">Candidate Name</th>
-                      <th className="p-3 whitespace-nowrap">Candidate Email</th>
-                      <th className="p-3 whitespace-nowrap">Contact Number</th>
-                      <th className="p-3 whitespace-nowrap">Job Position</th>
-                      <th className="p-3 whitespace-nowrap">Company Name</th>
-                      <th className="p-3 whitespace-nowrap">Interview Round</th>
-                      <th className="p-3 whitespace-nowrap">Interview Date</th>
-                      <th className="p-3 whitespace-nowrap">Interview Time</th>
-                      <th className="p-3 whitespace-nowrap">Interview Mode</th>
-                      <th className="p-3 whitespace-nowrap">Interview Status</th>
+                      <th className="p-3 whitespace-nowrap">Candidate</th>
+                      <th className="p-3 whitespace-nowrap">Job &amp; Profile Match</th>
+                      <th className="p-3 whitespace-nowrap">Resume</th>
+                      <th className="p-3 whitespace-nowrap">Visa &amp; Verification</th>
+                      <th className="p-3 whitespace-nowrap">Interview Schedule</th>
+                      <th className="p-3 whitespace-nowrap">Status</th>
                       <th className="p-3 text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
@@ -887,34 +1073,52 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                       const effStatus = latestRound?.status || c.interviewStatus || 'Pending';
                       const statusBadge = STATUS_BADGE_MAP[c.latestInterviewResult || effStatus] || STATUS_BADGE_MAP.Pending;
                       const roundEvaluated = Boolean(latestRound?.finalRecommendation || c.latestInterviewResult);
+                      const vg = c.verificationGate || {};
+                      const pm = c.profileMatch || {};
                       return (
                         <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
                           <td className="p-3 whitespace-nowrap">
                             <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
                             <p className="text-[10px] font-mono text-gold-700 dark:text-gold-400">{c.candidateId}</p>
+                            <p className="text-[10px] text-slate-500">{c.email} • {c.phone || '—'}</p>
                           </td>
-                          <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.email || '—'}</td>
-                          <td className="p-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.phone || '—'}</td>
-                          <td className="p-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">{c.jobTitle || '—'}</td>
-                          <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.companyName || '—'}</td>
                           <td className="p-3 whitespace-nowrap">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200">
-                              {latestRound?.roundName || 'Awaiting Schedule'}
+                            <p className="font-bold text-slate-900 dark:text-white">{c.jobTitle || '—'}</p>
+                            <p className="text-[10px] text-slate-500">{c.companyName} • Exp: {c.totalExperience}</p>
+                            <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                              (pm.matchScore ?? 0) >= 70
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}>
+                              Match Score: {pm.matchScore ?? 75}%
                             </span>
-                            {!isInterviewerOnly && c.assignedInterviewerName && (
-                              <p className="text-[10px] text-slate-500">Panel: {c.assignedInterviewerName}</p>
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            {c.resumeUrl ? (
+                              <a href={c.resumeUrl} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 font-bold inline-flex items-center gap-1 hover:underline">
+                                <FileText className="w-3 h-3" /> Open CV <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                Not Uploaded
+                              </span>
                             )}
                           </td>
-                          <td className="p-3 font-mono font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                            {latestRound?.interviewDate || 'Not Set'}
-                          </td>
-                          <td className="p-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {latestRound?.interviewTime || '—'}
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="space-y-1 text-[10px]">
+                              <span className={`inline-block px-2 py-0.5 rounded-full font-extrabold border ${vg.clearedForPlacement ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300'}`}>
+                                {vg.clearedForPlacement ? 'Verified & Cleared' : (vg.statusLabel || 'Verification Pending')}
+                              </span>
+                              <p className="text-slate-500">
+                                Docs: <strong>{vg.docStatus || c.docVerificationStatus || 'Pending'}</strong> • BGV: <strong>{vg.bgvStatus || 'Pending'}</strong> • Visa: <strong>{vg.visaStatus || 'Pending'}</strong>
+                              </p>
+                            </div>
                           </td>
                           <td className="p-3 whitespace-nowrap">
-                            <span className="inline-flex px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-navy-800 font-bold text-slate-700 dark:text-slate-300">
-                              {latestRound?.interviewMode || 'Online'}
-                            </span>
+                            <p className="font-semibold text-slate-800 dark:text-slate-200">{latestRound?.roundName || 'Awaiting Schedule'}</p>
+                            <p className="text-[11px] font-mono text-slate-500">
+                              {latestRound?.interviewDate ? `${latestRound.interviewDate} ${latestRound.interviewTime || ''} (${latestRound.interviewMode})` : 'Not Set'}
+                            </p>
                           </td>
                           <td className="p-3 whitespace-nowrap">
                             <div className="space-y-1">
@@ -922,28 +1126,13 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                                 {c.latestInterviewResult || effStatus}
                               </span>
                               {c.latestInterviewScore && (
-                                <p className="text-[10px] font-bold text-gold-700 dark:text-gold-400">
-                                  Score: {c.latestInterviewScore}/5
-                                </p>
-                              )}
-                              {c.latestInterviewResult === 'Selected' && c.verificationGate && (
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${
-                                    c.verificationGate.clearedForPlacement
-                                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300'
-                                      : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300'
-                                  }`}
-                                  title={(c.verificationGate.blockers || []).join(' • ')}
-                                >
-                                  {c.verificationGate.statusLabel}
-                                </span>
+                                <p className="text-[10px] font-bold text-gold-700 dark:text-gold-400">Score: {c.latestInterviewScore}/5</p>
                               )}
                               {latestRound && !latestRound.finalRecommendation && (
                                 <select
                                   value={effStatus}
                                   onChange={(e) => handleUpdateAttendanceStatus(c, e.target.value)}
                                   className="block mt-1 bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-lg px-2 py-0.5 text-[10px] font-bold"
-                                  title="Update Interview Attendance / Progress"
                                 >
                                   {['Confirmed', 'Scheduled', 'Candidate No-Show', 'Feedback Pending'].map((st) => (
                                     <option key={st} value={st}>{st}</option>
@@ -954,78 +1143,210 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                           </td>
                           <td className="p-3 text-right whitespace-nowrap">
                             <div className="inline-flex flex-wrap justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setProfileCandidate(c)}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="Open Candidate Interview Profile & Resume"
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Profile
+                              <button type="button" onClick={() => setProfileCandidate(c)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer">
+                                <Eye className="w-3.5 h-3.5" /> Match &amp; Visa
                               </button>
                               {isExecutiveOverride && (
-                                <button
-                                  type="button"
-                                  onClick={() => openScheduleModal(c)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 hover:bg-blue-100 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                  title="Schedule Interview Round"
-                                >
+                                <button type="button" onClick={() => openScheduleModal(c)} className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer">
                                   <CalendarPlus className="w-3.5 h-3.5" /> Schedule
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => openEvaluateModal(c)}
-                                className="px-2.5 py-1.5 rounded-lg bg-gold-500 text-navy-950 hover:opacity-90 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="Start Interview / Submit Evaluation"
-                              >
-                                <ClipboardCheck className="w-3.5 h-3.5" /> {roundEvaluated ? 'Evaluated' : 'Evaluate'}
-                              </button>
+                              {roundEvaluated ? (
+                                <button type="button" onClick={() => setHistoryCandidate(c)} className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer">
+                                  <History className="w-3.5 h-3.5" /> Result
+                                </button>
+                              ) : (
+                                <button type="button" onClick={() => setVerifyCheckTarget(c)} className="px-2.5 py-1.5 rounded-lg bg-gold-500 text-navy-950 hover:opacity-90 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer">
+                                  <CheckCircle2 className="w-3.5 h-3.5" /> Pre-Check
+                                </button>
+                              )}
                               {c.latestInterviewResult === 'Selected' && (
                                 <button
                                   type="button"
                                   disabled={assigningPlacementId === c.candidateId}
-                                  onClick={() => (c.assignedCoordinatorName ? openPlacementAssignModal(c) : handleAutoAssignPlacement(c))}
-                                  className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                                    c.assignedCoordinatorName
-                                      ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
-                                      : 'bg-purple-600 hover:bg-purple-500 text-white'
-                                  }`}
-                                  title={
-                                    c.assignedCoordinatorName
-                                      ? `Assigned to ${c.assignedCoordinatorName} — click to reassign`
-                                      : 'Click to automatically assign to Placement Coordinator'
-                                  }
+                                  onClick={() => openPlacementAssignModal(c)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                                 >
-                                  <Award className="w-3.5 h-3.5" />
-                                  <span>
-                                    {assigningPlacementId === c.candidateId
-                                      ? 'Assigning...'
-                                      : c.assignedCoordinatorName
-                                      ? `Assigned (${c.assignedCoordinatorName.split(' ')[0]})`
-                                      : 'Assign to Placement'}
-                                  </span>
+                                  <Award className="w-3.5 h-3.5" /> Send to Placement
                                 </button>
                               )}
-                              {c.latestInterviewResult === 'Selected' && canJumpToPlacement && (
-                                <button
-                                  type="button"
-                                  onClick={goToPlacementDashboard}
-                                  className="px-2.5 py-1.5 rounded-lg bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                  title="Open Placement Coordinator Dashboard"
-                                >
-                                  <span>Placement Dashboard</span>
-                                  <ArrowRight className="w-3 h-3" />
-                                </button>
-                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: PENDING EVALUATIONS (Side-by-Side Details Match, Resume & Visa/Doc Checklist Cards) */}
+        {activeTab === 'evaluations' && (
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-wrap justify-between items-center gap-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Pending Evaluations — Pre-Interview Match &amp; Document Verification</h3>
+                <p className="text-slate-500 dark:text-slate-400">Verify candidate skills match job requirements, inspect uploaded CV &amp; Visa/Doc readiness, then submit your technical scorecard.</p>
+              </div>
+            </div>
+            {filteredCandidates.length === 0 ? (
+              <div className="p-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                All assigned candidates have been evaluated! Check <strong>Completed ({allCompletedCount})</strong> to review results or send selected candidates to Placement.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {filteredCandidates.map((c) => {
+                  const lr = getLatestRound(c);
+                  const pm = c.profileMatch || {};
+                  const vg = c.verificationGate || {};
+                  return (
+                    <div key={c.candidateId} className="p-5 rounded-3xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-4">
+                      <div className="flex justify-between items-start gap-3">
+                        <div>
+                          <h4 className="font-serif text-base font-bold text-slate-900 dark:text-white">{c.name}</h4>
+                          <p className="text-slate-500">{c.jobTitle} at {c.companyName} ({c.domesticOrInternational})</p>
+                          <p className="text-[11px] font-mono text-gold-700 dark:text-gold-400 mt-0.5">
+                            {lr ? `${lr.roundName} • ${lr.interviewDate} ${lr.interviewTime}` : 'Ready for Live Interview Evaluation'}
+                          </p>
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border ${(pm.matchScore ?? 0) >= 70 ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-amber-100 text-amber-800 border-amber-300'}`}>
+                          {pm.matchScore ?? 75}% Match
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white dark:bg-navy-900 p-3.5 rounded-2xl border border-slate-200 dark:border-navy-800">
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] font-extrabold uppercase text-slate-400">Details &amp; Skills Match</p>
+                          <p><strong>Experience:</strong> {c.totalExperience} (Req: {c.requiredExperience})</p>
+                          <p><strong>Education:</strong> {c.education}</p>
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {(pm.matchedSkills || []).slice(0, 4).map((sk) => (
+                              <span key={sk} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">✓ {sk}</span>
+                            ))}
+                            {(pm.missingSkills || []).slice(0, 2).map((sk) => (
+                              <span key={sk} className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Check: {sk}</span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] font-extrabold uppercase text-slate-400">Resume, Visa &amp; Verification</p>
+                          <p><strong>Resume:</strong> {c.resumeUrl ? <a href={c.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-bold">Open CV</a> : 'Missing'}</p>
+                          <p><strong>Documents:</strong> {vg.docStatus || c.docVerificationStatus || 'Pending'}</p>
+                          <p><strong>BGV Check:</strong> {vg.bgvStatus || 'Pending'}</p>
+                          <p><strong>Visa Status:</strong> {vg.visaStatus || 'Pending'}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <button type="button" onClick={() => setProfileCandidate(c)} className="px-3.5 py-2 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 font-bold cursor-pointer inline-flex items-center gap-1.5">
+                          <Eye className="w-3.5 h-3.5" /> Full Match &amp; Visa Details
+                        </button>
+                        <button type="button" onClick={() => openEvaluateModal(c)} className="px-4 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1.5">
+                          <ClipboardCheck className="w-4 h-4" /> Conduct &amp; Submit Evaluation
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: COMPLETED & PLACEMENT HANDOVER TRACKER */}
+        {activeTab === 'history' && (
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Completed Evaluations &amp; Placement Handoff ({allCompletedCount})</h3>
+                <p className="text-slate-500 dark:text-slate-400">Review completed verdicts, verify Resume + Visa &amp; Verification clearance, and send Selected candidates to Placement Coordinator.</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all', label: `All Evaluated (${allCompletedCount})` },
+                  { id: 'ready', label: `Pending Placement Send (${pendingHandoffHistoryCount})` },
+                  { id: 'sent', label: `Sent to Placement (${sentToPlacementCount})` }
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHistoryFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-xl font-bold text-[11px] cursor-pointer ${
+                      historyFilter === f.id
+                        ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                        : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {completedHistoryCandidates.length === 0 ? (
+              <p className="text-slate-500 py-8 text-center">No completed evaluation records match this filter.</p>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                      <th className="p-3">Candidate &amp; Job</th>
+                      <th className="p-3">Verdict &amp; Score</th>
+                      <th className="p-3">Resume &amp; Visa Check</th>
+                      <th className="p-3">Placement Status</th>
+                      <th className="p-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                    {completedHistoryCandidates.map((c) => {
+                      const vg = c.verificationGate || {};
+                      const sent = isAssignedToPlacement(c);
+                      return (
+                        <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60">
+                          <td className="p-3">
+                            <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
+                            <p className="text-[11px] text-slate-500">{c.jobTitle} • {c.companyName}</p>
+                          </td>
+                          <td className="p-3">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[c.latestInterviewResult] || STATUS_BADGE_MAP.Completed}`}>
+                              {c.latestInterviewResult || 'Evaluated'}
+                            </span>
+                            <p className="text-[11px] font-bold text-gold-700 dark:text-gold-400 mt-0.5">Score: {c.latestInterviewScore || '—'}/5</p>
+                          </td>
+                          <td className="p-3 text-[11px]">
+                            <p>Resume: <strong>{c.resumeUrl ? 'Verified Link' : 'Missing'}</strong></p>
+                            <p>Visa/Docs/BGV: <strong className={vg.clearedForPlacement ? 'text-emerald-600' : 'text-amber-600'}>{vg.statusLabel || 'Pending'}</strong></p>
+                          </td>
+                          <td className="p-3">
+                            {sent ? (
+                              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold">
+                                ✓ Sent to {c.assignedCoordinatorName}
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                {c.latestInterviewResult === 'Selected' ? 'Ready to Send to Placement' : c.pipelineStage}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button type="button" onClick={() => setProfileCandidate(c)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 font-bold text-[11px] cursor-pointer">
+                              Inspect Checks
+                            </button>
+                            <button type="button" onClick={() => setHistoryCandidate(c)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 font-bold text-[11px] cursor-pointer">
+                              Scorecard
+                            </button>
+                            {c.latestInterviewResult === 'Selected' && (
                               <button
                                 type="button"
-                                onClick={() => setHistoryCandidate(c)}
-                                className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="Previous Interview History"
+                                onClick={() => openPlacementAssignModal(c)}
+                                className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] cursor-pointer text-white ${sent ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-purple-600 hover:bg-purple-500'}`}
                               >
-                                <History className="w-3.5 h-3.5" />
+                                {sent ? 'Reassign Placement' : 'Send to Placement Coordinator'}
                               </button>
-                            </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1041,11 +1362,11 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         {activeTab === 'calendar' && (
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
             <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Assigned Interview Schedule &amp; Calendar</h3>
-            {allScheduledRounds.length === 0 ? (
-              <p className="text-slate-500 py-6 text-center">No scheduled interviews yet.</p>
+            {activeScheduledRounds.length === 0 ? (
+              <p className="text-slate-500 py-6 text-center">No active upcoming interview sessions. Completed sessions have moved to <strong>Completed ({allCompletedCount})</strong>.</p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {allScheduledRounds.map((r) => (
+                {activeScheduledRounds.map((r) => (
                   <div key={r.id} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
                     <div className="flex justify-between items-start gap-2">
                       <div>
@@ -1081,13 +1402,23 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                       >
                         <Eye className="w-3 h-3" /> Profile
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => openEvaluateModal(r.candidateObj, r)}
-                        className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-bold cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3" /> {r.finalRecommendation ? 'View Evaluation' : 'Conduct & Evaluate'}
-                      </button>
+                      {r.finalRecommendation ? (
+                        <button
+                          type="button"
+                          onClick={() => setHistoryCandidate(r.candidateObj)}
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <History className="w-3 h-3" /> View Evaluation
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openLiveSessionModal(r.candidateObj, r)}
+                          className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-bold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Play className="w-3 h-3" /> Live Session
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1179,19 +1510,47 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                 </div>
               </div>
 
-              {/* Resume & Verified Docs (Read-Only) */}
+              {/* Resume, Visa & Verification Gate Check (Read-Only) */}
               <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-2">
-                <h4 className="font-extrabold uppercase text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5"><FileText className="w-3.5 h-3.5" /> Resume &amp; HR Verification (Read-Only)</h4>
-                <p><strong>HR Screening Result:</strong> {profileCandidate.hrScreeningResult}</p>
-                <p><strong>Document Verification:</strong> {profileCandidate.docVerificationStatus}</p>
+                <h4 className="font-extrabold uppercase text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5"><FileText className="w-3.5 h-3.5" /> Resume, Visa &amp; Verification Check</h4>
+                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-emerald-500/20">
+                    <span className="text-slate-400 block text-[10px]">Documents</span>
+                    <strong className={profileCandidate.verificationGate?.docCleared ? 'text-emerald-600' : 'text-amber-600'}>
+                      {profileCandidate.verificationGate?.docStatus || profileCandidate.docVerificationStatus}
+                    </strong>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-emerald-500/20">
+                    <span className="text-slate-400 block text-[10px]">BGV</span>
+                    <strong className={profileCandidate.verificationGate?.bgvCleared ? 'text-emerald-600' : 'text-amber-600'}>
+                      {profileCandidate.verificationGate?.bgvStatus || 'Pending'}
+                    </strong>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-emerald-500/20">
+                    <span className="text-slate-400 block text-[10px]">Visa</span>
+                    <strong className={profileCandidate.verificationGate?.visaCleared ? 'text-emerald-600' : 'text-amber-600'}>
+                      {profileCandidate.verificationGate?.visaStatus || 'Pending'}
+                    </strong>
+                  </div>
+                </div>
+                {profileCandidate.profileMatch && (
+                  <p>
+                    <strong>Job Match Score:</strong> {profileCandidate.profileMatch.matchScore}% • <strong>Exp Required:</strong> {profileCandidate.requiredExperience} (Candidate: {profileCandidate.totalExperience})
+                  </p>
+                )}
                 <p><strong>HR Remarks:</strong> {profileCandidate.hrRemarks}</p>
+                {profileCandidate.verificationGate && !profileCandidate.verificationGate.clearedForPlacement && (profileCandidate.verificationGate.blockers || []).length > 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">
+                    Pending Blockers: {profileCandidate.verificationGate.blockers.join(' • ')}
+                  </p>
+                )}
                 <div className="pt-1 flex flex-wrap gap-1.5">
                   {profileCandidate.resumeUrl ? (
                     <a href={profileCandidate.resumeUrl} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded bg-white dark:bg-navy-900 border border-emerald-300 text-emerald-700 dark:text-emerald-300 font-bold inline-flex items-center gap-1">
                       Open Resume ({profileCandidate.resumeName || 'CV'}) <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : (
-                    <span className="text-slate-500 italic">No resume URL uploaded yet</span>
+                    <span className="text-rose-600 font-bold">No resume uploaded yet</span>
                   )}
                   {(profileCandidate.verifiedDocuments || []).map((doc) => (
                     <a key={doc.id} href={doc.fileUrl || '#'} target="_blank" rel="noopener noreferrer" className="px-2 py-1 rounded bg-white dark:bg-navy-900 border border-emerald-300 text-emerald-700 dark:text-emerald-300 font-bold inline-flex items-center gap-1">
@@ -1199,6 +1558,21 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                     </a>
                   ))}
                 </div>
+                {profileCandidate.latestInterviewResult === 'Selected' && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = profileCandidate;
+                        setProfileCandidate(null);
+                        openPlacementAssignModal(target);
+                      }}
+                      className="w-full py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Award className="w-4 h-4" /> Send to Placement Coordinator
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Interview Schedule & Assigned Round */}
@@ -1315,6 +1689,211 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
         </div>
       )}
 
+      {/* ASSIGNED INTERVIEWS -> PRE-CHECK & READINESS MODAL */}
+      {verifyCheckTarget && (() => {
+        const c = verifyCheckTarget;
+        const pm = c.profileMatch || {};
+        const vg = c.verificationGate || {};
+        const lr = getLatestRound(c);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
+              <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
+                <div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300">
+                    Assigned Pre-Check &amp; Match Audit
+                  </span>
+                  <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white mt-1">{c.name}</h3>
+                  <p className="text-slate-500">{c.jobTitle} • {c.companyName} ({c.domesticOrInternational})</p>
+                </div>
+                <button type="button" onClick={() => setVerifyCheckTarget(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                  <div className="flex justify-between items-center">
+                    <span className="font-extrabold text-xs uppercase text-slate-500">1. Job &amp; Skill Fit</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${(pm.matchScore ?? 75) >= 70 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                      {pm.matchScore ?? 75}% Match
+                    </span>
+                  </div>
+                  <p className="text-xs"><strong>Experience:</strong> {c.totalExperience || '—'} (Required: {c.requiredExperience || '—'})</p>
+                  <p className="text-xs"><strong>Education:</strong> {c.education || '—'}</p>
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {(pm.matchedSkills || []).map((sk) => (
+                      <span key={sk} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">✓ {sk}</span>
+                    ))}
+                    {(pm.missingSkills || []).map((sk) => (
+                      <span key={sk} className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Gap: {sk}</span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                  <span className="font-extrabold text-xs uppercase text-slate-500 block">2. Resume, Visa &amp; Verification</span>
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span>Resume CV:</span>
+                      {c.resumeUrl ? (
+                        <a href={c.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 font-bold underline inline-flex items-center gap-1">
+                          Open CV <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : <span className="text-rose-600 font-bold">Missing</span>}
+                    </div>
+                    <div className="flex justify-between"><span>Documents:</span><strong className={vg.docCleared ? 'text-emerald-600' : 'text-amber-600'}>{vg.docStatus || c.docVerificationStatus || 'Pending'}</strong></div>
+                    <div className="flex justify-between"><span>BGV Record:</span><strong className={vg.bgvCleared ? 'text-emerald-600' : 'text-amber-600'}>{vg.bgvStatus || 'Pending'}</strong></div>
+                    <div className="flex justify-between"><span>Visa Status:</span><strong className={vg.visaCleared ? 'text-emerald-600' : 'text-amber-600'}>{vg.visaStatus || 'Needs Assessment'}</strong></div>
+                  </div>
+                  {!vg.clearedForPlacement && (vg.blockers || []).length > 0 && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold pt-1">
+                      Blockers: {vg.blockers.join(' • ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex flex-wrap justify-between items-center gap-3">
+                <div className="text-xs">
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    {lr ? `${lr.roundName} • ${lr.interviewDate} at ${lr.interviewTime} (${lr.interviewMode})` : 'Interview round awaiting schedule'}
+                  </p>
+                  <p className="text-slate-500">Current Attendance / Status: <strong>{lr?.status || c.stage || 'Pending'}</strong></p>
+                </div>
+                {lr && (
+                  <select
+                    value={lr.status || 'Scheduled'}
+                    onChange={async (e) => {
+                      await handleUpdateAttendanceStatus(c, e.target.value);
+                      setVerifyCheckTarget(null);
+                    }}
+                    className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-1.5 text-xs font-bold"
+                  >
+                    {['Confirmed', 'Scheduled', 'Candidate No-Show', 'Feedback Pending'].map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+                <button type="button" onClick={() => setVerifyCheckTarget(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">
+                  Close
+                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyCheckTarget(null);
+                      setActiveTab(lr ? 'calendar' : 'evaluations');
+                      setSearchQuery(c.name);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <ArrowRight className="w-4 h-4" /> {lr ? 'Go to Calendar Session' : 'Open in Pending Evaluations'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* INTERVIEW CALENDAR -> LIVE INTERVIEW SESSION CONSOLE MODAL */}
+      {liveSessionTarget && (() => {
+        const c = liveSessionTarget.candidate;
+        const r = liveSessionTarget.round;
+        const vg = c?.verificationGate || {};
+        const pm = c?.profileMatch || {};
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
+              <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
+                <div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    Live Interview Session Console
+                  </span>
+                  <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white mt-1">{c?.name}</h3>
+                  <p className="text-slate-500">{r?.roundName} • {c?.jobTitle} ({c?.companyName})</p>
+                </div>
+                <button type="button" onClick={() => setLiveSessionTarget(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs">
+                <div className="space-y-1.5">
+                  <p><strong>Scheduled Slot:</strong> {r?.interviewDate} at {r?.interviewTime}</p>
+                  <p><strong>Mode:</strong> {r?.interviewMode || 'Online'}</p>
+                  <p><strong>Current Status:</strong> {r?.status || 'Confirmed'}</p>
+                  {r?.meetingLink && (
+                    <a href={r.meetingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 px-3 py-1.5 mt-1 rounded-xl bg-blue-600 text-white font-bold hover:bg-blue-500">
+                      <Link2 className="w-3.5 h-3.5" /> Launch Live Meeting <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                  {r?.officeLocation && <p><strong>Venue:</strong> {r.officeLocation}</p>}
+                </div>
+                <div className="space-y-1.5">
+                  <p><strong>Skill Match:</strong> {pm.matchScore ?? 75}%</p>
+                  <p><strong>Resume:</strong> {c?.resumeUrl ? <a href={c.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-bold">Open CV</a> : 'Missing'}</p>
+                  <p><strong>Docs / BGV / Visa:</strong> {vg.docStatus || 'Pending'} / {vg.bgvStatus || 'Pending'} / {vg.visaStatus || 'Pending'}</p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-xs mb-1">Session Notes &amp; Key Topics Covered</label>
+                <textarea
+                  rows={3}
+                  value={liveSessionNotes}
+                  onChange={(e) => setLiveSessionNotes(e.target.value)}
+                  placeholder="Record candidate responses, technical accuracy, communication clarity, or slot attendance notes during the live call..."
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleUpdateAttendanceStatus(c, 'Candidate No-Show');
+                      setLiveSessionTarget(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 font-bold text-xs cursor-pointer"
+                  >
+                    Mark No-Show
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleUpdateAttendanceStatus(c, 'Feedback Pending');
+                      setLiveSessionTarget(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 font-bold text-xs cursor-pointer"
+                  >
+                    Save Session &amp; Queue Feedback
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCand = c;
+                    const targetRound = r;
+                    const carriedNotes = liveSessionNotes;
+                    setLiveSessionTarget(null);
+                    setActiveTab('evaluations');
+                    openEvaluateModal(targetCand, targetRound);
+                    if (carriedNotes) {
+                      setEvalForm((prev) => ({ ...prev, interviewerRemarks: carriedNotes }));
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold text-xs cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <ClipboardCheck className="w-4 h-4" /> Finish Call &amp; Score in Evaluations
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* INTERVIEW EVALUATION FORM MODAL */}
       {evaluateTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
@@ -1325,6 +1904,23 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                 <p className="text-slate-500">{evaluateTarget.candidate.name} • {evaluateTarget.round?.roundName} • Overall Avg: <strong>{evalAverage}/5</strong></p>
               </div>
               <button type="button" onClick={() => setEvaluateTarget(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px]">
+              <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-extrabold">
+                Match: {evaluateTarget.candidate.profileMatch?.matchScore ?? 75}%
+              </span>
+              <span className="font-semibold">
+                Resume: {evaluateTarget.candidate.resumeUrl ? <a href={evaluateTarget.candidate.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-bold">Open CV</a> : 'Missing'}
+              </span>
+              <span className="font-semibold">
+                • Docs: <strong>{evaluateTarget.candidate.verificationGate?.docStatus || 'Pending'}</strong>
+              </span>
+              <span className="font-semibold">
+                • BGV: <strong>{evaluateTarget.candidate.verificationGate?.bgvStatus || 'Pending'}</strong>
+              </span>
+              <span className="font-semibold">
+                • Visa: <strong>{evaluateTarget.candidate.verificationGate?.visaStatus || 'Pending'}</strong>
+              </span>
             </div>
             <form onSubmit={handleSubmitEvaluation} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

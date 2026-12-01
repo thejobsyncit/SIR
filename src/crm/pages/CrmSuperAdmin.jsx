@@ -3,18 +3,18 @@ import ScrollReveal from '../../components/ScrollReveal';
 import { CrmDeleteConfirmModal } from '../components/CrmDeleteConfirmModal';
 import { useCrm } from '../context/CrmContext';
 import { CRM_ROLES } from '../data/mockCrmData';
-import { 
+import {
   Users, UserPlus, RefreshCw, Trash2, CheckCircle2, ShieldCheck, Mail, Phone, Lock, Search, Filter, Check, Building, FileText, Eye, EyeOff,
   Activity, Clock, Calendar, AlertCircle, AlertTriangle, XCircle, Database, Award, Globe, Server, Settings, Key, Plus, ChevronRight, TrendingUp, UserCheck, Edit,
   MessageSquare, ExternalLink, Inbox, Briefcase, Sparkles, Copy, Send, GraduationCap, Building2, CheckSquare, Tag, Compass,
-  Download, Archive, RotateCcw, ChevronLeft, Layers
+  Download, Archive, RotateCcw, ChevronLeft, Layers, X
 } from 'lucide-react';
 
 export const CrmSuperAdmin = () => {
-  const { 
-    logAuditAction, 
-    leads = [], 
-    loadingLeads, 
+  const {
+    logAuditAction,
+    leads = [],
+    loadingLeads,
     fetchLeads,
     deleteLead,
     updateLead,
@@ -32,6 +32,8 @@ export const CrmSuperAdmin = () => {
     fetchFollowUpsSummary,
     followUps = [],
     fetchFollowUps,
+    user,
+    currentRole,
     crmToken,
     setActiveModule
   } = useCrm();
@@ -129,6 +131,51 @@ export const CrmSuperAdmin = () => {
     totals: { totalCandidatesInWorkflow: 0, totalSelected: 0, totalPlaced: 0 }
   });
 
+  // Staff Daily Work Reports & Date-Wise Employee History
+  const [dailyWorkReports, setDailyWorkReports] = useState([]);
+  const [loadingWorkReports, setLoadingWorkReports] = useState(false);
+  const [workReportSearch, setWorkReportSearch] = useState('');
+  const [workReportRoleFilter, setWorkReportRoleFilter] = useState('all');
+  const [workReportDateFilter, setWorkReportDateFilter] = useState('');
+  const [selectedWorkEmployee, setSelectedWorkEmployee] = useState(null);
+  const [empModalDateFilter, setEmpModalDateFilter] = useState('');
+  const [empModalMonthFilter, setEmpModalMonthFilter] = useState('');
+
+  const fetchDailyWorkReports = async () => {
+    setLoadingWorkReports(true);
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(crmToken ? { Authorization: `Bearer ${crmToken}` } : {}),
+        'x-user-data': JSON.stringify({
+          id: user?.id || 'emp-1',
+          employeeId: user?.employeeId || 'REV-EMP-001',
+          email: user?.email || 'thejobsyncit@gmail.com',
+          role: currentRole || 'Super Admin',
+          name: user?.name || 'Super Admin'
+        })
+      };
+      const res = await fetch('/api/hr/daily-reports', { cache: 'no-store', headers });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && Array.isArray(json.data)) {
+          setDailyWorkReports(json.data);
+        }
+      }
+    } catch (_) {
+    } finally {
+      setLoadingWorkReports(false);
+    }
+  };
+
+  const openEmployeeWorkModal = (emp) => {
+    if (!emp) return;
+    setSelectedWorkEmployee(emp);
+    setEmpModalDateFilter('');
+    setEmpModalMonthFilter('');
+    fetchDailyWorkReports();
+  };
+
   const fetchWorkflowOverview = async () => {
     try {
       const authHeaders = {
@@ -150,7 +197,7 @@ export const CrmSuperAdmin = () => {
           });
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   };
 
   // Fetch pending late approvals & real-time role logins
@@ -192,6 +239,7 @@ export const CrmSuperAdmin = () => {
   useEffect(() => {
     fetchLateApprovalsAndLogins();
     fetchWorkflowOverview();
+    fetchDailyWorkReports();
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         fetchLateApprovalsAndLogins();
@@ -220,8 +268,8 @@ export const CrmSuperAdmin = () => {
       if (res.ok) {
         const data = await res.json();
         if (data?.success) {
-          setStatusMsg(decision === 'APPROVED' 
-            ? `✓ Approved late arrival entry for ${employeeName}. Access unlocked.` 
+          setStatusMsg(decision === 'APPROVED'
+            ? `✓ Approved late arrival entry for ${employeeName}. Access unlocked.`
             : `✕ Rejected late arrival entry for ${employeeName}. Access denied.`
           );
           setTimeout(() => setStatusMsg(''), 5000);
@@ -662,7 +710,7 @@ export const CrmSuperAdmin = () => {
 
   const filteredLeads = leads.filter(lead => {
     const query = leadSearchQuery.toLowerCase();
-    const matchesSearch = 
+    const matchesSearch =
       (lead.name || '').toLowerCase().includes(query) ||
       (lead.email || '').toLowerCase().includes(query) ||
       (lead.phone || '').toLowerCase().includes(query) ||
@@ -675,8 +723,8 @@ export const CrmSuperAdmin = () => {
       (lead.assignedEmployee || '').toLowerCase().includes(query) ||
       (lead.message || '').toLowerCase().includes(query);
 
-    const matchesService = 
-      leadServiceFilter === 'all' || 
+    const matchesService =
+      leadServiceFilter === 'all' ||
       (leadServiceFilter === 'intl-consult' && (lead.serviceId === 'intl-consult' || (lead.serviceTitle || '').toLowerCase().includes('consulting'))) ||
       ((leadServiceFilter === 'school-academy' || leadServiceFilter === 'student-academy') && (lead.serviceId === 'school-academy' || lead.serviceId === 'student-academy' || (lead.serviceTitle || '').toLowerCase().includes('academy') || (lead.company || '').toLowerCase().includes('academy') || (lead.referenceNumber || '').startsWith('REV-ACA'))) ||
       lead.serviceId === leadServiceFilter ||
@@ -712,7 +760,7 @@ export const CrmSuperAdmin = () => {
       return true;
     })();
 
-    const matchesAssigned = 
+    const matchesAssigned =
       leadAssignedFilter === 'all' ||
       (leadAssignedFilter === 'unassigned' && (!lead.assignedEmployee || lead.assignedEmployee.trim() === '')) ||
       lead.assignedEmployee === leadAssignedFilter;
@@ -720,8 +768,8 @@ export const CrmSuperAdmin = () => {
     return matchesSearch && matchesService && matchesStatus && matchesDateRange && matchesAssigned;
   });
 
-  const paginatedLeads = leadPageSize === 'all' 
-    ? filteredLeads 
+  const paginatedLeads = leadPageSize === 'all'
+    ? filteredLeads
     : filteredLeads.slice((leadPage - 1) * Number(leadPageSize), leadPage * Number(leadPageSize));
   const totalPages = leadPageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredLeads.length / Number(leadPageSize)));
 
@@ -782,7 +830,7 @@ export const CrmSuperAdmin = () => {
       try {
         const res = await fetch(ep, { method: 'PATCH' });
         if (res.ok) break;
-      } catch (err) {}
+      } catch (err) { }
     }
 
     logAuditAction(`Super Admin changed status of employee '${emp.name}' to ${nextStatus}.`);
@@ -843,7 +891,7 @@ export const CrmSuperAdmin = () => {
             body: JSON.stringify(putPayload)
           });
           if (res.ok) break;
-        } catch (err) {}
+        } catch (err) { }
       }
 
       logAuditAction(`Super Admin updated employee account '${newEmployee.email}'.`);
@@ -882,13 +930,13 @@ export const CrmSuperAdmin = () => {
             body: JSON.stringify(createdEmp)
           });
           if (res.ok) break;
-        } catch (err) {}
+        } catch (err) { }
       }
 
       logAuditAction(`Super Admin created employee account '${createdEmp.email}'.`);
       setStatusMsg(`✓ Employee Account '${createdEmp.name}' created successfully!`);
     }
-    
+
     setNewEmployee({ name: '', email: '', password: '', phone: '', role: 'Recruiter', department: 'Talent Acquisition' });
     setEditingEmployeeId(null);
     setShowPassword(false);
@@ -968,7 +1016,7 @@ export const CrmSuperAdmin = () => {
     }
   };
 
-  const filteredEmployees = employees.filter(e => 
+  const filteredEmployees = employees.filter(e =>
     e.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     e.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
     e.role.toLowerCase().includes(searchQuery.toLowerCase())
@@ -976,1753 +1024,2101 @@ export const CrmSuperAdmin = () => {
 
   return (
     <ScrollReveal key={activeTab}>
-    <div className="space-y-6 text-xs font-sans">
-      
-      {/* Super Admin Top Header Navigation Bar - Styled matching Documentation Vault */}
-      <div className="bg-white dark:bg-navy-950 text-slate-900 dark:text-white p-6 rounded-3xl border border-slate-200 dark:border-navy-800 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-1 rounded uppercase tracking-wider">The Jobsync • Super Admin Control Gateway</span>
-            <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1">Super Admin Panel & Employee Management</h1>
-            <p className="text-slate-600 dark:text-slate-400 text-xs">Create employee accounts with assigned roles (Admin, Recruiter, Interviewer, Coordinator). Accounts created here gain instant CRM login access.</p>
+      <div className="space-y-6 text-xs font-sans">
+
+        {/* Super Admin Top Header Navigation Bar - Styled matching Documentation Vault */}
+        <div className="bg-white dark:bg-navy-950 text-slate-900 dark:text-white p-6 rounded-3xl border border-slate-200 dark:border-navy-800 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div>
+              <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-1 rounded uppercase tracking-wider">The Jobsync • Super Admin Control Gateway</span>
+              <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white mt-1">Super Admin Panel & Employee Management</h1>
+              <p className="text-slate-600 dark:text-slate-400 text-xs">Create employee accounts with assigned roles (Admin, Recruiter, Interviewer, Coordinator). Accounts created here gain instant CRM login access.</p>
+            </div>
+            <div className="flex items-center space-x-2">
+              <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30 px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 text-xs">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                Super Admin Rights Active
+              </span>
+            </div>
           </div>
-          <div className="flex items-center space-x-2">
-            <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30 px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 text-xs">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              Super Admin Rights Active
-            </span>
-          </div>
-        </div>
 
-        {/* Header Tabs Navigation */}
-        <div className="flex space-x-2 pt-2 border-t border-slate-200 dark:border-navy-800 font-bold overflow-x-auto">
-          {[
-            { id: 'overview', label: 'Overview' },
-            { 
-              id: 'inquiries', 
-              label: `Inquiries & Leads (${leads.length})`,
-              badge: leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length
-            },
-            { id: 'employees', label: `Employees (${employees.length})` },
-            { id: 'master', label: 'Master Data' }
-          ].map(t => (
-            <button
-              key={t.id}
-              onClick={() => setActiveTab(t.id)}
-              className={`py-2 px-4 rounded-xl text-xs font-extrabold transition cursor-pointer shrink-0 flex items-center gap-1.5 ${
-                activeTab === t.id
-                  ? 'bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 shadow-md'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-navy-900/80 dark:hover:bg-navy-800 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
-              }`}
-            >
-              <span>{t.label}</span>
-              {t.badge > 0 && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black text-white ${t.badgeColor || 'bg-emerald-500'} animate-pulse`}>
-                  {t.badge}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Toast Feedback Banner */}
-      {statusMsg && (
-        <div className="p-4 bg-emerald-100 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-300 font-bold rounded-2xl flex items-center space-x-2 animate-in fade-in shadow-sm">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>{statusMsg}</span>
-        </div>
-      )}
-
-      {/* TAB 1: OVERVIEW */}
-      {activeTab === 'overview' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Executive Priority Banner: Pending Late Arrival Approvals */}
-          {pendingLateApprovals.length > 0 && (
-            <div className="p-5 bg-gradient-to-r from-rose-50 to-amber-50 dark:from-rose-950/40 dark:to-amber-950/30 border-2 border-rose-300 dark:border-rose-500/40 rounded-3xl shadow-md space-y-3">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="p-2 bg-rose-500 text-white rounded-xl">
-                    <Clock className="w-5 h-5 animate-spin" />
+          {/* Header Tabs Navigation */}
+          <div className="flex space-x-2 pt-2 border-t border-slate-200 dark:border-navy-800 font-bold overflow-x-auto">
+            {[
+              { id: 'overview', label: 'Overview' },
+              {
+                id: 'inquiries',
+                label: `Inquiries & Leads (${leads.length})`,
+                badge: leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length
+              },
+              { id: 'employees', label: `Employees (${employees.length})` },
+              { id: 'work-reports', label: `Work Reports (${dailyWorkReports.length})`, badge: dailyWorkReports.filter(r => r.reportDate === new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })).length, badgeColor: 'bg-amber-500' },
+              { id: 'master', label: 'Master Data' }
+            ].map(t => (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id)}
+                className={`py-2 px-4 rounded-xl text-xs font-extrabold transition cursor-pointer shrink-0 flex items-center gap-1.5 ${activeTab === t.id
+                    ? 'bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 shadow-md'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-navy-900/80 dark:hover:bg-navy-800 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                  }`}
+              >
+                <span>{t.label}</span>
+                {t.badge > 0 && (
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black text-white ${t.badgeColor || 'bg-emerald-500'} animate-pulse`}>
+                    {t.badge}
                   </span>
-                  <div>
-                    <h4 className="font-serif text-base font-bold text-rose-950 dark:text-rose-200 flex items-center gap-2">
-                      Late Arrival Authorizations Required ({pendingLateApprovals.length})
-                    </h4>
-                    <p className="text-xs text-rose-800 dark:text-rose-300 font-medium">
-                      Staff members who logged in past their scheduled shift start are held at the security gateway until you grant access.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setActiveTab('attendance')}
-                  className="text-xs font-bold text-rose-700 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
-                >
-                  Manage in Attendance & Logins Tab →
-                </button>
-              </div>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                {pendingLateApprovals.map((req) => (
-                  <div
-                    key={req.id}
-                    className="p-3.5 bg-white dark:bg-navy-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl shadow-xs flex flex-col justify-between gap-3"
-                  >
+        {/* Toast Feedback Banner */}
+        {statusMsg && (
+          <div className="p-4 bg-emerald-100 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-300 font-bold rounded-2xl flex items-center space-x-2 animate-in fade-in shadow-sm">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{statusMsg}</span>
+          </div>
+        )}
+
+        {/* TAB 1: OVERVIEW */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6 animate-in fade-in">
+            {/* Executive Priority Banner: Pending Late Arrival Approvals */}
+            {pendingLateApprovals.length > 0 && (
+              <div className="p-5 bg-gradient-to-r from-rose-50 to-amber-50 dark:from-rose-950/40 dark:to-amber-950/30 border-2 border-rose-300 dark:border-rose-500/40 rounded-3xl shadow-md space-y-3">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="p-2 bg-rose-500 text-white rounded-xl">
+                      <Clock className="w-5 h-5 animate-spin" />
+                    </span>
                     <div>
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <p className="font-bold text-sm text-slate-900 dark:text-white">{req.employeeName}</p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">{req.role} • {req.department}</p>
-                        </div>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40">
-                          +{req.lateMinutes}m Late
-                        </span>
-                      </div>
-                      <div className="mt-2 text-[11px] space-y-1 text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-navy-950 p-2 rounded-xl border border-slate-100 dark:border-navy-800">
-                        <div className="flex justify-between">
-                          <span>Scheduled Shift:</span>
-                          <span className="font-mono font-bold">{req.shiftStart || '09:00 AM'}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Check-in Logged:</span>
-                          <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
-                            {req.checkInAt ? new Date(req.checkInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Late'}
+                      <h4 className="font-serif text-base font-bold text-rose-950 dark:text-rose-200 flex items-center gap-2">
+                        Late Arrival Authorizations Required ({pendingLateApprovals.length})
+                      </h4>
+                      <p className="text-xs text-rose-800 dark:text-rose-300 font-medium">
+                        Staff members who logged in past their scheduled shift start are held at the security gateway until you grant access.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('attendance')}
+                    className="text-xs font-bold text-rose-700 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Manage in Attendance & Logins Tab →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                  {pendingLateApprovals.map((req) => (
+                    <div
+                      key={req.id}
+                      className="p-3.5 bg-white dark:bg-navy-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl shadow-xs flex flex-col justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <p className="font-bold text-sm text-slate-900 dark:text-white">{req.employeeName}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">{req.role} • {req.department}</p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40">
+                            +{req.lateMinutes}m Late
                           </span>
                         </div>
+                        <div className="mt-2 text-[11px] space-y-1 text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-navy-950 p-2 rounded-xl border border-slate-100 dark:border-navy-800">
+                          <div className="flex justify-between">
+                            <span>Scheduled Shift:</span>
+                            <span className="font-mono font-bold">{req.shiftStart || '09:00 AM'}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Check-in Logged:</span>
+                            <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                              {req.checkInAt ? new Date(req.checkInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Late'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1 border-t border-slate-100 dark:border-navy-800">
+                        <button
+                          onClick={() => handleLateApprovalDecision(req.id, 'APPROVED', req.employeeName)}
+                          disabled={approvingId === req.id}
+                          className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{approvingId === req.id ? 'Approving...' : 'Approve Access'}</span>
+                        </button>
+                        <button
+                          onClick={() => handleLateApprovalDecision(req.id, 'REJECTED', req.employeeName)}
+                          disabled={approvingId === req.id}
+                          className="py-1.5 px-3 bg-slate-100 dark:bg-navy-800 hover:bg-rose-100 text-rose-700 dark:text-rose-300 rounded-xl text-xs font-bold transition cursor-pointer border border-slate-200 dark:border-navy-700 disabled:opacity-50"
+                        >
+                          ✕ Reject
+                        </button>
                       </div>
                     </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
-                    <div className="flex items-center gap-2 pt-1 border-t border-slate-100 dark:border-navy-800">
+            {/* Executive Metrics Cards Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span className="font-bold text-xs">Total Staff Accounts</span>
+                  <Users className="w-5 h-5 text-gold-500" />
+                </div>
+                <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">{employees.length}</p>
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
+                  <TrendingUp className="w-3.5 h-3.5" /> 100% Authorized Active Accounts
+                </p>
+              </div>
+
+              {/* Live Website Inquiries KPI Card */}
+              <div
+                onClick={() => setActiveTab('inquiries')}
+                className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2 cursor-pointer hover:border-gold-500/50 hover:shadow-md transition group"
+              >
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span className="font-bold text-xs">Website Leads & Inquiries</span>
+                  <MessageSquare className="w-5 h-5 text-gold-500 group-hover:scale-110 transition" />
+                </div>
+                <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  {leads.length}
+                  {leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length > 0 && (
+                    <span className="text-[10px] font-sans px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-400 font-extrabold animate-pulse">
+                      {leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length} New
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-gold-600 dark:text-gold-400 font-bold flex items-center justify-between">
+                  <span>Real-Time Sync Active</span>
+                  <span className="group-hover:underline">Open Leads Tab →</span>
+                </p>
+              </div>
+
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span className="font-bold text-xs">Security System Health</span>
+                  <ShieldCheck className="w-5 h-5 text-emerald-500" />
+                </div>
+                <p className="font-serif text-3xl font-bold text-emerald-600 dark:text-emerald-400">Optimal</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+                  256-Bit SSL • JWT Auth Active
+                </p>
+              </div>
+
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span className="font-bold text-xs">Today's Attendance</span>
+                  <UserCheck className="w-5 h-5 text-blue-500" />
+                </div>
+                <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">4 / 5</p>
+                <p className="text-[11px] text-blue-600 dark:text-blue-400 font-bold">
+                  80% Staff Present On Duty
+                </p>
+              </div>
+
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span className="font-bold text-xs">AWS S3 Compliance Vault</span>
+                  <Database className="w-5 h-5 text-amber-500" />
+                </div>
+                <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">Connected</p>
+                <p className="text-[11px] text-amber-600 dark:text-gold-400 font-bold">
+                  Region: ap-south-1 (Mumbai)
+                </p>
+              </div>
+            </div>
+
+            {/* Recent Website Inquiries Quick Widget in Overview */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
+                <div>
+                  <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <MessageSquare className="w-5 h-5 text-gold-500" />
+                    Recent Website Inquiries & Consultations
+                  </h3>
+                  <p className="text-slate-600 dark:text-slate-400 text-xs">Live queries submitted from the website Contact Form and Academic Advisory pages.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => fetchLeads && fetchLeads()}
+                    className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300 rounded-lg border border-slate-300 dark:border-navy-800 transition cursor-pointer"
+                    title="Refresh Inquiries"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLeads ? 'animate-spin text-gold-500' : ''}`} />
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('inquiries')}
+                    className="py-1 px-3 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-xl font-bold text-xs hover:opacity-90 transition cursor-pointer flex items-center gap-1"
+                  >
+                    <span>View All ({leads.length})</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {leads.length === 0 ? (
+                <div className="text-center py-6 text-slate-500 dark:text-slate-400 text-xs">
+                  No website inquiries yet. Submissions from the website will appear here automatically.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-navy-950 text-slate-600 dark:text-slate-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-2.5 font-bold whitespace-nowrap">Reference ID</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Candidate Name</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Phone Number</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Email Address</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Service Requested</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Date</th>
+                        <th className="p-2.5 font-bold whitespace-nowrap">Status</th>
+                        <th className="p-2.5 font-bold text-right whitespace-nowrap">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
+                      {leads.slice(0, 5).map(lead => (
+                        <tr key={lead.id} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
+                          {/* 1. Reference ID */}
+                          <td className="p-2.5 whitespace-nowrap font-mono text-[11px] font-bold text-gold-600 dark:text-gold-400">
+                            {lead.referenceNumber || (lead.id ? (lead.id.startsWith('#') ? lead.id : `#${lead.id.slice(0, 8)}`) : '—')}
+                          </td>
+
+                          {/* 2. Candidate Name */}
+                          <td className="p-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <div className="w-6 h-6 rounded-full bg-gold-500/20 text-gold-600 dark:text-gold-400 flex items-center justify-center font-bold text-[10px] shrink-0">
+                                {(lead.name || 'U').charAt(0).toUpperCase()}
+                              </div>
+                              <span className="truncate max-w-[120px]">{lead.name}</span>
+                            </div>
+                          </td>
+
+                          {/* 3. Phone Number */}
+                          <td className="p-2.5 whitespace-nowrap font-mono text-[11px]">
+                            {lead.phone ? (
+                              <a
+                                href={`https://wa.me/${cleanPhoneForWa(lead.phone)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-slate-700 dark:text-slate-300 hover:text-emerald-500 flex items-center gap-1.5 transition group"
+                              >
+                                <Phone className="w-3 h-3 text-emerald-500 shrink-0 group-hover:scale-110 transition" />
+                                <span>{lead.phone}</span>
+                              </a>
+                            ) : (
+                              <span className="text-slate-400 italic text-[10px]">—</span>
+                            )}
+                          </td>
+
+                          {/* 4. Email Address */}
+                          <td className="p-2.5 font-mono text-[11px]">
+                            {lead.email ? (
+                              <a
+                                href={`mailto:${lead.email}`}
+                                className="text-slate-700 dark:text-slate-300 hover:text-gold-500 flex items-center gap-1.5 truncate max-w-[160px] transition group"
+                                title={lead.email}
+                              >
+                                <Mail className="w-3 h-3 text-blue-500 shrink-0 group-hover:scale-110 transition" />
+                                <span className="truncate">{lead.email}</span>
+                              </a>
+                            ) : (
+                              <span className="text-slate-400 italic text-[10px]">—</span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-slate-500 dark:text-slate-400 text-[10px] whitespace-nowrap">
+                            {formatLeadDate(lead.createdAt)}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${lead.status === 'New'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
+                              }`}>
+                              {lead.status || 'New'}
+                            </span>
+                          </td>
+                          <td className="p-2.5 text-right">
+                            <button
+                              onClick={() => setSelectedLead(lead)}
+                              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                            >
+                              Details
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* System Role Distribution Breakdown */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Award className="w-5 h-5 text-gold-500" />
+                Enterprise Role Distribution & Permissions Summary
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {[
+                  { title: 'Super Admin', count: employees.filter(e => e.role === 'Super Admin').length || 1, desc: 'Full System Control & User Management' },
+                  { title: 'Placement Coordinator', count: employees.filter(e => e.role === 'Placement Coordinator').length, desc: 'Interview Coordination, Offers & Joining' },
+                  { title: 'Interviewer', count: employees.filter(e => e.role === 'Interviewer').length, desc: 'Assigned Interviews & Technical Evaluation' },
+                  { title: 'HR Operations', count: employees.filter(e => e.role === 'HR Operations').length, desc: 'Screening, Doc Verification & Coordinator Handoff' },
+                  { title: 'Recruiter / HR Lead', count: employees.filter(e => e.role === 'Recruiter' || e.role === 'HR Lead').length, desc: 'Sourcing Pipeline & Workforce Oversight' }
+                ].map((roleCard, idx) => (
+                  <div key={idx} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-1">
+                    <span className="text-[10px] font-bold text-gold-600 dark:text-gold-400 uppercase tracking-wider block">{roleCard.title}</span>
+                    <p className="font-serif text-2xl font-extrabold text-slate-900 dark:text-white">{roleCard.count} Active</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">{roleCard.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Interviewer & Placement Coordinator Live Performance Oversight */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-5 shadow-sm">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                  <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <UserCheck className="w-5 h-5 text-gold-500" />
+                    Interviewer &amp; Placement Coordinator Performance Monitor (Live DB)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Pipeline Total: <strong>{workflowOverview.totals.totalCandidatesInWorkflow}</strong> • Selected: <strong>{workflowOverview.totals.totalSelected}</strong> • Placements Completed: <strong>{workflowOverview.totals.totalPlaced}</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('employees')}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-xs font-bold cursor-pointer"
+                  >
+                    Manage Roles &amp; Employees
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule?.('interview-management')}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 text-xs font-bold cursor-pointer"
+                  >
+                    View All Interviews
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule?.('placement-coordinator')}
+                    className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    View All Placements
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                  <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Interviewer Performance ({workflowOverview.interviewerPerformance.length})</h4>
+                  {workflowOverview.interviewerPerformance.length === 0 ? (
+                    <p className="text-slate-500">No Interviewer accounts found.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {workflowOverview.interviewerPerformance.map((iv) => (
+                        <div key={iv.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{iv.name} <span className="text-[10px] font-mono text-slate-500">({iv.employeeId})</span></p>
+                            <p className="text-[11px] text-slate-500">{iv.email} • Avg Rating: {iv.avgScoreGiven || '—'}/5</p>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                            <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {iv.totalAssigned}</span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Done: {iv.completedInterviews}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700">Pending: {iv.pendingEvaluations}</span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Selected: {iv.selectedCount}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                  <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Placement Coordinator Performance ({workflowOverview.coordinatorPerformance.length})</h4>
+                  {workflowOverview.coordinatorPerformance.length === 0 ? (
+                    <p className="text-slate-500">No Placement Coordinator accounts found.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {workflowOverview.coordinatorPerformance.map((pc) => (
+                        <div key={pc.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{pc.name} <span className="text-[10px] font-mono text-slate-500">({pc.employeeId})</span></p>
+                            <p className="text-[11px] text-slate-500">{pc.email}</p>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                            <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {pc.totalAssigned}</span>
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">Sched: {pc.scheduledInterviews}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800">Offers: {pc.offersReleased}</span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Placed: {pc.joinedCount}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: WEBSITE INQUIRIES & LEADS */}
+        {activeTab === 'inquiries' && (
+          <div className="space-y-6 animate-in fade-in">
+            {/* Header Controls Card */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-200 dark:border-navy-800 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-0.5 rounded uppercase tracking-wider">
+                      Phase 12 • Enterprise Lead Tracking & CRM
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                      Real-time SQLite Connected
+                    </span>
+                  </div>
+                  <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white mt-1">
+                    Website Inquiries, Leads & Customer Tracking System
+                  </h2>
+                  <p className="text-slate-600 dark:text-slate-400 text-xs">
+                    Review and manage all incoming service consultations, admissions requests, follow-ups, and customer lifecycles across all 6 verified service catalogs.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      if (fetchLeads) fetchLeads();
+                      if (fetchConsultingMetrics) fetchConsultingMetrics();
+                      if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
+                      if (fetchFollowUpsSummary) fetchFollowUpsSummary();
+                    }}
+                    disabled={loadingLeads}
+                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 rounded-xl border border-slate-300 dark:border-navy-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                    title="Sync inquiries from database"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLeads ? 'animate-spin text-gold-500' : ''}`} />
+                    <span>{loadingLeads ? 'Syncing...' : 'Sync Live'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sub-View Switcher: Service Breakdown vs Follow-Up Queue */}
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-b border-slate-200 dark:border-navy-800 pb-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInquiriesSubView('services');
+                    if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${inquiriesSubView === 'services'
+                      ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
+                      : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
+                    }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>Service Performance Breakdown (6 Catalogs)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInquiriesSubView('followups');
+                    if (fetchFollowUpsSummary) fetchFollowUpsSummary();
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${inquiriesSubView === 'followups'
+                      ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
+                      : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
+                    }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Follow-Up Schedule Queue</span>
+                  {(followUpsSummary?.counts?.overdue > 0 || followUpsSummary?.counts?.dueToday > 0) && (
+                    <span className="bg-rose-500 text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full">
+                      {(followUpsSummary?.counts?.overdue || 0) + (followUpsSummary?.counts?.dueToday || 0)} Urgent
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+            {/* SUB-VIEW 2: FOLLOW-UP SCHEDULE QUEUE */}
+            {inquiriesSubView === 'followups' && (
+              <div className="space-y-6">
+                {/* Overdue Queue */}
+                <div className="glass-card bg-white dark:bg-navy-900 border border-rose-500/30 p-6 rounded-3xl space-y-4 shadow-sm">
+                  <div className="flex items-center justify-between border-b border-rose-500/20 pb-3">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-5 h-5 text-rose-500" />
+                      <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
+                        Overdue Follow-ups ({followUpsSummary?.counts?.overdue || 0})
+                      </h3>
+                    </div>
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400">
+                      High Priority Action Required
+                    </span>
+                  </div>
+
+                  {(!followUpsSummary?.data?.overdue || followUpsSummary.data.overdue.length === 0) ? (
+                    <div className="text-center py-6 text-slate-500 text-xs">
+                      ✓ No overdue client follow-ups in queue!
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {followUpsSummary.data.overdue.map(fu => (
+                        <div key={fu.id} className="p-4 bg-rose-500/5 dark:bg-navy-950 rounded-2xl border border-rose-500/20 space-y-2 text-xs">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <p className="font-bold text-slate-900 dark:text-white text-sm">{fu.leadName || 'Client'}</p>
+                              <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
+                            </div>
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500 text-white">
+                              OVERDUE
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 font-medium">{fu.notes || fu.type || 'Consultation follow-up'}</p>
+                          <div className="text-[11px] text-slate-500 flex items-center justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
+                            <span>Scheduled: <strong className="text-rose-600 font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
+                            <span>Assigned: <strong>{fu.assignedTo || 'Staff'}</strong></span>
+                          </div>
+                          <div className="flex items-center justify-end gap-2 pt-1">
+                            {fu.leadPhone && (
+                              <a
+                                href={`https://wa.me/${cleanPhoneForWa(fu.leadPhone)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition flex items-center gap-1"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                <span>WhatsApp</span>
+                              </a>
+                            )}
+                            <button
+                              onClick={() => handleCompleteFollowUp(fu.id)}
+                              className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Mark Done</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Due Today Queue */}
+                <div className="glass-card bg-white dark:bg-navy-900 border border-amber-500/30 p-6 rounded-3xl space-y-4 shadow-sm">
+                  <div className="flex items-center justify-between border-b border-amber-500/20 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-5 h-5 text-amber-500" />
+                      <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
+                        Due Today ({followUpsSummary?.counts?.dueToday || 0})
+                      </h3>
+                    </div>
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                      Scheduled for Today
+                    </span>
+                  </div>
+
+                  {(!followUpsSummary?.data?.dueToday || followUpsSummary.data.dueToday.length === 0) ? (
+                    <div className="text-center py-6 text-slate-500 text-xs">
+                      No follow-ups due today.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {followUpsSummary.data.dueToday.map(fu => (
+                        <div key={fu.id} className="p-4 bg-amber-500/5 dark:bg-navy-950 rounded-2xl border border-amber-500/20 space-y-2 text-xs">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <p className="font-bold text-slate-900 dark:text-white text-sm">{fu.leadName || 'Client'}</p>
+                              <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
+                            </div>
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500 text-navy-950">
+                              DUE TODAY
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 font-medium">{fu.notes || fu.type || 'Consultation follow-up'}</p>
+                          <div className="text-[11px] text-slate-500 flex items-center justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
+                            <span>Time: <strong className="text-amber-600 font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
+                            <span>Assigned: <strong>{fu.assignedTo || 'Staff'}</strong></span>
+                          </div>
+                          <div className="flex items-center justify-end gap-2 pt-1">
+                            {fu.leadPhone && (
+                              <a
+                                href={`https://wa.me/${cleanPhoneForWa(fu.leadPhone)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition flex items-center gap-1"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                <span>WhatsApp</span>
+                              </a>
+                            )}
+                            <button
+                              onClick={() => handleCompleteFollowUp(fu.id)}
+                              className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Mark Done</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Upcoming Queue */}
+                <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-5 h-5 text-blue-500" />
+                      <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
+                        Upcoming Follow-ups ({followUpsSummary?.counts?.upcoming || 0})
+                      </h3>
+                    </div>
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400">
+                      Next 7 - 30 Days
+                    </span>
+                  </div>
+
+                  {(!followUpsSummary?.data?.upcoming || followUpsSummary.data.upcoming.length === 0) ? (
+                    <div className="text-center py-6 text-slate-500 text-xs">
+                      No upcoming follow-ups scheduled.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {followUpsSummary.data.upcoming.map(fu => (
+                        <div key={fu.id} className="p-3.5 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-2 text-xs">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{fu.leadName || 'Client'}</p>
+                            <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 font-medium truncate">{fu.notes || fu.type}</p>
+                          <div className="text-[10px] text-slate-500 flex justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
+                            <span>Due: <strong className="font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
+                            <span>{fu.assignedTo || 'Staff'}</span>
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5 pt-1">
+                            <button
+                              onClick={() => handleCompleteFollowUp(fu.id)}
+                              className="px-2 py-0.5 bg-slate-200 dark:bg-navy-800 hover:bg-emerald-600 hover:text-white rounded-lg font-bold text-[10px] transition cursor-pointer"
+                            >
+                              Mark Done
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* SUB-VIEW 3: SERVICE PERFORMANCE BREAKDOWN */}
+            {inquiriesSubView === 'services' && (
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-6 shadow-sm">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
+                  <div>
+                    <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <GraduationCap className="w-5 h-5 text-gold-500" />
+                      Service-Wise Conversion & Pipeline Breakdown
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Live analytics across the 6 verified academic & recruitment service catalogs.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
+                    }}
+                    className="px-3 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold border border-slate-300 dark:border-navy-700 cursor-pointer flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refresh Metrics</span>
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-3 font-extrabold">ACADEMIC / RECRUITMENT SERVICE</th>
+                        <th className="p-3 font-extrabold">CATEGORY</th>
+                        <th className="p-3 font-extrabold text-center">TOTAL LEADS</th>
+                        <th className="p-3 font-extrabold text-center">NEW</th>
+                        <th className="p-3 font-extrabold text-center">AWAITING FOLLOW-UP</th>
+                        <th className="p-3 font-extrabold text-center">IN PROGRESS</th>
+                        <th className="p-3 font-extrabold text-center">CONVERTED</th>
+                        <th className="p-3 font-extrabold text-center">CONVERSION RATE</th>
+                        <th className="p-3 font-extrabold text-right">ACTION</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
+                      {(serviceBreakdown.length > 0 ? serviceBreakdown : [
+                        { serviceId: 'intl-consult', serviceTitle: 'International Consulting', category: 'Consulting', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
+                        { serviceId: 'college-adm', serviceTitle: 'College Admission Assistance', category: 'Higher Education', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
+                        { serviceId: 'school-career', serviceTitle: 'School Student Career Guidance', category: 'K-12 & High School', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
+                        { serviceId: 'intl-adm', serviceTitle: 'International Admissions', category: 'Admissions', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
+                        { serviceId: 'school-academy', serviceTitle: 'Academy for School Students', category: 'Academic Enrichment', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
+                        { serviceId: 'exec-seminars-lang', serviceTitle: 'Seminars & Language', category: 'Test Prep & Executive', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 }
+                      ]).map(srv => (
+                        <tr key={srv.serviceId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
+                          <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                            <div className="w-6 h-6 rounded-lg bg-gold-500/10 text-gold-600 dark:text-gold-400 flex items-center justify-center font-bold text-[10px] shrink-0 border border-gold-500/20">
+                              🎓
+                            </div>
+                            <span className="truncate">{srv.serviceTitle}</span>
+                          </td>
+                          <td className="p-3">
+                            <span className="bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[10px] font-semibold border border-slate-200 dark:border-navy-700">
+                              {srv.category}
+                            </span>
+                          </td>
+                          <td className="p-3 text-center font-bold text-slate-900 dark:text-white font-mono">
+                            {srv.total}
+                          </td>
+                          <td className="p-3 text-center font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                            {srv.newCount}
+                          </td>
+                          <td className="p-3 text-center font-bold text-amber-600 dark:text-amber-400 font-mono">
+                            {srv.awaitingFollowUp}
+                          </td>
+                          <td className="p-3 text-center font-bold text-purple-600 dark:text-purple-400 font-mono">
+                            {srv.inProgress}
+                          </td>
+                          <td className="p-3 text-center font-bold text-teal-600 dark:text-teal-400 font-mono">
+                            {srv.converted}
+                          </td>
+                          <td className="p-3 text-center">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono ${srv.conversionRate > 0
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-navy-900 dark:text-slate-400'
+                              }`}>
+                              {srv.conversionRate}%
+                            </span>
+                          </td>
+                          <td className="p-3 text-right">
+                            <button
+                              onClick={() => {
+                                setLeadServiceFilter(srv.serviceId);
+                                setInquiriesSubView('leads');
+                                setLeadPage(1);
+                              }}
+                              className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition cursor-pointer flex items-center gap-1 ml-auto"
+                              title={`View all leads for ${srv.serviceTitle}`}
+                            >
+                              <span>Filter Leads</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: EMPLOYEES DIRECTORY & ADD EMPLOYEE FORM */}
+        {activeTab === 'employees' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in fade-in">
+
+            {/* Left 8 Cols: Employee Directory Table */}
+            <div className="lg:col-span-8 glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-200 dark:border-navy-800 pb-3">
+                <div>
+                  <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Employee Directory</h3>
+                  <p className="text-slate-700 dark:text-slate-300 font-medium text-xs">Registered system employees with granted CRM portal authorization.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      placeholder="Search employees..."
+                      className="bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white pl-8 pr-3 py-1.5 rounded-xl text-xs focus:outline-none focus:border-gold-500 font-semibold"
+                    />
+                  </div>
+                  <button onClick={() => setEmployees([...employees])} className="p-2 bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:text-gold-600 dark:hover:text-gold-400 rounded-xl border border-slate-300 dark:border-navy-800 transition cursor-pointer" title="Refresh Directory">
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-navy-950 text-slate-900 dark:text-gold-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
+                      <th className="p-3 font-extrabold whitespace-nowrap">EMPLOYEE NAME</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">EMPLOYEE ID</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">EMAIL</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">PHONE NUMBER</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">ROLE</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">DEPARTMENT</th>
+                      <th className="p-3 font-extrabold whitespace-nowrap">ACCOUNT STATUS</th>
+                      <th className="p-3 font-extrabold text-right whitespace-nowrap">ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
+                    {filteredEmployees.map((emp, idx) => (
+                      <tr key={emp.id} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
+                        {/* 1. Employee Name (Click to view Date-Wise Work Reports) */}
+                        <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center space-x-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openEmployeeWorkModal(emp)}
+                            className="flex items-center space-x-2.5 text-left hover:text-amber-700 dark:hover:text-gold-400 transition cursor-pointer group"
+                            title={`Click to view ${emp.name}'s date-wise daily work reports`}
+                          >
+                            <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-600/30 text-blue-700 dark:text-blue-400 font-bold flex items-center justify-center border border-blue-300 dark:border-blue-500/40 text-[11px] shrink-0">
+                              {emp.name.charAt(0).toUpperCase()}
+                            </div>
+                            <span className="truncate max-w-[140px] font-semibold group-hover:underline">{emp.name}</span>
+                          </button>
+                        </td>
+
+                        {/* 2. Employee ID */}
+                        <td className="p-3 font-mono font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-navy-800 border border-slate-200 dark:border-navy-700">
+                            {emp.employeeId || `EMP-${1001 + idx}`}
+                          </span>
+                        </td>
+
+                        {/* 3. Email */}
+                        <td className="p-3 font-mono text-slate-700 dark:text-slate-300 truncate max-w-[170px]" title={emp.email}>
+                          {emp.email}
+                        </td>
+
+                        {/* 4. Phone Number */}
+                        <td className="p-3 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {emp.phone}
+                        </td>
+
+                        {/* 5. Role */}
+                        <td className="p-3 whitespace-nowrap">
+                          <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${emp.role === 'Super Admin'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
+                              : emp.role === 'Admin'
+                                ? 'bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700'
+                                : emp.role === 'HR Lead'
+                                  ? 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-700'
+                                  : emp.role === 'Recruiter'
+                                    ? 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-700'
+                                    : emp.role === 'Placement Coordinator'
+                                      ? 'bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-700'
+                                      : 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700'
+                            }`}>
+                            {emp.role}
+                          </span>
+                        </td>
+
+                        {/* 6. Department */}
+                        <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap font-medium">
+                          {emp.department || getDepartmentForRole(emp.role)}
+                        </td>
+
+                        {/* 7. Account Status */}
+                        <td className="p-3 whitespace-nowrap">
+                          <button
+                            onClick={() => handleToggleEmployeeStatus(emp)}
+                            className={`px-2.5 py-0.5 rounded text-[10px] font-extrabold border transition cursor-pointer flex items-center gap-1.5 ${emp.status === 'Active'
+                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-400 dark:border-emerald-700 hover:bg-emerald-200'
+                                : 'bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-950/50 dark:text-rose-400 dark:border-rose-700 hover:bg-rose-200'
+                              }`}
+                            title="Click to toggle Active / Inactive"
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${emp.status === 'Active' ? 'bg-emerald-600 animate-pulse' : 'bg-rose-600'}`} />
+                            {emp.status}
+                          </button>
+                        </td>
+
+                        {/* 8. Actions */}
+                        <td className="p-3 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEmployeeWorkModal(emp)}
+                              className="p-1.5 text-amber-600 dark:text-gold-400 hover:bg-amber-100 dark:hover:bg-gold-500/20 rounded-lg transition cursor-pointer"
+                              title="View Date-Wise Daily Work Reports"
+                            >
+                              <FileText className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleEditClick(emp)}
+                              className="p-1.5 text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 rounded-lg transition cursor-pointer"
+                              title="Edit Employee Details & Role"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteEmployee(emp.id, emp.name, emp.employeeId)}
+                              className="p-1.5 text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 rounded-lg transition cursor-pointer"
+                              title="Delete Employee Account"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right 4 Cols: + Add New Employee Form */}
+            <div className="lg:col-span-4 glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm h-fit">
+              <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
+                <span className="flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-gold-500" />
+                  {editingEmployeeId ? 'Edit Employee Account' : '+ Add New Employee'}
+                </span>
+                {editingEmployeeId && (
+                  <button onClick={handleCancelEdit} type="button" className="text-xs font-bold text-slate-500 hover:text-rose-500 transition cursor-pointer">Cancel Edit</button>
+                )}
+              </h3>
+
+              <form onSubmit={handleSaveEmployee} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={newEmployee.name}
+                    onChange={e => setNewEmployee({ ...newEmployee, name: e.target.value })}
+                    placeholder="e.g. Sarah Al Zaabi"
+                    className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Email ID *</label>
+                  <input
+                    type="email"
+                    required
+                    value={newEmployee.email}
+                    onChange={e => {
+                      setNewEmployee({ ...newEmployee, email: e.target.value });
+                      if (emailError) setEmailError('');
+                    }}
+                    placeholder="sarah.hr@revivalinternational.com"
+                    className={`w-full bg-slate-100 dark:bg-navy-950 border ${emailError ? 'border-red-500 focus:border-red-500' : 'border-slate-300 dark:border-navy-700 focus:border-gold-500'} text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none`}
+                  />
+                  {emailError && <p className="text-red-500 text-[10px] font-bold mt-1">{emailError}</p>}
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Password *</label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      required
+                      value={newEmployee.password}
+                      onChange={e => setNewEmployee({ ...newEmployee, password: e.target.value })}
+                      placeholder="Set corporate password"
+                      className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 pr-10 font-bold focus:outline-none focus:border-gold-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-gold-500 dark:hover:text-gold-400 transition-colors p-1 flex items-center justify-center cursor-pointer"
+                      title={showPassword ? "Hide password" : "Show password"}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    value={newEmployee.phone}
+                    onChange={e => setNewEmployee({ ...newEmployee, phone: e.target.value })}
+                    placeholder="+971 50 123 4567"
+                    className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">
+                    Assign Corporate Role * (Exactly 6 Roles)
+                  </label>
+                  <select
+                    value={newEmployee.role}
+                    onChange={e => {
+                      const role = e.target.value;
+                      setNewEmployee({
+                        ...newEmployee,
+                        role,
+                        department: getDepartmentForRole(role)
+                      });
+                    }}
+                    className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
+                  >
+                    {CRM_ROLES.map(r => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Department</label>
+                  <input
+                    type="text"
+                    value={newEmployee.department || getDepartmentForRole(newEmployee.role)}
+                    onChange={e => setNewEmployee({ ...newEmployee, department: e.target.value })}
+                    className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className={`w-full py-3.5 text-white font-extrabold rounded-xl shadow-lg transition cursor-pointer flex items-center justify-center space-x-2 mt-2 ${editingEmployeeId ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700' : 'bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-700 hover:to-cyan-700'}`}
+                >
+                  {editingEmployeeId ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                  <span>{editingEmployeeId ? 'Update Employee Account' : 'Create Employee Account'}</span>
+                </button>
+              </form>
+            </div>
+
+          </div>
+        )}
+
+        {/* TAB: STAFF DAILY WORK REPORTS */}
+        {activeTab === 'work-reports' && (() => {
+          const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          const todayReports = dailyWorkReports.filter((r) => r.reportDate === todayKey);
+          const filteredReports = dailyWorkReports.filter((r) => {
+            if (workReportRoleFilter !== 'all' && r.role !== workReportRoleFilter) return false;
+            if (workReportDateFilter && r.reportDate !== workReportDateFilter) return false;
+            if (workReportSearch.trim()) {
+              const q = workReportSearch.trim().toLowerCase();
+              const hay = `${r.employeeName} ${r.employeeId} ${r.role} ${r.workCompleted} ${r.tasksCompleted} ${r.workInProgress}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const totalMinutesAll = filteredReports.reduce((sum, r) => sum + Number(r.workingMinutesAtReport || 0), 0);
+          const totalHoursLabel = `${Math.floor(totalMinutesAll / 60)}h ${String(totalMinutesAll % 60).padStart(2, '0')}m`;
+
+          return (
+            <div className="space-y-6 animate-in fade-in">
+              {/* Summary Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 rounded-2xl">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Total Submitted Reports</p>
+                  <p className="text-3xl font-extrabold font-serif text-slate-900 dark:text-white mt-1">{dailyWorkReports.length}</p>
+                </div>
+                <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 rounded-2xl">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Submitted Today ({todayKey})</p>
+                  <p className="text-3xl font-extrabold font-serif text-emerald-600 dark:text-emerald-400 mt-1">{todayReports.length}</p>
+                </div>
+                <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 rounded-2xl">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Staff Reported Today</p>
+                  <p className="text-3xl font-extrabold font-serif text-amber-600 dark:text-gold-400 mt-1">
+                    {new Set(todayReports.map((r) => r.employeeId)).size}
+                  </p>
+                </div>
+                <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-4 rounded-2xl">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Logged Work Hours (Filtered)</p>
+                  <p className="text-3xl font-extrabold font-serif text-indigo-600 dark:text-indigo-400 mt-1">{totalHoursLabel}</p>
+                </div>
+              </div>
+
+              {/* Staff Roster Quick Cards — Click any person to inspect Date-Wise Work */}
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white">
+                      Click an Employee to View Date-Wise Daily Work
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Select any staff member below to inspect what work they completed on any specific date.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchDailyWorkReports}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingWorkReports ? 'animate-spin' : ''}`} />
+                    Refresh Reports
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 pt-1">
+                  {employees.filter((e) => e.role !== 'Super Admin').map((emp) => {
+                    const empKey = emp.employeeId || emp.id;
+                    const empReports = dailyWorkReports.filter((r) => r.employeeId === empKey || String(r.employeeName || '').toLowerCase() === String(emp.name || '').toLowerCase());
+                    const reportedToday = empReports.some((r) => r.reportDate === todayKey);
+                    return (
                       <button
-                        onClick={() => handleLateApprovalDecision(req.id, 'APPROVED', req.employeeName)}
-                        disabled={approvingId === req.id}
-                        className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                        key={emp.id}
+                        type="button"
+                        onClick={() => openEmployeeWorkModal(emp)}
+                        className="text-left p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 hover:border-amber-400 dark:hover:border-gold-500/50 transition cursor-pointer group"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{approvingId === req.id ? 'Approving...' : 'Approve Access'}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-xs text-slate-900 dark:text-white group-hover:text-amber-700 dark:group-hover:text-gold-400 truncate">
+                            {emp.name}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${reportedToday
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30'
+                              : 'bg-slate-200/70 text-slate-600 border-slate-300 dark:bg-navy-800 dark:text-slate-400 dark:border-navy-700'
+                            }`}>
+                            {reportedToday ? 'Reported Today' : `${empReports.length} Reports`}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">{emp.role} • {empKey}</p>
+                        <p className="text-[10px] font-bold text-amber-700 dark:text-gold-400 mt-1.5">
+                          View Date-Wise Work →
+                        </p>
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Submitted Reports Table */}
+              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white">
+                    All Submitted End-of-Day Work Reports ({filteredReports.length})
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        value={workReportSearch}
+                        onChange={(e) => setWorkReportSearch(e.target.value)}
+                        placeholder="Search employee or work..."
+                        className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={workReportRoleFilter}
+                      onChange={(e) => setWorkReportRoleFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs font-bold"
+                    >
+                      <option value="all">All Roles</option>
+                      {CRM_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+                    </select>
+                    <input
+                      type="date"
+                      value={workReportDateFilter}
+                      onChange={(e) => setWorkReportDateFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs font-bold"
+                    />
+                    {workReportDateFilter && (
                       <button
-                        onClick={() => handleLateApprovalDecision(req.id, 'REJECTED', req.employeeName)}
-                        disabled={approvingId === req.id}
-                        className="py-1.5 px-3 bg-slate-100 dark:bg-navy-800 hover:bg-rose-100 text-rose-700 dark:text-rose-300 rounded-xl text-xs font-bold transition cursor-pointer border border-slate-200 dark:border-navy-700 disabled:opacity-50"
+                        type="button"
+                        onClick={() => setWorkReportDateFilter('')}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-navy-800 text-xs font-bold cursor-pointer"
                       >
-                        ✕ Reject
+                        All Dates
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-navy-950 text-slate-600 dark:text-gold-400 uppercase text-[10px] border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-3">Date</th>
+                        <th className="p-3">Employee &amp; Role</th>
+                        <th className="p-3">Worked Hours</th>
+                        <th className="p-3">Work Completed Today</th>
+                        <th className="p-3">Tasks &amp; Next Steps</th>
+                        <th className="p-3 text-right">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-navy-800">
+                      {filteredReports.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-8 text-center text-slate-500">
+                            No daily work reports submitted yet for the selected filters. Reports automatically appear here when employees submit their report during Logout.
+                          </td>
+                        </tr>
+                      ) : filteredReports.map((rep) => {
+                        const matchedEmp = employees.find((e) => e.employeeId === rep.employeeId || e.name === rep.employeeName) || {
+                          id: rep.employeeId,
+                          employeeId: rep.employeeId,
+                          name: rep.employeeName,
+                          role: rep.role,
+                          department: rep.department
+                        };
+                        return (
+                          <tr
+                            key={rep.id}
+                            onClick={() => openEmployeeWorkModal(matchedEmp)}
+                            className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition cursor-pointer"
+                          >
+                            <td className="p-3 font-mono font-bold whitespace-nowrap">{rep.reportDate}</td>
+                            <td className="p-3">
+                              <p className="font-bold text-slate-900 dark:text-white">{rep.employeeName}</p>
+                              <p className="text-[10px] text-slate-500">{rep.role} • {rep.employeeId}</p>
+                            </td>
+                            <td className="p-3 whitespace-nowrap font-semibold">
+                              {rep.workingHoursFormatted || `${Math.floor((rep.workingMinutesAtReport || 0) / 60)}h ${(rep.workingMinutesAtReport || 0) % 60}m`}
+                            </td>
+                            <td className="p-3 max-w-sm">
+                              <p className="line-clamp-2 text-slate-800 dark:text-slate-200">{rep.workCompleted}</p>
+                            </td>
+                            <td className="p-3 max-w-xs text-[11px] text-slate-500">
+                              {rep.tasksCompleted ? <p className="truncate">Tasks: {rep.tasksCompleted}</p> : null}
+                              {rep.plannedNextSteps ? <p className="truncate">Next: {rep.plannedNextSteps}</p> : null}
+                            </td>
+                            <td className="p-3 text-right whitespace-nowrap">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-gold-500/20 text-amber-900 dark:text-gold-300 font-bold text-[11px]">
+                                View History
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* TAB 6: MASTER DATA */}
+        {activeTab === 'master' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in">
+
+            {/* Master Industry Sectors */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
+                <Database className="w-5 h-5 text-gold-500" />
+                Master Industry Recruitment Sectors
+              </h3>
+
+              <div className="space-y-2">
+                {masterSectors.map((sector, idx) => (
+                  <div key={idx} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex justify-between items-center font-bold text-slate-900 dark:text-white group transition-all hover:border-slate-300 dark:hover:border-navy-700">
+                    <span>{sector}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded font-extrabold">Active</span>
+                      <button onClick={() => handleRemoveMasterSector(sector)} className="text-slate-400 dark:text-slate-500 hover:text-rose-500 dark:hover:text-rose-400 transition cursor-pointer" title="Remove Sector">
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
 
-          {/* Executive Metrics Cards Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
-              <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-xs">Total Staff Accounts</span>
-                <Users className="w-5 h-5 text-gold-500" />
-              </div>
-              <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">{employees.length}</p>
-              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
-                <TrendingUp className="w-3.5 h-3.5" /> 100% Authorized Active Accounts
-              </p>
-            </div>
-
-            {/* Live Website Inquiries KPI Card */}
-            <div 
-              onClick={() => setActiveTab('inquiries')}
-              className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2 cursor-pointer hover:border-gold-500/50 hover:shadow-md transition group"
-            >
-              <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-xs">Website Leads & Inquiries</span>
-                <MessageSquare className="w-5 h-5 text-gold-500 group-hover:scale-110 transition" />
-              </div>
-              <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                {leads.length}
-                {leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length > 0 && (
-                  <span className="text-[10px] font-sans px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-400 font-extrabold animate-pulse">
-                    {leads.filter(l => l.status === 'New' || l.status === 'New Enquiry').length} New
-                  </span>
-                )}
-              </p>
-              <p className="text-[11px] text-gold-600 dark:text-gold-400 font-bold flex items-center justify-between">
-                <span>Real-Time Sync Active</span>
-                <span className="group-hover:underline">Open Leads Tab →</span>
-              </p>
-            </div>
-
-            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
-              <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-xs">Security System Health</span>
-                <ShieldCheck className="w-5 h-5 text-emerald-500" />
-              </div>
-              <p className="font-serif text-3xl font-bold text-emerald-600 dark:text-emerald-400">Optimal</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
-                256-Bit SSL • JWT Auth Active
-              </p>
-            </div>
-
-            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
-              <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-xs">Today's Attendance</span>
-                <UserCheck className="w-5 h-5 text-blue-500" />
-              </div>
-              <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">4 / 5</p>
-              <p className="text-[11px] text-blue-600 dark:text-blue-400 font-bold">
-                80% Staff Present On Duty
-              </p>
-            </div>
-
-            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-5 rounded-2xl shadow-sm space-y-2">
-              <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-xs">AWS S3 Compliance Vault</span>
-                <Database className="w-5 h-5 text-amber-500" />
-              </div>
-              <p className="font-serif text-3xl font-bold text-slate-900 dark:text-white">Connected</p>
-              <p className="text-[11px] text-amber-600 dark:text-gold-400 font-bold">
-                Region: ap-south-1 (Mumbai)
-              </p>
-            </div>
-          </div>
-
-          {/* Recent Website Inquiries Quick Widget in Overview */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
-              <div>
-                <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <MessageSquare className="w-5 h-5 text-gold-500" />
-                  Recent Website Inquiries & Consultations
-                </h3>
-                <p className="text-slate-600 dark:text-slate-400 text-xs">Live queries submitted from the website Contact Form and Academic Advisory pages.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => fetchLeads && fetchLeads()}
-                  className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300 rounded-lg border border-slate-300 dark:border-navy-800 transition cursor-pointer"
-                  title="Refresh Inquiries"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLeads ? 'animate-spin text-gold-500' : ''}`} />
+              <form onSubmit={handleAddMasterSector} className="flex gap-2 pt-2">
+                <input
+                  type="text"
+                  value={newSectorInput}
+                  onChange={e => setNewSectorInput(e.target.value)}
+                  placeholder="Add new industry sector..."
+                  className="flex-1 bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
+                />
+                <button type="submit" className="py-2.5 px-4 bg-gold-500 text-navy-950 font-extrabold rounded-xl shadow-gold-glow hover:bg-gold-400 transition cursor-pointer flex items-center gap-1">
+                  <Plus className="w-4 h-4" /> Add
                 </button>
-                <button
-                  onClick={() => setActiveTab('inquiries')}
-                  className="py-1 px-3 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-xl font-bold text-xs hover:opacity-90 transition cursor-pointer flex items-center gap-1"
-                >
-                  <span>View All ({leads.length})</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              </form>
             </div>
 
-            {leads.length === 0 ? (
-              <div className="text-center py-6 text-slate-500 dark:text-slate-400 text-xs">
-                No website inquiries yet. Submissions from the website will appear here automatically.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 dark:bg-navy-950 text-slate-600 dark:text-slate-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
-                      <th className="p-2.5 font-bold whitespace-nowrap">Reference ID</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Candidate Name</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Phone Number</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Email Address</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Service Requested</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Date</th>
-                      <th className="p-2.5 font-bold whitespace-nowrap">Status</th>
-                      <th className="p-2.5 font-bold text-right whitespace-nowrap">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
-                    {leads.slice(0, 5).map(lead => (
-                      <tr key={lead.id} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                        {/* 1. Reference ID */}
-                        <td className="p-2.5 whitespace-nowrap font-mono text-[11px] font-bold text-gold-600 dark:text-gold-400">
-                          {lead.referenceNumber || (lead.id ? (lead.id.startsWith('#') ? lead.id : `#${lead.id.slice(0, 8)}`) : '—')}
-                        </td>
+            {/* Master Visa Protocols */}
+            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
+              <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
+                <Globe className="w-5 h-5 text-blue-500" />
+                Master International Visa Protocols
+              </h3>
 
-                        {/* 2. Candidate Name */}
-                        <td className="p-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <div className="w-6 h-6 rounded-full bg-gold-500/20 text-gold-600 dark:text-gold-400 flex items-center justify-center font-bold text-[10px] shrink-0">
-                              {(lead.name || 'U').charAt(0).toUpperCase()}
-                            </div>
-                            <span className="truncate max-w-[120px]">{lead.name}</span>
-                          </div>
-                        </td>
-
-                        {/* 3. Phone Number */}
-                        <td className="p-2.5 whitespace-nowrap font-mono text-[11px]">
-                          {lead.phone ? (
-                            <a
-                              href={`https://wa.me/${cleanPhoneForWa(lead.phone)}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-slate-700 dark:text-slate-300 hover:text-emerald-500 flex items-center gap-1.5 transition group"
-                            >
-                              <Phone className="w-3 h-3 text-emerald-500 shrink-0 group-hover:scale-110 transition" />
-                              <span>{lead.phone}</span>
-                            </a>
-                          ) : (
-                            <span className="text-slate-400 italic text-[10px]">—</span>
-                          )}
-                        </td>
-
-                        {/* 4. Email Address */}
-                        <td className="p-2.5 font-mono text-[11px]">
-                          {lead.email ? (
-                            <a
-                              href={`mailto:${lead.email}`}
-                              className="text-slate-700 dark:text-slate-300 hover:text-gold-500 flex items-center gap-1.5 truncate max-w-[160px] transition group"
-                              title={lead.email}
-                            >
-                              <Mail className="w-3 h-3 text-blue-500 shrink-0 group-hover:scale-110 transition" />
-                              <span className="truncate">{lead.email}</span>
-                            </a>
-                          ) : (
-                            <span className="text-slate-400 italic text-[10px]">—</span>
-                          )}
-                        </td>
-                        <td className="p-2.5 text-slate-500 dark:text-slate-400 text-[10px] whitespace-nowrap">
-                          {formatLeadDate(lead.createdAt)}
-                        </td>
-                        <td className="p-2.5">
-                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                            lead.status === 'New'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
-                          }`}>
-                            {lead.status || 'New'}
-                          </span>
-                        </td>
-                        <td className="p-2.5 text-right">
-                          <button
-                            onClick={() => setSelectedLead(lead)}
-                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300 rounded-lg font-bold text-[10px] transition cursor-pointer"
-                          >
-                            Details
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* System Role Distribution Breakdown */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Award className="w-5 h-5 text-gold-500" />
-              Enterprise Role Distribution & Permissions Summary
-            </h3>
-            
-            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {[
-                { title: 'Super Admin', count: employees.filter(e => e.role === 'Super Admin').length || 1, desc: 'Full System Control & User Management' },
-                { title: 'Placement Coordinator', count: employees.filter(e => e.role === 'Placement Coordinator').length, desc: 'Interview Coordination, Offers & Joining' },
-                { title: 'Interviewer', count: employees.filter(e => e.role === 'Interviewer').length, desc: 'Assigned Interviews & Technical Evaluation' },
-                { title: 'HR Operations', count: employees.filter(e => e.role === 'HR Operations').length, desc: 'Screening, Doc Verification & Coordinator Handoff' },
-                { title: 'Recruiter / HR Lead', count: employees.filter(e => e.role === 'Recruiter' || e.role === 'HR Lead').length, desc: 'Sourcing Pipeline & Workforce Oversight' }
-              ].map((roleCard, idx) => (
-                <div key={idx} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-1">
-                  <span className="text-[10px] font-bold text-gold-600 dark:text-gold-400 uppercase tracking-wider block">{roleCard.title}</span>
-                  <p className="font-serif text-2xl font-extrabold text-slate-900 dark:text-white">{roleCard.count} Active</p>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">{roleCard.desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Interviewer & Placement Coordinator Live Performance Oversight */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-5 shadow-sm">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-              <div>
-                <h3 className="font-serif text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <UserCheck className="w-5 h-5 text-gold-500" />
-                  Interviewer &amp; Placement Coordinator Performance Monitor (Live DB)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Pipeline Total: <strong>{workflowOverview.totals.totalCandidatesInWorkflow}</strong> • Selected: <strong>{workflowOverview.totals.totalSelected}</strong> • Placements Completed: <strong>{workflowOverview.totals.totalPlaced}</strong>
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('employees')}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-xs font-bold cursor-pointer"
-                >
-                  Manage Roles &amp; Employees
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveModule?.('interview-management')}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 text-xs font-bold cursor-pointer"
-                >
-                  View All Interviews
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveModule?.('placement-coordinator')}
-                  className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 text-xs font-extrabold cursor-pointer"
-                >
-                  View All Placements
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
-                <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Interviewer Performance ({workflowOverview.interviewerPerformance.length})</h4>
-                {workflowOverview.interviewerPerformance.length === 0 ? (
-                  <p className="text-slate-500">No Interviewer accounts found.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {workflowOverview.interviewerPerformance.map((iv) => (
-                      <div key={iv.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{iv.name} <span className="text-[10px] font-mono text-slate-500">({iv.employeeId})</span></p>
-                          <p className="text-[11px] text-slate-500">{iv.email} • Avg Rating: {iv.avgScoreGiven || '—'}/5</p>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
-                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {iv.totalAssigned}</span>
-                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Done: {iv.completedInterviews}</span>
-                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700">Pending: {iv.pendingEvaluations}</span>
-                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Selected: {iv.selectedCount}</span>
-                        </div>
-                      </div>
-                    ))}
+              <div className="space-y-2">
+                {masterVisas.map((visa, idx) => (
+                  <div key={idx} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex justify-between items-center font-bold text-slate-900 dark:text-white group transition-all hover:border-slate-300 dark:hover:border-navy-700">
+                    <span>{visa}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-400 text-[10px] px-2 py-0.5 rounded font-extrabold">Configured</span>
+                      <button onClick={() => handleRemoveMasterVisa(visa)} className="text-slate-400 dark:text-slate-500 hover:text-rose-500 dark:hover:text-rose-400 transition cursor-pointer" title="Remove Visa Protocol">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                )}
+                ))}
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
-                <h4 className="font-bold text-slate-900 dark:text-white uppercase text-[11px]">Placement Coordinator Performance ({workflowOverview.coordinatorPerformance.length})</h4>
-                {workflowOverview.coordinatorPerformance.length === 0 ? (
-                  <p className="text-slate-500">No Placement Coordinator accounts found.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {workflowOverview.coordinatorPerformance.map((pc) => (
-                      <div key={pc.employeeId} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-wrap justify-between items-center gap-2">
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{pc.name} <span className="text-[10px] font-mono text-slate-500">({pc.employeeId})</span></p>
-                          <p className="text-[11px] text-slate-500">{pc.email}</p>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
-                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Assigned: {pc.totalAssigned}</span>
-                          <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">Sched: {pc.scheduledInterviews}</span>
-                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800">Offers: {pc.offersReleased}</span>
-                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Placed: {pc.joinedCount}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: WEBSITE INQUIRIES & LEADS */}
-      {activeTab === 'inquiries' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header Controls Card */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-200 dark:border-navy-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2.5 py-0.5 rounded uppercase tracking-wider">
-                    Phase 12 • Enterprise Lead Tracking & CRM
-                  </span>
-                  <span className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    Real-time SQLite Connected
-                  </span>
-                </div>
-                <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white mt-1">
-                  Website Inquiries, Leads & Customer Tracking System
-                </h2>
-                <p className="text-slate-600 dark:text-slate-400 text-xs">
-                  Review and manage all incoming service consultations, admissions requests, follow-ups, and customer lifecycles across all 6 verified service catalogs.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    if (fetchLeads) fetchLeads();
-                    if (fetchConsultingMetrics) fetchConsultingMetrics();
-                    if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
-                    if (fetchFollowUpsSummary) fetchFollowUpsSummary();
-                  }}
-                  disabled={loadingLeads}
-                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 rounded-xl border border-slate-300 dark:border-navy-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
-                  title="Sync inquiries from database"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLeads ? 'animate-spin text-gold-500' : ''}`} />
-                  <span>{loadingLeads ? 'Syncing...' : 'Sync Live'}</span>
+              <form onSubmit={handleAddMasterVisa} className="flex gap-2 pt-2">
+                <input
+                  type="text"
+                  value={newVisaInput}
+                  onChange={e => setNewVisaInput(e.target.value)}
+                  placeholder="Add new visa protocol..."
+                  className="flex-1 bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
+                />
+                <button type="submit" className="py-2.5 px-4 bg-blue-600 text-white font-extrabold rounded-xl shadow-md hover:bg-blue-700 transition cursor-pointer flex items-center gap-1">
+                  <Plus className="w-4 h-4" /> Add
                 </button>
-              </div>
+              </form>
             </div>
 
-            {/* Sub-View Switcher: Service Breakdown vs Follow-Up Queue */}
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-b border-slate-200 dark:border-navy-800 pb-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setInquiriesSubView('services');
-                  if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                  inquiriesSubView === 'services'
-                    ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
-                    : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
-                }`}
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>Service Performance Breakdown (6 Catalogs)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setInquiriesSubView('followups');
-                  if (fetchFollowUpsSummary) fetchFollowUpsSummary();
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                  inquiriesSubView === 'followups'
-                    ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
-                    : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Follow-Up Schedule Queue</span>
-                {(followUpsSummary?.counts?.overdue > 0 || followUpsSummary?.counts?.dueToday > 0) && (
-                  <span className="bg-rose-500 text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full">
-                    {(followUpsSummary?.counts?.overdue || 0) + (followUpsSummary?.counts?.dueToday || 0)} Urgent
-                  </span>
-                )}
-              </button>
-            </div>
           </div>
-          {/* SUB-VIEW 2: FOLLOW-UP SCHEDULE QUEUE */}
-          {inquiriesSubView === 'followups' && (
-            <div className="space-y-6">
-              {/* Overdue Queue */}
-              <div className="glass-card bg-white dark:bg-navy-900 border border-rose-500/30 p-6 rounded-3xl space-y-4 shadow-sm">
-                <div className="flex items-center justify-between border-b border-rose-500/20 pb-3">
+        )}
+
+        {/* FULL INQUIRY DETAILS & CONSULTING DOSSIER MODAL */}
+        {selectedLead && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-navy-950/80 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-4xl w-full p-5 sm:p-6 shadow-2xl space-y-5 text-slate-900 dark:text-white my-6 max-h-[92vh] flex flex-col">
+
+              {/* Header */}
+              <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-4 shrink-0">
+                <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <AlertCircle className="w-5 h-5 text-rose-500" />
-                    <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
-                      Overdue Follow-ups ({followUpsSummary?.counts?.overdue || 0})
-                    </h3>
+                    <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2 py-0.5 rounded uppercase">
+                      Consulting Dossier
+                    </span>
+                    {selectedLead.referenceNumber && (
+                      <span className="font-mono text-xs font-extrabold text-gold-600 dark:text-gold-400 bg-gold-500/10 border border-gold-500/30 px-2 py-0.5 rounded">
+                        {selectedLead.referenceNumber}
+                      </span>
+                    )}
+                    {selectedLead.priority && (
+                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded uppercase ${selectedLead.priority === 'Urgent' ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-400' :
+                          selectedLead.priority === 'High' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400' :
+                            'bg-slate-100 text-slate-700 dark:bg-navy-800 dark:text-slate-300'
+                        }`}>
+                        {selectedLead.priority}
+                      </span>
+                    )}
                   </div>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400">
-                    High Priority Action Required
-                  </span>
-                </div>
-
-                {(!followUpsSummary?.data?.overdue || followUpsSummary.data.overdue.length === 0) ? (
-                  <div className="text-center py-6 text-slate-500 text-xs">
-                    ✓ No overdue client follow-ups in queue!
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {followUpsSummary.data.overdue.map(fu => (
-                      <div key={fu.id} className="p-4 bg-rose-500/5 dark:bg-navy-950 rounded-2xl border border-rose-500/20 space-y-2 text-xs">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-slate-900 dark:text-white text-sm">{fu.leadName || 'Client'}</p>
-                            <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
-                          </div>
-                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500 text-white">
-                            OVERDUE
-                          </span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-300 font-medium">{fu.notes || fu.type || 'Consultation follow-up'}</p>
-                        <div className="text-[11px] text-slate-500 flex items-center justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
-                          <span>Scheduled: <strong className="text-rose-600 font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
-                          <span>Assigned: <strong>{fu.assignedTo || 'Staff'}</strong></span>
-                        </div>
-                        <div className="flex items-center justify-end gap-2 pt-1">
-                          {fu.leadPhone && (
-                            <a
-                              href={`https://wa.me/${cleanPhoneForWa(fu.leadPhone)}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition flex items-center gap-1"
-                            >
-                              <MessageSquare className="w-3 h-3" />
-                              <span>WhatsApp</span>
-                            </a>
-                          )}
-                          <button
-                            onClick={() => handleCompleteFollowUp(fu.id)}
-                            className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>Mark Done</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Due Today Queue */}
-              <div className="glass-card bg-white dark:bg-navy-900 border border-amber-500/30 p-6 rounded-3xl space-y-4 shadow-sm">
-                <div className="flex items-center justify-between border-b border-amber-500/20 pb-3">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-5 h-5 text-amber-500" />
-                    <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
-                      Due Today ({followUpsSummary?.counts?.dueToday || 0})
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">
-                    Scheduled for Today
-                  </span>
-                </div>
-
-                {(!followUpsSummary?.data?.dueToday || followUpsSummary.data.dueToday.length === 0) ? (
-                  <div className="text-center py-6 text-slate-500 text-xs">
-                    No follow-ups due today.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {followUpsSummary.data.dueToday.map(fu => (
-                      <div key={fu.id} className="p-4 bg-amber-500/5 dark:bg-navy-950 rounded-2xl border border-amber-500/20 space-y-2 text-xs">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-slate-900 dark:text-white text-sm">{fu.leadName || 'Client'}</p>
-                            <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
-                          </div>
-                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500 text-navy-950">
-                            DUE TODAY
-                          </span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-300 font-medium">{fu.notes || fu.type || 'Consultation follow-up'}</p>
-                        <div className="text-[11px] text-slate-500 flex items-center justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
-                          <span>Time: <strong className="text-amber-600 font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
-                          <span>Assigned: <strong>{fu.assignedTo || 'Staff'}</strong></span>
-                        </div>
-                        <div className="flex items-center justify-end gap-2 pt-1">
-                          {fu.leadPhone && (
-                            <a
-                              href={`https://wa.me/${cleanPhoneForWa(fu.leadPhone)}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition flex items-center gap-1"
-                            >
-                              <MessageSquare className="w-3 h-3" />
-                              <span>WhatsApp</span>
-                            </a>
-                          )}
-                          <button
-                            onClick={() => handleCompleteFollowUp(fu.id)}
-                            className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>Mark Done</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Upcoming Queue */}
-              <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-5 h-5 text-blue-500" />
-                    <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
-                      Upcoming Follow-ups ({followUpsSummary?.counts?.upcoming || 0})
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400">
-                    Next 7 - 30 Days
-                  </span>
-                </div>
-
-                {(!followUpsSummary?.data?.upcoming || followUpsSummary.data.upcoming.length === 0) ? (
-                  <div className="text-center py-6 text-slate-500 text-xs">
-                    No upcoming follow-ups scheduled.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {followUpsSummary.data.upcoming.map(fu => (
-                      <div key={fu.id} className="p-3.5 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-2 text-xs">
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{fu.leadName || 'Client'}</p>
-                          <span className="text-[10px] text-gold-600 dark:text-gold-400 font-semibold">{fu.leadServiceTitle || 'Academic Consultation'}</span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-300 font-medium truncate">{fu.notes || fu.type}</p>
-                        <div className="text-[10px] text-slate-500 flex justify-between pt-1 border-t border-slate-200 dark:border-navy-800">
-                          <span>Due: <strong className="font-mono">{formatLeadDate(fu.dueDateTime)}</strong></span>
-                          <span>{fu.assignedTo || 'Staff'}</span>
-                        </div>
-                        <div className="flex items-center justify-end gap-1.5 pt-1">
-                          <button
-                            onClick={() => handleCompleteFollowUp(fu.id)}
-                            className="px-2 py-0.5 bg-slate-200 dark:bg-navy-800 hover:bg-emerald-600 hover:text-white rounded-lg font-bold text-[10px] transition cursor-pointer"
-                          >
-                            Mark Done
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* SUB-VIEW 3: SERVICE PERFORMANCE BREAKDOWN */}
-          {inquiriesSubView === 'services' && (
-            <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-6 shadow-sm">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
-                <div>
-                  <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <GraduationCap className="w-5 h-5 text-gold-500" />
-                    Service-Wise Conversion & Pipeline Breakdown
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Live analytics across the 6 verified academic & recruitment service catalogs.
+                  <h3 className="font-serif text-2xl font-bold">{selectedLead.name}</h3>
+                  <p className="text-xs text-slate-500 font-medium">
+                    {selectedLead.organizationName || selectedLead.company || 'Individual / Student'} • Received {formatLeadDate(selectedLead.createdAt)}
                   </p>
                 </div>
-                <button
-                  onClick={() => {
-                    if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
-                  }}
-                  className="px-3 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold border border-slate-300 dark:border-navy-700 cursor-pointer flex items-center gap-1"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Refresh Metrics</span>
-                </button>
-              </div>
 
-              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
-                      <th className="p-3 font-extrabold">ACADEMIC / RECRUITMENT SERVICE</th>
-                      <th className="p-3 font-extrabold">CATEGORY</th>
-                      <th className="p-3 font-extrabold text-center">TOTAL LEADS</th>
-                      <th className="p-3 font-extrabold text-center">NEW</th>
-                      <th className="p-3 font-extrabold text-center">AWAITING FOLLOW-UP</th>
-                      <th className="p-3 font-extrabold text-center">IN PROGRESS</th>
-                      <th className="p-3 font-extrabold text-center">CONVERTED</th>
-                      <th className="p-3 font-extrabold text-center">CONVERSION RATE</th>
-                      <th className="p-3 font-extrabold text-right">ACTION</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
-                    {(serviceBreakdown.length > 0 ? serviceBreakdown : [
-                      { serviceId: 'intl-consult', serviceTitle: 'International Consulting', category: 'Consulting', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
-                      { serviceId: 'college-adm', serviceTitle: 'College Admission Assistance', category: 'Higher Education', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
-                      { serviceId: 'school-career', serviceTitle: 'School Student Career Guidance', category: 'K-12 & High School', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
-                      { serviceId: 'intl-adm', serviceTitle: 'International Admissions', category: 'Admissions', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
-                      { serviceId: 'school-academy', serviceTitle: 'Academy for School Students', category: 'Academic Enrichment', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 },
-                      { serviceId: 'exec-seminars-lang', serviceTitle: 'Seminars & Language', category: 'Test Prep & Executive', total: 0, newCount: 0, awaitingFollowUp: 0, inProgress: 0, converted: 0, conversionRate: 0 }
-                    ]).map(srv => (
-                      <tr key={srv.serviceId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                        <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                          <div className="w-6 h-6 rounded-lg bg-gold-500/10 text-gold-600 dark:text-gold-400 flex items-center justify-center font-bold text-[10px] shrink-0 border border-gold-500/20">
-                            🎓
-                          </div>
-                          <span className="truncate">{srv.serviceTitle}</span>
-                        </td>
-                        <td className="p-3">
-                          <span className="bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[10px] font-semibold border border-slate-200 dark:border-navy-700">
-                            {srv.category}
-                          </span>
-                        </td>
-                        <td className="p-3 text-center font-bold text-slate-900 dark:text-white font-mono">
-                          {srv.total}
-                        </td>
-                        <td className="p-3 text-center font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                          {srv.newCount}
-                        </td>
-                        <td className="p-3 text-center font-bold text-amber-600 dark:text-amber-400 font-mono">
-                          {srv.awaitingFollowUp}
-                        </td>
-                        <td className="p-3 text-center font-bold text-purple-600 dark:text-purple-400 font-mono">
-                          {srv.inProgress}
-                        </td>
-                        <td className="p-3 text-center font-bold text-teal-600 dark:text-teal-400 font-mono">
-                          {srv.converted}
-                        </td>
-                        <td className="p-3 text-center">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono ${
-                            srv.conversionRate > 0
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-600 dark:bg-navy-900 dark:text-slate-400'
-                          }`}>
-                            {srv.conversionRate}%
-                          </span>
-                        </td>
-                        <td className="p-3 text-right">
-                          <button
-                            onClick={() => {
-                              setLeadServiceFilter(srv.serviceId);
-                              setInquiriesSubView('leads');
-                              setLeadPage(1);
-                            }}
-                            className="px-2.5 py-1 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 rounded-lg font-bold text-[10px] hover:opacity-90 transition cursor-pointer flex items-center gap-1 ml-auto"
-                            title={`View all leads for ${srv.serviceTitle}`}
-                          >
-                            <span>Filter Leads</span>
-                            <ChevronRight className="w-3 h-3" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 2: EMPLOYEES DIRECTORY & ADD EMPLOYEE FORM */}
-      {activeTab === 'employees' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in fade-in">
-          
-          {/* Left 8 Cols: Employee Directory Table */}
-          <div className="lg:col-span-8 glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-200 dark:border-navy-800 pb-3">
-              <div>
-                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Employee Directory</h3>
-                <p className="text-slate-700 dark:text-slate-300 font-medium text-xs">Registered system employees with granted CRM portal authorization.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5" />
-                  <input 
-                    type="text" 
-                    value={searchQuery} 
-                    onChange={e=>setSearchQuery(e.target.value)} 
-                    placeholder="Search employees..." 
-                    className="bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white pl-8 pr-3 py-1.5 rounded-xl text-xs focus:outline-none focus:border-gold-500 font-semibold"
-                  />
-                </div>
-                <button onClick={() => setEmployees([...employees])} className="p-2 bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:text-gold-600 dark:hover:text-gold-400 rounded-xl border border-slate-300 dark:border-navy-800 transition cursor-pointer" title="Refresh Directory">
-                  <RefreshCw className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-navy-950 text-slate-900 dark:text-gold-400 font-serif uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800">
-                    <th className="p-3 font-extrabold whitespace-nowrap">EMPLOYEE NAME</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">EMPLOYEE ID</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">EMAIL</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">PHONE NUMBER</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">ROLE</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">DEPARTMENT</th>
-                    <th className="p-3 font-extrabold whitespace-nowrap">ACCOUNT STATUS</th>
-                    <th className="p-3 font-extrabold text-right whitespace-nowrap">ACTIONS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-navy-800 text-slate-800 dark:text-slate-300">
-                  {filteredEmployees.map((emp, idx) => (
-                    <tr key={emp.id} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                      {/* 1. Employee Name */}
-                      <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center space-x-2.5">
-                        <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-600/30 text-blue-700 dark:text-blue-400 font-bold flex items-center justify-center border border-blue-300 dark:border-blue-500/40 text-[11px] shrink-0">
-                          {emp.name.charAt(0).toUpperCase()}
-                        </div>
-                        <span className="truncate max-w-[140px] font-semibold">{emp.name}</span>
-                      </td>
-
-                      {/* 2. Employee ID */}
-                      <td className="p-3 font-mono font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-navy-800 border border-slate-200 dark:border-navy-700">
-                          {emp.employeeId || `EMP-${1001 + idx}`}
-                        </span>
-                      </td>
-
-                      {/* 3. Email */}
-                      <td className="p-3 font-mono text-slate-700 dark:text-slate-300 truncate max-w-[170px]" title={emp.email}>
-                        {emp.email}
-                      </td>
-
-                      {/* 4. Phone Number */}
-                      <td className="p-3 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {emp.phone}
-                      </td>
-
-                      {/* 5. Role */}
-                      <td className="p-3 whitespace-nowrap">
-                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${
-                          emp.role === 'Super Admin'
-                            ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
-                            : emp.role === 'Admin'
-                            ? 'bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700'
-                            : emp.role === 'HR Lead'
-                            ? 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-700'
-                            : emp.role === 'Recruiter'
-                            ? 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-700'
-                            : emp.role === 'Placement Coordinator'
-                            ? 'bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-700'
-                            : 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700'
-                        }`}>
-                          {emp.role}
-                        </span>
-                      </td>
-
-                      {/* 6. Department */}
-                      <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap font-medium">
-                        {emp.department || getDepartmentForRole(emp.role)}
-                      </td>
-
-                      {/* 7. Account Status */}
-                      <td className="p-3 whitespace-nowrap">
-                        <button
-                          onClick={() => handleToggleEmployeeStatus(emp)}
-                          className={`px-2.5 py-0.5 rounded text-[10px] font-extrabold border transition cursor-pointer flex items-center gap-1.5 ${
-                            emp.status === 'Active'
-                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-400 dark:border-emerald-700 hover:bg-emerald-200'
-                              : 'bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-950/50 dark:text-rose-400 dark:border-rose-700 hover:bg-rose-200'
-                          }`}
-                          title="Click to toggle Active / Inactive"
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${emp.status === 'Active' ? 'bg-emerald-600 animate-pulse' : 'bg-rose-600'}`} />
-                          {emp.status}
-                        </button>
-                      </td>
-
-                      {/* 8. Actions */}
-                      <td className="p-3 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
-                          <button 
-                            onClick={() => handleEditClick(emp)} 
-                            className="p-1.5 text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 rounded-lg transition cursor-pointer"
-                            title="Edit Employee Details & Role"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
-                          <button 
-                            onClick={() => handleDeleteEmployee(emp.id, emp.name, emp.employeeId)} 
-                            className="p-1.5 text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 rounded-lg transition cursor-pointer"
-                            title="Delete Employee Account"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Right 4 Cols: + Add New Employee Form */}
-          <div className="lg:col-span-4 glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm h-fit">
-            <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
-              <span className="flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-gold-500" />
-                {editingEmployeeId ? 'Edit Employee Account' : '+ Add New Employee'}
-              </span>
-              {editingEmployeeId && (
-                <button onClick={handleCancelEdit} type="button" className="text-xs font-bold text-slate-500 hover:text-rose-500 transition cursor-pointer">Cancel Edit</button>
-              )}
-            </h3>
-
-            <form onSubmit={handleSaveEmployee} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Full Name</label>
-                <input 
-                  type="text" 
-                  required 
-                  value={newEmployee.name} 
-                  onChange={e=>setNewEmployee({...newEmployee, name: e.target.value})} 
-                  placeholder="e.g. Sarah Al Zaabi" 
-                  className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Email ID *</label>
-                <input 
-                  type="email" 
-                  required 
-                  value={newEmployee.email} 
-                  onChange={e=>{
-                    setNewEmployee({...newEmployee, email: e.target.value});
-                    if (emailError) setEmailError('');
-                  }} 
-                  placeholder="sarah.hr@revivalinternational.com" 
-                  className={`w-full bg-slate-100 dark:bg-navy-950 border ${emailError ? 'border-red-500 focus:border-red-500' : 'border-slate-300 dark:border-navy-700 focus:border-gold-500'} text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none`}
-                />
-                {emailError && <p className="text-red-500 text-[10px] font-bold mt-1">{emailError}</p>}
-              </div>
-
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Password *</label>
-                <div className="relative">
-                  <input 
-                    type={showPassword ? "text" : "password"} 
-                    required 
-                    value={newEmployee.password} 
-                    onChange={e=>setNewEmployee({...newEmployee, password: e.target.value})} 
-                    placeholder="Set corporate password" 
-                    className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 pr-10 font-bold focus:outline-none focus:border-gold-500"
-                  />
+                <div className="flex items-center gap-2">
                   <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-gold-500 dark:hover:text-gold-400 transition-colors p-1 flex items-center justify-center cursor-pointer"
-                    title={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => handleCopyLead(selectedLead)}
+                    className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-navy-800 dark:hover:bg-navy-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                    title="Copy Dossier Info"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => handleArchiveToggle(selectedLead, !selectedLead.isArchived)}
+                    disabled={leadActionLoading}
+                    className={`p-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 ${selectedLead.isArchived
+                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                        : 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 hover:text-amber-600'
+                      }`}
+                    title={selectedLead.isArchived ? "Restore Lead from Archive" : "Archive Lead (Soft-delete)"}
+                  >
+                    {selectedLead.isArchived ? <RotateCcw className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                  </button>
+                  <a
+                    href={`https://wa.me/${cleanPhoneForWa(selectedLead.phone)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition cursor-pointer"
+                    title="WhatsApp Client"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                  </a>
+                  <a
+                    href={`mailto:${selectedLead.email}?subject=Regarding Your Consultation - The Revival International&body=Dear ${encodeURIComponent(selectedLead.name)},%0D%0A%0D%0A`}
+                    className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition cursor-pointer"
+                    title="Email Client"
+                  >
+                    <Mail className="w-4 h-4" />
+                  </a>
+                  <button
+                    onClick={() => setSelectedLead(null)}
+                    className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-400 hover:text-slate-600 dark:hover:text-white transition cursor-pointer"
+                  >
+                    <XCircle className="w-5 h-5" />
                   </button>
                 </div>
               </div>
 
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Phone Number</label>
-                <input 
-                  type="text" 
-                  value={newEmployee.phone} 
-                  onChange={e=>setNewEmployee({...newEmployee, phone: e.target.value})} 
-                  placeholder="+971 50 123 4567" 
-                  className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">
-                  Assign Corporate Role * (Exactly 6 Roles)
-                </label>
-                <select 
-                  value={newEmployee.role} 
-                  onChange={e => {
-                    const role = e.target.value;
-                    setNewEmployee({
-                      ...newEmployee,
-                      role,
-                      department: getDepartmentForRole(role)
-                    });
-                  }}
-                  className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
-                >
-                  {CRM_ROLES.map(r => (
-                    <option key={r} value={r}>{r}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-extrabold text-slate-800 dark:text-slate-200 mb-1">Department</label>
-                <input 
-                  type="text"
-                  value={newEmployee.department || getDepartmentForRole(newEmployee.role)} 
-                  onChange={e=>setNewEmployee({...newEmployee, department: e.target.value})} 
-                  className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
-                />
-              </div>
-
-              <button 
-                type="submit" 
-                className={`w-full py-3.5 text-white font-extrabold rounded-xl shadow-lg transition cursor-pointer flex items-center justify-center space-x-2 mt-2 ${editingEmployeeId ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700' : 'bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-700 hover:to-cyan-700'}`}
-              >
-                {editingEmployeeId ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-                <span>{editingEmployeeId ? 'Update Employee Account' : 'Create Employee Account'}</span>
-              </button>
-            </form>
-          </div>
-
-        </div>
-      )}
-
-      {/* TAB 6: MASTER DATA */}
-      {activeTab === 'master' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in">
-          
-          {/* Master Industry Sectors */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
-              <Database className="w-5 h-5 text-gold-500" />
-              Master Industry Recruitment Sectors
-            </h3>
-
-            <div className="space-y-2">
-              {masterSectors.map((sector, idx) => (
-                <div key={idx} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex justify-between items-center font-bold text-slate-900 dark:text-white group transition-all hover:border-slate-300 dark:hover:border-navy-700">
-                  <span>{sector}</span>
-                  <div className="flex items-center gap-3">
-                    <span className="bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded font-extrabold">Active</span>
-                    <button onClick={() => handleRemoveMasterSector(sector)} className="text-slate-400 dark:text-slate-500 hover:text-rose-500 dark:hover:text-rose-400 transition cursor-pointer" title="Remove Sector">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+              {/* Quick Workflow Action Strip (Persisted to SQLite) */}
+              <div className="bg-slate-50 dark:bg-navy-950 p-3.5 rounded-2xl border border-slate-200 dark:border-navy-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shrink-0 text-xs">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Pipeline Status</label>
+                  <select
+                    value={selectedLead.status || 'New Enquiry'}
+                    onChange={e => handleUpdateLeadField('status', e.target.value)}
+                    disabled={leadActionLoading}
+                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
+                  >
+                    <option value="New Enquiry">New Enquiry</option>
+                    <option value="Contact Pending">Contact Pending</option>
+                    <option value="Contacted">Contacted</option>
+                    <option value="Follow-up Required">Follow-up Required</option>
+                    <option value="Screening">Screening</option>
+                    <option value="Shortlisted">Shortlisted</option>
+                    <option value="Interview Scheduled">Interview Scheduled</option>
+                    <option value="Interview Completed">Interview Completed</option>
+                    <option value="Qualified">Qualified</option>
+                    <option value="Selected">Selected</option>
+                    <option value="Offer Released">Offer Released</option>
+                    <option value="Under Review">Under Review</option>
+                    <option value="Visa Processing">Visa Processing</option>
+                    <option value="Mobilization">Mobilization</option>
+                    <option value="Contract Active">Contract Active</option>
+                    <option value="Contract Ended">Contract Ended</option>
+                    <option value="Renewed">Renewed</option>
+                    <option value="In Progress">In Progress</option>
+                    <option value="Converted">Converted</option>
+                    <option value="Closed / Lost">Closed / Lost</option>
+                  </select>
                 </div>
-              ))}
-            </div>
 
-            <form onSubmit={handleAddMasterSector} className="flex gap-2 pt-2">
-              <input 
-                type="text" 
-                value={newSectorInput}
-                onChange={e => setNewSectorInput(e.target.value)}
-                placeholder="Add new industry sector..."
-                className="flex-1 bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
-              />
-              <button type="submit" className="py-2.5 px-4 bg-gold-500 text-navy-950 font-extrabold rounded-xl shadow-gold-glow hover:bg-gold-400 transition cursor-pointer flex items-center gap-1">
-                <Plus className="w-4 h-4" /> Add
-              </button>
-            </form>
-          </div>
-
-          {/* Master Visa Protocols */}
-          <div className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-6 rounded-3xl space-y-4 shadow-sm">
-            <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-200 dark:border-navy-800 pb-3">
-              <Globe className="w-5 h-5 text-blue-500" />
-              Master International Visa Protocols
-            </h3>
-
-            <div className="space-y-2">
-              {masterVisas.map((visa, idx) => (
-                <div key={idx} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex justify-between items-center font-bold text-slate-900 dark:text-white group transition-all hover:border-slate-300 dark:hover:border-navy-700">
-                  <span>{visa}</span>
-                  <div className="flex items-center gap-3">
-                    <span className="bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-400 text-[10px] px-2 py-0.5 rounded font-extrabold">Configured</span>
-                    <button onClick={() => handleRemoveMasterVisa(visa)} className="text-slate-400 dark:text-slate-500 hover:text-rose-500 dark:hover:text-rose-400 transition cursor-pointer" title="Remove Visa Protocol">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Priority Level</label>
+                  <select
+                    value={selectedLead.priority || 'Medium'}
+                    onChange={e => handleUpdateLeadField('priority', e.target.value)}
+                    disabled={leadActionLoading}
+                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
+                  >
+                    <option value="Low">Low</option>
+                    <option value="Medium">Medium</option>
+                    <option value="High">High</option>
+                    <option value="Urgent">Urgent</option>
+                  </select>
                 </div>
-              ))}
-            </div>
 
-            <form onSubmit={handleAddMasterVisa} className="flex gap-2 pt-2">
-              <input 
-                type="text" 
-                value={newVisaInput}
-                onChange={e => setNewVisaInput(e.target.value)}
-                placeholder="Add new visa protocol..."
-                className="flex-1 bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 text-slate-900 dark:text-white rounded-xl p-2.5 font-bold focus:outline-none focus:border-gold-500"
-              />
-              <button type="submit" className="py-2.5 px-4 bg-blue-600 text-white font-extrabold rounded-xl shadow-md hover:bg-blue-700 transition cursor-pointer flex items-center gap-1">
-                <Plus className="w-4 h-4" /> Add
-              </button>
-            </form>
-          </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Assigned Consultant</label>
+                  <select
+                    value={selectedLead.assignedEmployee || ''}
+                    onChange={e => handleUpdateLeadField('assignedEmployee', e.target.value)}
+                    disabled={leadActionLoading}
+                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
+                  >
+                    <option value="">Unassigned</option>
+                    {employees.map(emp => (
+                      <option key={emp.id} value={emp.name}>{emp.name} ({emp.role})</option>
+                    ))}
+                  </select>
+                </div>
 
-        </div>
-      )}
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Linked Organization</label>
+                  <select
+                    value={selectedLead.organizationId || ''}
+                    onChange={e => handleUpdateLeadField('organizationId', e.target.value)}
+                    disabled={leadActionLoading}
+                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
+                  >
+                    <option value="">None (Individual Applicant)</option>
+                    {clients.map(org => (
+                      <option key={org.id} value={org.id}>{org.name} ({org.organizationType || 'Partner'})</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-      {/* FULL INQUIRY DETAILS & CONSULTING DOSSIER MODAL */}
-      {selectedLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-navy-950/80 backdrop-blur-sm animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-4xl w-full p-5 sm:p-6 shadow-2xl space-y-5 text-slate-900 dark:text-white my-6 max-h-[92vh] flex flex-col">
-            
-            {/* Header */}
-            <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-4 shrink-0">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="bg-gold-500/20 text-gold-700 dark:text-gold-400 text-[10px] font-bold px-2 py-0.5 rounded uppercase">
-                    Consulting Dossier
-                  </span>
-                  {selectedLead.referenceNumber && (
-                    <span className="font-mono text-xs font-extrabold text-gold-600 dark:text-gold-400 bg-gold-500/10 border border-gold-500/30 px-2 py-0.5 rounded">
-                      {selectedLead.referenceNumber}
+              {/* Staff Confidential Internal Notes (Protected Admin Dossier) */}
+              <div className="bg-amber-500/5 dark:bg-navy-950 p-4 rounded-2xl border border-amber-500/25 dark:border-navy-800 space-y-2 shrink-0">
+                <div className="flex justify-between items-center">
+                  <div className="flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-gold-400" />
+                    <span className="text-[11px] font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                      Staff Internal Notes & Evaluation (Private / Not Public)
                     </span>
-                  )}
-                  {selectedLead.priority && (
-                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded uppercase ${
-                      selectedLead.priority === 'Urgent' ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-400' :
-                      selectedLead.priority === 'High' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400' :
-                      'bg-slate-100 text-slate-700 dark:bg-navy-800 dark:text-slate-300'
-                    }`}>
-                      {selectedLead.priority}
-                    </span>
-                  )}
-                </div>
-                <h3 className="font-serif text-2xl font-bold">{selectedLead.name}</h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  {selectedLead.organizationName || selectedLead.company || 'Individual / Student'} • Received {formatLeadDate(selectedLead.createdAt)}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleCopyLead(selectedLead)}
-                  className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-navy-800 dark:hover:bg-navy-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
-                  title="Copy Dossier Info"
-                >
-                  <Copy className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => handleArchiveToggle(selectedLead, !selectedLead.isArchived)}
-                  disabled={leadActionLoading}
-                  className={`p-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
-                    selectedLead.isArchived 
-                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40' 
-                      : 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 hover:text-amber-600'
-                  }`}
-                  title={selectedLead.isArchived ? "Restore Lead from Archive" : "Archive Lead (Soft-delete)"}
-                >
-                  {selectedLead.isArchived ? <RotateCcw className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
-                </button>
-                <a
-                  href={`https://wa.me/${cleanPhoneForWa(selectedLead.phone)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="p-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition cursor-pointer"
-                  title="WhatsApp Client"
-                >
-                  <MessageSquare className="w-4 h-4" />
-                </a>
-                <a
-                  href={`mailto:${selectedLead.email}?subject=Regarding Your Consultation - The Revival International&body=Dear ${encodeURIComponent(selectedLead.name)},%0D%0A%0D%0A`}
-                  className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition cursor-pointer"
-                  title="Email Client"
-                >
-                  <Mail className="w-4 h-4" />
-                </a>
-                <button 
-                  onClick={() => setSelectedLead(null)}
-                  className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-400 hover:text-slate-600 dark:hover:text-white transition cursor-pointer"
-                >
-                  <XCircle className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Workflow Action Strip (Persisted to SQLite) */}
-            <div className="bg-slate-50 dark:bg-navy-950 p-3.5 rounded-2xl border border-slate-200 dark:border-navy-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shrink-0 text-xs">
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Pipeline Status</label>
-                <select
-                  value={selectedLead.status || 'New Enquiry'}
-                  onChange={e => handleUpdateLeadField('status', e.target.value)}
-                  disabled={leadActionLoading}
-                  className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
-                >
-                  <option value="New Enquiry">New Enquiry</option>
-                  <option value="Contact Pending">Contact Pending</option>
-                  <option value="Contacted">Contacted</option>
-                  <option value="Follow-up Required">Follow-up Required</option>
-                  <option value="Screening">Screening</option>
-                  <option value="Shortlisted">Shortlisted</option>
-                  <option value="Interview Scheduled">Interview Scheduled</option>
-                  <option value="Interview Completed">Interview Completed</option>
-                  <option value="Qualified">Qualified</option>
-                  <option value="Selected">Selected</option>
-                  <option value="Offer Released">Offer Released</option>
-                  <option value="Under Review">Under Review</option>
-                  <option value="Visa Processing">Visa Processing</option>
-                  <option value="Mobilization">Mobilization</option>
-                  <option value="Contract Active">Contract Active</option>
-                  <option value="Contract Ended">Contract Ended</option>
-                  <option value="Renewed">Renewed</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Converted">Converted</option>
-                  <option value="Closed / Lost">Closed / Lost</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Priority Level</label>
-                <select
-                  value={selectedLead.priority || 'Medium'}
-                  onChange={e => handleUpdateLeadField('priority', e.target.value)}
-                  disabled={leadActionLoading}
-                  className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
-                >
-                  <option value="Low">Low</option>
-                  <option value="Medium">Medium</option>
-                  <option value="High">High</option>
-                  <option value="Urgent">Urgent</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Assigned Consultant</label>
-                <select
-                  value={selectedLead.assignedEmployee || ''}
-                  onChange={e => handleUpdateLeadField('assignedEmployee', e.target.value)}
-                  disabled={leadActionLoading}
-                  className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
-                >
-                  <option value="">Unassigned</option>
-                  {employees.map(emp => (
-                    <option key={emp.id} value={emp.name}>{emp.name} ({emp.role})</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Linked Organization</label>
-                <select
-                  value={selectedLead.organizationId || ''}
-                  onChange={e => handleUpdateLeadField('organizationId', e.target.value)}
-                  disabled={leadActionLoading}
-                  className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 font-bold focus:outline-none focus:border-gold-500 cursor-pointer"
-                >
-                  <option value="">None (Individual Applicant)</option>
-                  {clients.map(org => (
-                    <option key={org.id} value={org.id}>{org.name} ({org.organizationType || 'Partner'})</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Staff Confidential Internal Notes (Protected Admin Dossier) */}
-            <div className="bg-amber-500/5 dark:bg-navy-950 p-4 rounded-2xl border border-amber-500/25 dark:border-navy-800 space-y-2 shrink-0">
-              <div className="flex justify-between items-center">
-                <div className="flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-gold-400" />
-                  <span className="text-[11px] font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                    Staff Internal Notes & Evaluation (Private / Not Public)
+                  </div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                    Stored securely in SQLite • Never shared with applicant
                   </span>
                 </div>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                  Stored securely in SQLite • Never shared with applicant
-                </span>
+                <textarea
+                  rows={2}
+                  value={leadInternalNotesInput}
+                  onChange={e => setLeadInternalNotesInput(e.target.value)}
+                  placeholder="Enter private internal evaluation, consultant impressions, verification checks, or VIP handling instructions..."
+                  className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs text-slate-900 dark:text-white font-sans focus:outline-none focus:border-gold-500"
+                />
+                <div className="flex justify-between items-center pt-0.5">
+                  <span className="text-[10px] text-slate-500">
+                    Only visible to authenticated administrators and consultants.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSaveInternalNotes}
+                    disabled={leadActionLoading}
+                    className="px-3 py-1 bg-gold-500 hover:bg-gold-600 text-navy-950 font-bold text-xs rounded-lg transition cursor-pointer flex items-center gap-1 shadow-xs"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>{leadActionLoading ? 'Saving...' : 'Save Notes'}</span>
+                  </button>
+                </div>
               </div>
-              <textarea
-                rows={2}
-                value={leadInternalNotesInput}
-                onChange={e => setLeadInternalNotesInput(e.target.value)}
-                placeholder="Enter private internal evaluation, consultant impressions, verification checks, or VIP handling instructions..."
-                className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs text-slate-900 dark:text-white font-sans focus:outline-none focus:border-gold-500"
-              />
-              <div className="flex justify-between items-center pt-0.5">
-                <span className="text-[10px] text-slate-500">
-                  Only visible to authenticated administrators and consultants.
-                </span>
+
+              {/* Modal Tabs */}
+              <div className="flex border-b border-slate-200 dark:border-navy-800 gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleSaveInternalNotes}
-                  disabled={leadActionLoading}
-                  className="px-3 py-1 bg-gold-500 hover:bg-gold-600 text-navy-950 font-bold text-xs rounded-lg transition cursor-pointer flex items-center gap-1 shadow-xs"
+                  onClick={() => setLeadModalTab('details')}
+                  className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'details'
+                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    }`}
                 >
-                  <Check className="w-3 h-3" />
-                  <span>{leadActionLoading ? 'Saving...' : 'Save Notes'}</span>
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Profile & Dossier</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeadModalTab('activities')}
+                  className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'activities'
+                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>Discussion Notes & Activity ({selectedLead.activities?.length || 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeadModalTab('followups')}
+                  className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'followups'
+                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Scheduled Follow-ups ({selectedLead.followUps?.length || 0})</span>
                 </button>
               </div>
-            </div>
 
-            {/* Modal Tabs */}
-            <div className="flex border-b border-slate-200 dark:border-navy-800 gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setLeadModalTab('details')}
-                className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
-                  leadModalTab === 'details'
-                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Profile & Dossier</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeadModalTab('activities')}
-                className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
-                  leadModalTab === 'activities'
-                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Discussion Notes & Activity ({selectedLead.activities?.length || 0})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeadModalTab('followups')}
-                className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
-                  leadModalTab === 'followups'
-                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Scheduled Follow-ups ({selectedLead.followUps?.length || 0})</span>
-              </button>
-            </div>
-
-            {/* Tab 1: Profile & Dossier */}
-            {leadModalTab === 'details' && (
-              <div className="space-y-4 overflow-y-auto pr-1">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Service Track</span>
-                    <span className="font-bold text-gold-600 dark:text-gold-400">{selectedLead.serviceTitle || selectedLead.serviceId}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Consulting Track</span>
-                    <span className="font-bold">{selectedLead.assistanceType || 'Comprehensive Strategic Advisory'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Target Destination</span>
-                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{selectedLead.countryInterest || 'Global / Multi-Destination'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Intake & Degree</span>
-                    <span className="font-bold">{[selectedLead.intakeTerm, selectedLead.degreeLevel].filter(Boolean).join(' • ') || 'Immediate Intake'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Contact Method</span>
-                    <span className="font-bold">{selectedLead.preferredContactMethod || 'WhatsApp'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Affiliated Organization</span>
-                    <span className="font-bold">{selectedLead.organizationName || selectedLead.company || 'Direct Applicant'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Direct Email</span>
-                    <a href={`mailto:${selectedLead.email}`} className="font-mono font-bold text-blue-600 dark:text-blue-400 hover:underline">{selectedLead.email}</a>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Direct Phone</span>
-                    <a href={`https://wa.me/${cleanPhoneForWa(selectedLead.phone)}`} target="_blank" rel="noopener noreferrer" className="font-mono font-bold text-emerald-600 dark:text-emerald-400 hover:underline">{selectedLead.phone}</a>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Next Planned Action</span>
-                    <span className="font-bold text-purple-600 dark:text-purple-400">{selectedLead.nextAction || 'Schedule Advisory Consultation'}</span>
-                  </div>
-                </div>
-
-                {/* Service Specifications & Job Requirements Card */}
-                {(selectedLead.jobTitle || selectedLead.skills || selectedLead.vacancies || selectedLead.salaryRange || selectedLead.contractDuration || selectedLead.startDate || selectedLead.visaCategory || selectedLead.seniority || selectedLead.industry || selectedLead.cvPath || selectedLead.workLocation) && (
-                  <div className="p-4 bg-gold-500/5 dark:bg-navy-950 rounded-2xl border border-gold-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-gold-600 dark:text-gold-400 font-extrabold uppercase tracking-wider flex items-center gap-1.5">
-                        <Briefcase className="w-3.5 h-3.5" />
-                        <span>Workforce & Service Specifications</span>
-                      </span>
-                      {selectedLead.cvPath && (
-                        <a
-                          href={selectedLead.cvPath}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1 bg-gold-500 text-navy-950 rounded-lg font-bold text-[10px] hover:bg-gold-400 transition flex items-center gap-1 shadow-xs"
-                        >
-                          <FileText className="w-3 h-3" />
-                          <span>View Attached CV / Brief</span>
-                        </a>
-                      )}
+              {/* Tab 1: Profile & Dossier */}
+              {leadModalTab === 'details' && (
+                <div className="space-y-4 overflow-y-auto pr-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Service Track</span>
+                      <span className="font-bold text-gold-600 dark:text-gold-400">{selectedLead.serviceTitle || selectedLead.serviceId}</span>
                     </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                      {selectedLead.jobTitle && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Job Title / Role</span>
-                          <span className="font-bold text-slate-900 dark:text-white truncate block">{selectedLead.jobTitle}</span>
-                        </div>
-                      )}
-                      {selectedLead.vacancies && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Vacancies / Headcount</span>
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{selectedLead.vacancies}</span>
-                        </div>
-                      )}
-                      {selectedLead.salaryRange && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Salary Range</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{selectedLead.salaryRange}</span>
-                        </div>
-                      )}
-                      {selectedLead.workLocation && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Location</span>
-                          <span className="font-bold text-slate-900 dark:text-white truncate block">{selectedLead.workLocation}</span>
-                        </div>
-                      )}
-                      {selectedLead.experience && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Experience</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{selectedLead.experience}</span>
-                        </div>
-                      )}
-                      {selectedLead.seniority && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Seniority</span>
-                          <span className="font-bold text-gold-600 dark:text-gold-400">{selectedLead.seniority}</span>
-                        </div>
-                      )}
-                      {selectedLead.industry && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Industry Sector</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{selectedLead.industry}</span>
-                        </div>
-                      )}
-                      {selectedLead.contractDuration && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Contract Duration</span>
-                          <span className="font-bold text-amber-600 dark:text-amber-400">{selectedLead.contractDuration}</span>
-                        </div>
-                      )}
-                      {selectedLead.startDate && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Start Date</span>
-                          <span className="font-bold font-mono">{selectedLead.startDate}</span>
-                        </div>
-                      )}
-                      {selectedLead.endDate && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">End Date</span>
-                          <span className="font-bold font-mono">{selectedLead.endDate}</span>
-                        </div>
-                      )}
-                      {selectedLead.shiftRequirements && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Shift Schedule</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{selectedLead.shiftRequirements}</span>
-                        </div>
-                      )}
-                      {selectedLead.visaCategory && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Visa / Permit Track</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{selectedLead.visaCategory}</span>
-                        </div>
-                      )}
-                      {selectedLead.skills && (
-                        <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800 sm:col-span-2">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase block">Skills / Qualifications</span>
-                          <span className="font-medium text-slate-800 dark:text-slate-200">{selectedLead.skills}</span>
-                        </div>
-                      )}
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Consulting Track</span>
+                      <span className="font-bold">{selectedLead.assistanceType || 'Comprehensive Strategic Advisory'}</span>
                     </div>
-                  </div>
-                )}
-
-                <div className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-1.5">
-                  <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Submitted Inquiry Details & Goals</span>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed font-sans">{selectedLead.message}</p>
-                </div>
-
-                {(selectedLead.utmSource || selectedLead.utmMedium || selectedLead.utmCampaign || selectedLead.referrer) && (
-                  <div className="p-3 bg-slate-100 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 space-y-1">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Marketing & Acquisition Attribution</span>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {selectedLead.utmSource && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Source: <strong>{selectedLead.utmSource}</strong></span>}
-                      {selectedLead.utmMedium && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Medium: <strong>{selectedLead.utmMedium}</strong></span>}
-                      {selectedLead.utmCampaign && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Campaign: <strong>{selectedLead.utmCampaign}</strong></span>}
-                      {selectedLead.referrer && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px] truncate max-w-xs">Referrer: {selectedLead.referrer}</span>}
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Target Destination</span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">{selectedLead.countryInterest || 'Global / Multi-Destination'}</span>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Tab 2: Discussion Notes & Interactions */}
-            {leadModalTab === 'activities' && (
-              <div className="space-y-4 overflow-y-auto pr-1">
-                {/* Add Note Form */}
-                <form onSubmit={handleAddActivity} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5 text-gold-500" />
-                      Record Discussion Note / Interaction
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {['Note', 'Call', 'Meeting', 'Email'].map(t => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => setNewActivity(prev => ({ ...prev, type: t }))}
-                          className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer transition ${
-                            newActivity.type === t
-                              ? 'bg-gold-500 text-navy-950 font-extrabold'
-                              : 'bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
-                          }`}
-                        >
-                          {t}
-                        </button>
-                      ))}
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Intake & Degree</span>
+                      <span className="font-bold">{[selectedLead.intakeTerm, selectedLead.degreeLevel].filter(Boolean).join(' • ') || 'Immediate Intake'}</span>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Contact Method</span>
+                      <span className="font-bold">{selectedLead.preferredContactMethod || 'WhatsApp'}</span>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Affiliated Organization</span>
+                      <span className="font-bold">{selectedLead.organizationName || selectedLead.company || 'Direct Applicant'}</span>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Direct Email</span>
+                      <a href={`mailto:${selectedLead.email}`} className="font-mono font-bold text-blue-600 dark:text-blue-400 hover:underline">{selectedLead.email}</a>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Direct Phone</span>
+                      <a href={`https://wa.me/${cleanPhoneForWa(selectedLead.phone)}`} target="_blank" rel="noopener noreferrer" className="font-mono font-bold text-emerald-600 dark:text-emerald-400 hover:underline">{selectedLead.phone}</a>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase block">Next Planned Action</span>
+                      <span className="font-bold text-purple-600 dark:text-purple-400">{selectedLead.nextAction || 'Schedule Advisory Consultation'}</span>
                     </div>
                   </div>
 
-                  <input
-                    type="text"
-                    required
-                    value={newActivity.title}
-                    onChange={e => setNewActivity(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="Subject / Summary (e.g., Profile evaluation review call with candidate)"
-                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
-                  />
-
-                  <textarea
-                    rows={2}
-                    value={newActivity.details}
-                    onChange={e => setNewActivity(prev => ({ ...prev, details: e.target.value }))}
-                    placeholder="Detailed discussion points, client questions, decisions made..."
-                    className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white font-sans focus:outline-none focus:border-gold-500"
-                  />
-
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={isAddingActivity}
-                      className="px-4 py-1.5 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-bold text-xs rounded-xl hover:opacity-90 transition cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{isAddingActivity ? 'Saving...' : 'Save Interaction'}</span>
-                    </button>
-                  </div>
-                </form>
-
-                {/* Activity Feed */}
-                <div className="space-y-2">
-                  {!selectedLead.activities || selectedLead.activities.length === 0 ? (
-                    <div className="text-center py-6 text-slate-500 text-xs">No discussion notes or interaction logs yet.</div>
-                  ) : (
-                    selectedLead.activities.map((act, i) => (
-                      <div key={act.id || i} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 space-y-1">
-                        <div className="flex items-center justify-between text-[10px]">
-                          <div className="flex items-center gap-2">
-                            <span className="font-extrabold uppercase px-1.5 py-0.2 rounded bg-gold-500/20 text-gold-700 dark:text-gold-400">
-                              {act.activityType || 'Note'}
-                            </span>
-                            <span className="font-bold text-slate-900 dark:text-white text-xs">{act.title}</span>
-                          </div>
-                          <span className="text-slate-500 font-mono">{formatLeadDate(act.createdAt)}</span>
-                        </div>
-                        {act.details && <p className="text-xs text-slate-600 dark:text-slate-300 font-sans">{act.details}</p>}
-                        <div className="text-[10px] text-slate-400">Logged by: {act.performedBy || 'Consultant'}</div>
+                  {/* Service Specifications & Job Requirements Card */}
+                  {(selectedLead.jobTitle || selectedLead.skills || selectedLead.vacancies || selectedLead.salaryRange || selectedLead.contractDuration || selectedLead.startDate || selectedLead.visaCategory || selectedLead.seniority || selectedLead.industry || selectedLead.cvPath || selectedLead.workLocation) && (
+                    <div className="p-4 bg-gold-500/5 dark:bg-navy-950 rounded-2xl border border-gold-500/30 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] text-gold-600 dark:text-gold-400 font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+                          <Briefcase className="w-3.5 h-3.5" />
+                          <span>Workforce & Service Specifications</span>
+                        </span>
+                        {selectedLead.cvPath && (
+                          <a
+                            href={selectedLead.cvPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 bg-gold-500 text-navy-950 rounded-lg font-bold text-[10px] hover:bg-gold-400 transition flex items-center gap-1 shadow-xs"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>View Attached CV / Brief</span>
+                          </a>
+                        )}
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
 
-            {/* Tab 3: Scheduled Follow-ups */}
-            {leadModalTab === 'followups' && (
-              <div className="space-y-4 overflow-y-auto pr-1">
-                {/* Schedule Follow-up Form */}
-                <form onSubmit={handleScheduleFollowUp} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-3">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-gold-500" />
-                    Schedule Client Follow-up
-                  </span>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Date & Time</label>
-                      <input
-                        type="datetime-local"
-                        required
-                        value={newFollowUp.followUpDate}
-                        onChange={e => setNewFollowUp(prev => ({ ...prev, followUpDate: e.target.value }))}
-                        className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Follow-up Objective / Purpose</label>
-                      <input
-                        type="text"
-                        required
-                        value={newFollowUp.purpose}
-                        onChange={e => setNewFollowUp(prev => ({ ...prev, purpose: e.target.value }))}
-                        placeholder="e.g., Review scholarship application draft and recommend university shortlist"
-                        className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between items-center pt-1">
-                    <div className="w-48">
-                      <select
-                        value={newFollowUp.assignedTo}
-                        onChange={e => setNewFollowUp(prev => ({ ...prev, assignedTo: e.target.value }))}
-                        className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2 py-1 text-[11px] font-bold"
-                      >
-                        <option value="">Assign to: {selectedLead.assignedEmployee || 'Me'}</option>
-                        {employees.map(e => (
-                          <option key={e.id} value={e.name}>{e.name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={isAddingFollowUp}
-                      className="px-4 py-1.5 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-bold text-xs rounded-xl hover:opacity-90 transition cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{isAddingFollowUp ? 'Scheduling...' : 'Schedule Follow-up'}</span>
-                    </button>
-                  </div>
-                </form>
-
-                {/* Follow-up List */}
-                <div className="space-y-2">
-                  {!selectedLead.followUps || selectedLead.followUps.length === 0 ? (
-                    <div className="text-center py-6 text-slate-500 text-xs">No follow-ups scheduled for this client.</div>
-                  ) : (
-                    selectedLead.followUps.map(fu => (
-                      <div key={fu.id} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex items-center justify-between text-xs">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className={`text-[10px] font-extrabold uppercase px-2 py-0.2 rounded-full ${
-                              fu.status === 'Completed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300' :
-                              fu.status === 'Cancelled' ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400' :
-                              'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                            }`}>
-                              {fu.status}
-                            </span>
-                            <span className="font-bold text-slate-900 dark:text-white">{fu.purpose}</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                        {selectedLead.jobTitle && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Job Title / Role</span>
+                            <span className="font-bold text-slate-900 dark:text-white truncate block">{selectedLead.jobTitle}</span>
                           </div>
-                          <p className="text-[11px] text-slate-500">
-                            Due: <strong className="text-slate-700 dark:text-slate-300 font-mono">{formatLeadDate(fu.followUpDate)}</strong> • Assigned: {fu.assignedTo}
-                          </p>
-                          {fu.completionNotes && (
-                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">Outcome: {fu.completionNotes}</p>
-                          )}
-                        </div>
-
-                        {fu.status === 'Pending' && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={() => handleCompleteFollowUp(fu.id)}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[10px] transition cursor-pointer flex items-center gap-1"
-                            >
-                              <Check className="w-3 h-3" />
-                              <span>Complete</span>
-                            </button>
-                            <button
-                              onClick={async () => {
-                                if (window.confirm('Cancel this follow-up?')) {
-                                  await updateFollowUpStatus(fu.id, 'Cancelled');
-                                  const refreshed = await fetch(`/api/leads/${selectedLead.id}`).then(r => r.json());
-                                  if (refreshed?.lead) setSelectedLead(refreshed.lead);
-                                  if (fetchFollowUps) fetchFollowUps();
-                                  if (fetchConsultingMetrics) fetchConsultingMetrics();
-                                }
-                              }}
-                              className="px-2 py-1 bg-slate-200 dark:bg-navy-800 hover:bg-rose-500 hover:text-white rounded-lg font-bold text-[10px] transition cursor-pointer"
-                            >
-                              Cancel
-                            </button>
+                        )}
+                        {selectedLead.vacancies && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Vacancies / Headcount</span>
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">{selectedLead.vacancies}</span>
+                          </div>
+                        )}
+                        {selectedLead.salaryRange && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Salary Range</span>
+                            <span className="font-bold text-slate-900 dark:text-white">{selectedLead.salaryRange}</span>
+                          </div>
+                        )}
+                        {selectedLead.workLocation && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Location</span>
+                            <span className="font-bold text-slate-900 dark:text-white truncate block">{selectedLead.workLocation}</span>
+                          </div>
+                        )}
+                        {selectedLead.experience && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Experience</span>
+                            <span className="font-bold text-slate-900 dark:text-white">{selectedLead.experience}</span>
+                          </div>
+                        )}
+                        {selectedLead.seniority && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Seniority</span>
+                            <span className="font-bold text-gold-600 dark:text-gold-400">{selectedLead.seniority}</span>
+                          </div>
+                        )}
+                        {selectedLead.industry && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Industry Sector</span>
+                            <span className="font-bold text-slate-900 dark:text-white">{selectedLead.industry}</span>
+                          </div>
+                        )}
+                        {selectedLead.contractDuration && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Contract Duration</span>
+                            <span className="font-bold text-amber-600 dark:text-amber-400">{selectedLead.contractDuration}</span>
+                          </div>
+                        )}
+                        {selectedLead.startDate && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Start Date</span>
+                            <span className="font-bold font-mono">{selectedLead.startDate}</span>
+                          </div>
+                        )}
+                        {selectedLead.endDate && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">End Date</span>
+                            <span className="font-bold font-mono">{selectedLead.endDate}</span>
+                          </div>
+                        )}
+                        {selectedLead.shiftRequirements && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Shift Schedule</span>
+                            <span className="font-bold text-slate-900 dark:text-white">{selectedLead.shiftRequirements}</span>
+                          </div>
+                        )}
+                        {selectedLead.visaCategory && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Visa / Permit Track</span>
+                            <span className="font-bold text-slate-900 dark:text-white">{selectedLead.visaCategory}</span>
+                          </div>
+                        )}
+                        {selectedLead.skills && (
+                          <div className="p-2.5 bg-white dark:bg-navy-900 rounded-xl border border-slate-200 dark:border-navy-800 sm:col-span-2">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase block">Skills / Qualifications</span>
+                            <span className="font-medium text-slate-800 dark:text-slate-200">{selectedLead.skills}</span>
                           </div>
                         )}
                       </div>
-                    ))
+                    </div>
+                  )}
+
+                  <div className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-1.5">
+                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Submitted Inquiry Details & Goals</span>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed font-sans">{selectedLead.message}</p>
+                  </div>
+
+                  {(selectedLead.utmSource || selectedLead.utmMedium || selectedLead.utmCampaign || selectedLead.referrer) && (
+                    <div className="p-3 bg-slate-100 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 space-y-1">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Marketing & Acquisition Attribution</span>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {selectedLead.utmSource && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Source: <strong>{selectedLead.utmSource}</strong></span>}
+                        {selectedLead.utmMedium && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Medium: <strong>{selectedLead.utmMedium}</strong></span>}
+                        {selectedLead.utmCampaign && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px]">Campaign: <strong>{selectedLead.utmCampaign}</strong></span>}
+                        {selectedLead.referrer && <span className="px-2 py-0.5 bg-white dark:bg-navy-900 rounded border border-slate-200 dark:border-navy-700 text-slate-700 dark:text-slate-300 font-mono text-[10px] truncate max-w-xs">Referrer: {selectedLead.referrer}</span>}
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
+              )}
 
+              {/* Tab 2: Discussion Notes & Interactions */}
+              {leadModalTab === 'activities' && (
+                <div className="space-y-4 overflow-y-auto pr-1">
+                  {/* Add Note Form */}
+                  <form onSubmit={handleAddActivity} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Plus className="w-3.5 h-3.5 text-gold-500" />
+                        Record Discussion Note / Interaction
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {['Note', 'Call', 'Meeting', 'Email'].map(t => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setNewActivity(prev => ({ ...prev, type: t }))}
+                            className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer transition ${newActivity.type === t
+                                ? 'bg-gold-500 text-navy-950 font-extrabold'
+                                : 'bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                              }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      required
+                      value={newActivity.title}
+                      onChange={e => setNewActivity(prev => ({ ...prev, title: e.target.value }))}
+                      placeholder="Subject / Summary (e.g., Profile evaluation review call with candidate)"
+                      className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
+                    />
+
+                    <textarea
+                      rows={2}
+                      value={newActivity.details}
+                      onChange={e => setNewActivity(prev => ({ ...prev, details: e.target.value }))}
+                      placeholder="Detailed discussion points, client questions, decisions made..."
+                      className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white font-sans focus:outline-none focus:border-gold-500"
+                    />
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isAddingActivity}
+                        className="px-4 py-1.5 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-bold text-xs rounded-xl hover:opacity-90 transition cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isAddingActivity ? 'Saving...' : 'Save Interaction'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Activity Feed */}
+                  <div className="space-y-2">
+                    {!selectedLead.activities || selectedLead.activities.length === 0 ? (
+                      <div className="text-center py-6 text-slate-500 text-xs">No discussion notes or interaction logs yet.</div>
+                    ) : (
+                      selectedLead.activities.map((act, i) => (
+                        <div key={act.id || i} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold uppercase px-1.5 py-0.2 rounded bg-gold-500/20 text-gold-700 dark:text-gold-400">
+                                {act.activityType || 'Note'}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white text-xs">{act.title}</span>
+                            </div>
+                            <span className="text-slate-500 font-mono">{formatLeadDate(act.createdAt)}</span>
+                          </div>
+                          {act.details && <p className="text-xs text-slate-600 dark:text-slate-300 font-sans">{act.details}</p>}
+                          <div className="text-[10px] text-slate-400">Logged by: {act.performedBy || 'Consultant'}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Scheduled Follow-ups */}
+              {leadModalTab === 'followups' && (
+                <div className="space-y-4 overflow-y-auto pr-1">
+                  {/* Schedule Follow-up Form */}
+                  <form onSubmit={handleScheduleFollowUp} className="p-4 bg-slate-50 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 space-y-3">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-gold-500" />
+                      Schedule Client Follow-up
+                    </span>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Date & Time</label>
+                        <input
+                          type="datetime-local"
+                          required
+                          value={newFollowUp.followUpDate}
+                          onChange={e => setNewFollowUp(prev => ({ ...prev, followUpDate: e.target.value }))}
+                          className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Follow-up Objective / Purpose</label>
+                        <input
+                          type="text"
+                          required
+                          value={newFollowUp.purpose}
+                          onChange={e => setNewFollowUp(prev => ({ ...prev, purpose: e.target.value }))}
+                          placeholder="e.g., Review scholarship application draft and recommend university shortlist"
+                          className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-gold-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between items-center pt-1">
+                      <div className="w-48">
+                        <select
+                          value={newFollowUp.assignedTo}
+                          onChange={e => setNewFollowUp(prev => ({ ...prev, assignedTo: e.target.value }))}
+                          className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl px-2 py-1 text-[11px] font-bold"
+                        >
+                          <option value="">Assign to: {selectedLead.assignedEmployee || 'Me'}</option>
+                          {employees.map(e => (
+                            <option key={e.id} value={e.name}>{e.name}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isAddingFollowUp}
+                        className="px-4 py-1.5 bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 font-bold text-xs rounded-xl hover:opacity-90 transition cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isAddingFollowUp ? 'Scheduling...' : 'Schedule Follow-up'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Follow-up List */}
+                  <div className="space-y-2">
+                    {!selectedLead.followUps || selectedLead.followUps.length === 0 ? (
+                      <div className="text-center py-6 text-slate-500 text-xs">No follow-ups scheduled for this client.</div>
+                    ) : (
+                      selectedLead.followUps.map(fu => (
+                        <div key={fu.id} className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 flex items-center justify-between text-xs">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className={`text-[10px] font-extrabold uppercase px-2 py-0.2 rounded-full ${fu.status === 'Completed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300' :
+                                  fu.status === 'Cancelled' ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400' :
+                                    'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                }`}>
+                                {fu.status}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white">{fu.purpose}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Due: <strong className="text-slate-700 dark:text-slate-300 font-mono">{formatLeadDate(fu.followUpDate)}</strong> • Assigned: {fu.assignedTo}
+                            </p>
+                            {fu.completionNotes && (
+                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">Outcome: {fu.completionNotes}</p>
+                            )}
+                          </div>
+
+                          {fu.status === 'Pending' && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => handleCompleteFollowUp(fu.id)}
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[10px] transition cursor-pointer flex items-center gap-1"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Complete</span>
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  if (window.confirm('Cancel this follow-up?')) {
+                                    await updateFollowUpStatus(fu.id, 'Cancelled');
+                                    const refreshed = await fetch(`/api/leads/${selectedLead.id}`).then(r => r.json());
+                                    if (refreshed?.lead) setSelectedLead(refreshed.lead);
+                                    if (fetchFollowUps) fetchFollowUps();
+                                    if (fetchConsultingMetrics) fetchConsultingMetrics();
+                                  }
+                                }}
+                                className="px-2 py-1 bg-slate-200 dark:bg-navy-800 hover:bg-rose-500 hover:text-white rounded-lg font-bold text-[10px] transition cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-    </div>
+        {/* MODAL: EMPLOYEE DATE-WISE WORK REPORT VIEWER */}
+        {selectedWorkEmployee && (() => {
+          const empKey = selectedWorkEmployee.employeeId || selectedWorkEmployee.id;
+          const allForEmp = dailyWorkReports.filter(
+            (r) =>
+              r.employeeId === empKey ||
+              String(r.employeeName || '').toLowerCase() === String(selectedWorkEmployee.name || '').toLowerCase()
+          );
+          const dateFiltered = allForEmp.filter((r) => {
+            if (empModalDateFilter && r.reportDate !== empModalDateFilter) return false;
+            if (empModalMonthFilter && !String(r.reportDate || '').startsWith(empModalMonthFilter)) return false;
+            return true;
+          });
+
+          return (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/30 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
+                <div className="flex justify-between items-start gap-4 border-b border-slate-200 dark:border-navy-800 pb-4">
+                  <div>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-100 text-amber-900 dark:bg-gold-500/20 dark:text-gold-300">
+                      Date-Wise Daily Work Report History
+                    </span>
+                    <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white mt-1">
+                      {selectedWorkEmployee.name} ({empKey})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {selectedWorkEmployee.role} • {selectedWorkEmployee.department || getDepartmentForRole(selectedWorkEmployee.role)} • {allForEmp.length} Total Report(s)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWorkEmployee(null)}
+                    className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Pick Specific Day or Month */}
+                <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-amber-500" />
+                    <span className="font-bold text-slate-700 dark:text-slate-300">Filter by Exact Date:</span>
+                    <input
+                      type="date"
+                      value={empModalDateFilter}
+                      onChange={(e) => {
+                        setEmpModalDateFilter(e.target.value);
+                        if (e.target.value) setEmpModalMonthFilter('');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 font-bold"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-700 dark:text-slate-300">Or Month:</span>
+                    <input
+                      type="month"
+                      value={empModalMonthFilter}
+                      onChange={(e) => {
+                        setEmpModalMonthFilter(e.target.value);
+                        if (e.target.value) setEmpModalDateFilter('');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 font-bold"
+                    />
+                  </div>
+                  {(empModalDateFilter || empModalMonthFilter) && (
+                    <button
+                      type="button"
+                      onClick={() => { setEmpModalDateFilter(''); setEmpModalMonthFilter(''); }}
+                      className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-navy-800 font-bold cursor-pointer"
+                    >
+                      Show All Days ({allForEmp.length})
+                    </button>
+                  )}
+                </div>
+
+                {/* Day-by-Day Cards */}
+                {dateFiltered.length === 0 ? (
+                  <div className="p-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs text-slate-500">
+                    No daily work reports found for {selectedWorkEmployee.name}
+                    {empModalDateFilter ? ` on ${empModalDateFilter}` : empModalMonthFilter ? ` in ${empModalMonthFilter}` : ''}.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {dateFiltered.map((rep) => (
+                      <div key={rep.id} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-navy-800 pb-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2.5 py-1 rounded-lg bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 font-mono font-extrabold">
+                              {rep.reportDate}
+                            </span>
+                            <span className="font-bold text-slate-700 dark:text-slate-300">{rep.shiftName || 'General Shift'}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                            <span>
+                              Worked: <strong className="text-slate-900 dark:text-white">{rep.workingHoursFormatted || `${Math.floor((rep.workingMinutesAtReport || 0) / 60)}h ${(rep.workingMinutesAtReport || 0) % 60}m`}</strong>
+                            </span>
+                            <span>
+                              Submitted: {rep.submittedAt ? new Date(rep.submittedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-gold-400">Work Completed</p>
+                          <p className="text-slate-900 dark:text-white mt-0.5 whitespace-pre-line font-medium">{rep.workCompleted}</p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          {rep.tasksCompleted && (
+                            <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                              <p className="text-[10px] font-bold uppercase text-slate-400">Tasks Completed</p>
+                              <p className="text-slate-700 dark:text-slate-300 mt-0.5">{rep.tasksCompleted}</p>
+                            </div>
+                          )}
+                          {rep.workInProgress && (
+                            <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                              <p className="text-[10px] font-bold uppercase text-slate-400">Work in Progress</p>
+                              <p className="text-slate-700 dark:text-slate-300 mt-0.5">{rep.workInProgress}</p>
+                            </div>
+                          )}
+                          {rep.plannedNextSteps && (
+                            <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                              <p className="text-[10px] font-bold uppercase text-slate-400">Planned Next Steps</p>
+                              <p className="text-slate-700 dark:text-slate-300 mt-0.5">{rep.plannedNextSteps}</p>
+                            </div>
+                          )}
+                          {(rep.issuesBlockers || rep.additionalRemarks) && (
+                            <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                              <p className="text-[10px] font-bold uppercase text-slate-400">Blockers / Remarks</p>
+                              <p className="text-slate-700 dark:text-slate-300 mt-0.5">{[rep.issuesBlockers, rep.additionalRemarks].filter(Boolean).join(' • ')}</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+      </div>
     </ScrollReveal>
   );
 };

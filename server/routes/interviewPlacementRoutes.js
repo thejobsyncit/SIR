@@ -576,6 +576,42 @@ const buildEnrichedCandidates = async (db) => {
       pipelineRow: pr
     });
 
+    const candSkillsRaw = c.skills || p.skills || '';
+    const jobReqRaw = job.requirements || job.description || '';
+    const jobSkillsRaw = job.skills || '';
+    const toSkillList = (val) => {
+      if (Array.isArray(val)) return val.map((x) => String(x).trim()).filter(Boolean);
+      return String(val || '')
+        .split(/[,;/|\n]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 1 && s.length < 48);
+    };
+    const candSkillsList = toSkillList(candSkillsRaw);
+    const reqSkillsList = [...new Set([...toSkillList(jobSkillsRaw), ...toSkillList(jobReqRaw)])].slice(0, 12);
+    const candLowerSet = candSkillsList.map((s) => s.toLowerCase());
+    const matchedSkills = [];
+    const missingSkills = [];
+    if (reqSkillsList.length > 0) {
+      for (const rq of reqSkillsList) {
+        const tok = rq.toLowerCase();
+        if (candLowerSet.some((cs) => cs.includes(tok) || tok.includes(cs))) {
+          matchedSkills.push(rq);
+        } else {
+          missingSkills.push(rq);
+        }
+      }
+    } else {
+      matchedSkills.push(...candSkillsList.slice(0, 6));
+    }
+    const skillMatchPct = reqSkillsList.length > 0
+      ? Math.round((matchedSkills.length / reqSkillsList.length) * 100)
+      : (candSkillsList.length > 0 ? 80 : 50);
+    const hasResumeFile = Boolean(p.resumeUrl || c.resumeUrl);
+    const matchScore = Math.min(
+      100,
+      Math.round(skillMatchPct * 0.75 + (hasResumeFile ? 15 : 0) + (verificationGate.docCleared ? 10 : 0))
+    );
+
     enriched.push({
       candidateId,
       name: c.name || p.name || 'Candidate',
@@ -587,18 +623,30 @@ const buildEnrichedCandidates = async (db) => {
       currentJobTitle: c.currentRole || p.currentRole || 'Professional',
       totalExperience: c.experience || p.experience || '3+ Years',
       previousEmployer: c.currentEmployer || p.currentEmployer || '—',
-      education: p.education || job.qualification || 'Bachelor Degree',
-      skills: c.skills || p.skills || '',
+      education: c.education || p.education || job.qualification || 'Bachelor Degree',
+      skills: candSkillsRaw,
       expectedSalary: c.expectedSalary || p.expectedSalary || 'Market Standard',
-      noticePeriod: p.noticePeriod || '30 Days',
-      resumeName: p.resumeName || '',
-      resumeUrl: p.resumeUrl || '',
+      noticePeriod: p.noticePeriod || c.noticePeriod || '30 Days',
+      resumeName: p.resumeName || c.resumeName || '',
+      resumeUrl: p.resumeUrl || c.resumeUrl || '',
       jobId: pr.jobId || latestApp.jobId || job.id || '',
       jobTitle: pr.jobTitle || latestApp.jobTitle || job.title || 'International Role',
       companyName: pr.companyName || latestApp.company || job.company || 'Revival Partner',
       jobDescription: job.description || '',
+      jobRequirements: job.requirements || job.description || '',
+      jobQualification: job.qualification || '',
       jobLocation,
       requiredExperience: job.experience || '2-5 Years',
+      profileMatch: {
+        matchScore,
+        skillMatchPercent: skillMatchPct,
+        matchedSkills,
+        missingSkills,
+        requiredSkills: reqSkillsList,
+        candidateSkills: candSkillsList,
+        resumeReady: hasResumeFile,
+        visaAndVerificationReady: Boolean(verificationGate.clearedForPlacement)
+      },
       jobCategory: pr.jobCategory || job.category || (isDomestic ? 'Domestic' : 'International'),
       domesticOrInternational: isDomestic ? 'Domestic' : 'International',
       appliedDate: latestApp.appliedDate || pr.createdAt || '',
@@ -1433,7 +1481,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           ).catch(() => {});
         }
 
-        res.json({ success: true, assignedCoordinatorName: targetCoordName, pipelineStage: nextStage || existing.pipelineStage, verificationGate });
+        res.json({ success: true, assignedCoordinatorId: resolvedCoordId || existing.assignedCoordinatorId || '', assignedCoordinatorName: targetCoordName, pipelineStage: nextStage || existing.pipelineStage, verificationGate });
       } catch (err) {
         console.error('Assign error:', err);
         res.status(500).json({ success: false, message: 'Failed to update assignment.' });

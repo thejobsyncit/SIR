@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Edit3,
   FileText,
   Loader2,
   LogOut,
+  Plus,
   RefreshCw,
   X
 } from 'lucide-react';
@@ -51,15 +52,16 @@ export const HrLogoutConfirmModal = ({
   onConfirm
 }) => {
   const { user, crmToken } = useCrm();
-  const cancelBtnRef = useRef(null);
+  const reportInputRef = useRef(null);
 
-  const [step, setStep] = useState('warning'); // 'warning' | 'report'
+  const [mode, setMode] = useState('report'); // 'report' | 'already_submitted'
   const [loadingCtx, setLoadingCtx] = useState(false);
   const [ctxError, setCtxError] = useState('');
   const [reportCtx, setReportCtx] = useState(null);
+  const [ctxLoadedAtMs, setCtxLoadedAtMs] = useState(() => Date.now());
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showMoreFields, setShowMoreFields] = useState(true);
 
-  // Form state (preserved on validation/API/checkout errors)
   const [workCompleted, setWorkCompleted] = useState('');
   const [tasksCompleted, setTasksCompleted] = useState('');
   const [workInProgress, setWorkInProgress] = useState('');
@@ -89,19 +91,14 @@ export const HrLogoutConfirmModal = ({
   useEffect(() => {
     if (!isOpen) return undefined;
 
-    setStep('warning');
+    setMode('report');
     setCtxError('');
     setSubmitError('');
     setValidationErrors({});
     setReportSavedPendingCheckout(false);
     setNowMs(Date.now());
 
-    const focusTimer = window.setTimeout(() => {
-      cancelBtnRef.current?.focus();
-    }, 0);
-
     const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
-
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && !isLoggingOut && !submitting) {
         e.preventDefault();
@@ -110,7 +107,6 @@ export const HrLogoutConfirmModal = ({
     };
     window.addEventListener('keydown', handleKeyDown);
 
-    // Fetch authoritative shift, attendance, tasks, and existing daily report from backend
     let cancelled = false;
     (async () => {
       setLoadingCtx(true);
@@ -121,17 +117,19 @@ export const HrLogoutConfirmModal = ({
         const json = await res.json().catch(() => ({}));
         if (cancelled) return;
         if (!res.ok || !json?.success) {
-          throw new Error(json?.message || 'Unable to verify shift and daily report status.');
+          throw new Error(json?.message || 'Unable to load shift and daily report details.');
         }
         setReportCtx(json.data);
+        setCtxLoadedAtMs(Date.now());
         const existing = json.data?.existingReport;
-        if (existing) {
+        if (existing && existing.submissionStatus === 'SUBMITTED') {
           setWorkCompleted(existing.workCompleted || '');
           setTasksCompleted(existing.tasksCompleted || '');
           setWorkInProgress(existing.workInProgress || '');
           setIssuesBlockers(existing.issuesBlockers || '');
           setPlannedNextSteps(existing.plannedNextSteps || '');
           setAdditionalRemarks(existing.additionalRemarks || '');
+          setMode('already_submitted');
         } else {
           setWorkCompleted('');
           setTasksCompleted('');
@@ -139,6 +137,8 @@ export const HrLogoutConfirmModal = ({
           setIssuesBlockers('');
           setPlannedNextSteps('');
           setAdditionalRemarks('');
+          setMode('report');
+          window.setTimeout(() => reportInputRef.current?.focus(), 60);
         }
       } catch (err) {
         if (!cancelled) {
@@ -151,7 +151,6 @@ export const HrLogoutConfirmModal = ({
 
     return () => {
       cancelled = true;
-      window.clearTimeout(focusTimer);
       window.clearInterval(tick);
       window.removeEventListener('keydown', handleKeyDown);
     };
@@ -171,6 +170,20 @@ export const HrLogoutConfirmModal = ({
 
   const isShiftFinished = shiftInfo ? remainingSeconds <= 0 : false;
   const hasSubmittedReport = Boolean(existingReport && existingReport.submissionStatus === 'SUBMITTED');
+
+  const liveWorkedDisplay = useMemo(() => {
+    if (!attendanceInfo?.checkInAt) return 'Not Checked In';
+    const checkInLabel = formatClockIso(attendanceInfo.checkInAt);
+    const baseMins = Math.max(0, Number(attendanceInfo.workingMinutes || 0));
+    if (attendanceInfo.isCheckedIn && !attendanceInfo.hasCheckedOut) {
+      const elapsedSec = Math.max(0, Math.floor((nowMs - ctxLoadedAtMs) / 1000));
+      const totalSec = baseMins * 60 + elapsedSec;
+      return `${checkInLabel} · ${formatCountdown(totalSec)}`;
+    }
+    const hrs = Math.floor(baseMins / 60);
+    const mins = baseMins % 60;
+    return `${checkInLabel} · ${hrs}h ${String(mins).padStart(2, '0')}m`;
+  }, [attendanceInfo, nowMs, ctxLoadedAtMs]);
 
   const broadcastAttendanceUpdate = () => {
     try {
@@ -202,7 +215,7 @@ export const HrLogoutConfirmModal = ({
       broadcastAttendanceUpdate();
       onConfirm?.();
     } catch (err) {
-      setSubmitError(err.message || 'Network or server error while completing checkout.');
+      setSubmitError(err.message || 'Network error while completing checkout.');
     } finally {
       setSubmitting(false);
     }
@@ -218,14 +231,13 @@ export const HrLogoutConfirmModal = ({
     }
 
     const errs = {};
-    if (!workCompleted.trim()) errs.workCompleted = 'Please describe the work completed today.';
-    if (!tasksCompleted.trim()) errs.tasksCompleted = 'Please list the tasks completed today.';
-    if (!workInProgress.trim()) errs.workInProgress = 'Please summarize work currently in progress.';
-    if (!plannedNextSteps.trim()) errs.plannedNextSteps = 'Please specify planned next steps.';
+    if (!workCompleted.trim()) {
+      errs.workCompleted = 'Please enter the work you completed today to submit & log out.';
+    }
 
     if (Object.keys(errs).length > 0) {
       setValidationErrors(errs);
-      setSubmitError('Please complete all required fields before submitting.');
+      setSubmitError('Please fill in what work you completed today.');
       return;
     }
 
@@ -264,13 +276,17 @@ export const HrLogoutConfirmModal = ({
     }
   };
 
+  const appendTaskToField = (title) => {
+    setTasksCompleted((prev) => (prev ? `${prev}, ${title}` : title));
+  };
+
   if (!isOpen) return null;
 
   const busy = isLoggingOut || submitting;
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 dark:bg-navy-950/80 backdrop-blur-sm animate-in fade-in duration-150 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/65 dark:bg-navy-950/85 backdrop-blur-sm animate-in fade-in duration-150 overflow-y-auto"
       role="presentation"
       data-testid="hr-logout-confirm-backdrop"
       onClick={(e) => {
@@ -284,45 +300,25 @@ export const HrLogoutConfirmModal = ({
         aria-modal="true"
         aria-labelledby="hr-logout-confirm-title"
         data-testid="hr-logout-confirm-modal"
-        className={`w-full ${step === 'report' ? 'max-w-2xl' : 'max-w-md'} rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/30 shadow-2xl p-6 space-y-5 text-left my-auto`}
+        className="w-full max-w-2xl rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/30 shadow-2xl p-6 space-y-5 text-left my-auto"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-              step === 'report'
-                ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30 text-amber-600 dark:text-amber-400'
-                : !isShiftFinished
-                  ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30 text-amber-600 dark:text-amber-400'
-                  : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400'
-            }`}>
-              {step === 'report' ? (
-                <FileText className="w-5 h-5" />
-              ) : !isShiftFinished ? (
-                <AlertTriangle className="w-5 h-5" />
-              ) : (
-                <LogOut className="w-5 h-5" />
-              )}
+            <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 bg-amber-100 dark:bg-gold-500/20 border border-amber-300 dark:border-gold-500/30 text-amber-700 dark:text-gold-400">
+              <FileText className="w-5 h-5" />
             </div>
             <div>
               <h3
                 id="hr-logout-confirm-title"
-                className="font-serif text-base font-bold text-slate-900 dark:text-white leading-snug"
+                className="font-serif text-lg font-bold text-slate-900 dark:text-white leading-snug"
               >
-                {step === 'report'
-                  ? 'Daily Work Report & Checkout'
-                  : !isShiftFinished && shiftInfo
-                    ? 'Your shift has not finished yet.'
-                    : hasSubmittedReport
-                      ? 'Confirm Checkout & Logout'
-                      : 'Daily Work Report Required'}
+                {mode === 'already_submitted' ? 'Daily Report Submitted — Ready to Logout' : 'End-of-Day Work Report & Logout'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {step === 'report'
-                  ? 'Submit your end-of-day work summary to record checkout and sign out.'
-                  : hasSubmittedReport
-                    ? 'Today’s daily work report is already submitted. You may proceed to checkout.'
-                    : 'Please review your shift status before logging out.'}
+                {mode === 'already_submitted'
+                  ? 'Your report for today is saved and visible to Super Admin. Confirm to check out and log out.'
+                  : 'Enter your work summary for today. Submitting automatically saves your report to Super Admin, completes checkout, and logs you out.'}
               </p>
             </div>
           </div>
@@ -331,262 +327,214 @@ export const HrLogoutConfirmModal = ({
             type="button"
             disabled={busy}
             onClick={() => !busy && onCancel?.()}
-            aria-label="Close logout confirmation"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-navy-800 transition-colors disabled:opacity-50"
+            aria-label="Close logout dialog"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-navy-800 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Loading state */}
+        {/* Live Shift & Worked Hours Summary Strip */}
+        {!loadingCtx && !ctxError && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-white/10 p-3.5 text-[11px]">
+            <div>
+              <span className="text-slate-400 block">Employee</span>
+              <span className="font-bold text-slate-900 dark:text-white truncate block">
+                {reportCtx?.employee?.name || user?.name}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 block">Report Date</span>
+              <span className="font-bold text-slate-900 dark:text-white">{reportCtx?.reportDate || 'Today'}</span>
+            </div>
+            <div>
+              <span className="text-slate-400 block">Shift Status</span>
+              <span className={`font-bold tabular-nums ${isShiftFinished ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                {isShiftFinished ? 'Shift Finished' : `${formatCountdown(remainingSeconds)} left`}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 block">Check-In / Worked</span>
+              <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                {liveWorkedDisplay}
+              </span>
+            </div>
+          </div>
+        )}
+
         {loadingCtx ? (
-          <div className="py-8 flex items-center justify-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+          <div className="py-10 flex items-center justify-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
             <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-            <span>Checking shift schedule, attendance, and daily report status...</span>
+            <span>Loading shift, attendance &amp; work report details...</span>
           </div>
         ) : ctxError ? (
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
               {ctxError}
             </div>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex justify-end gap-2">
               <button
-                ref={cancelBtnRef}
                 type="button"
                 onClick={() => onCancel?.()}
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
                 Continue Working
               </button>
+              <button
+                type="button"
+                onClick={() => onConfirm?.()}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 text-white cursor-pointer"
+              >
+                Force Logout
+              </button>
             </div>
           </div>
-        ) : step === 'warning' ? (
+        ) : mode === 'already_submitted' && hasSubmittedReport ? (
           <div className="space-y-4">
-            {/* Shift & Attendance Summary Box */}
-            <div className="rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-white/10 p-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Assigned Shift</span>
-                <span className="font-bold text-slate-900 dark:text-white">{shiftInfo?.name || 'General Shift'}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Shift Ends At</span>
-                <span className="font-bold text-slate-900 dark:text-white">{formatTime12h(shiftInfo?.endTime)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Time Remaining</span>
-                <span className={`font-bold tabular-nums ${
-                  isShiftFinished ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-                }`}>
-                  {isShiftFinished ? '0m (Shift Finished)' : formatCountdown(remainingSeconds)}
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4" /> Report Already Submitted for {reportCtx?.reportDate}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setMode('report')}
+                  className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-gold-400 hover:underline cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" /> Edit Report
+                </button>
               </div>
-              {attendanceInfo?.checkInAt && (
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-white/10">
-                  <span className="text-slate-500 dark:text-slate-400">First Check-In / Worked</span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {formatClockIso(attendanceInfo.checkInAt)} · {attendanceInfo.workingHours || '0h 00m'}
-                  </span>
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Daily Report Status</span>
-                {hasSubmittedReport ? (
-                  <span className="inline-flex items-center gap-1 font-bold text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Submitted
-                  </span>
-                ) : (
-                  <span className="font-bold text-amber-600 dark:text-amber-400">Pending Submission</span>
-                )}
-              </div>
+              <p className="text-slate-700 dark:text-slate-200 whitespace-pre-line">{existingReport.workCompleted}</p>
             </div>
 
             {submitError && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 text-xs text-rose-700 dark:text-rose-300">
                 {submitError}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+            <div className="flex justify-end gap-2.5">
               <button
-                ref={cancelBtnRef}
                 type="button"
                 disabled={busy}
                 onClick={() => !busy && onCancel?.()}
-                data-testid="hr-logout-cancel-btn"
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
                 Continue Working
               </button>
-
-              {hasSubmittedReport ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleCheckoutWithExistingReport}
-                  data-testid="hr-logout-confirm-btn"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 border border-rose-400/40 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
-                  <span>{submitting ? 'Completing Checkout...' : 'Checkout & Logout'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setStep('report')}
-                  data-testid="hr-logout-open-report-btn"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Submit Daily Report</span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleCheckoutWithExistingReport}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 shadow-sm cursor-pointer"
+              >
+                {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
+                <span>{submitting ? 'Logging Out...' : 'Checkout & Logout'}</span>
+              </button>
             </div>
           </div>
         ) : (
-          /* Phase 2: Mandatory Daily Work Report Form */
           <form onSubmit={handleSubmitReportAndLogout} className="space-y-4">
-            {/* Employee & Shift Context Bar */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-white/10 p-3 text-[11px]">
-              <div>
-                <span className="text-slate-400 block">Employee</span>
-                <span className="font-bold text-slate-800 dark:text-white">
-                  {reportCtx?.employee?.name || user?.name} ({reportCtx?.employee?.employeeId || user?.employeeId})
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400 block">Report Date</span>
-                <span className="font-bold text-slate-800 dark:text-white">{reportCtx?.reportDate || '—'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block">Assigned Shift</span>
-                <span className="font-bold text-slate-800 dark:text-white">{shiftInfo?.name || 'General Shift'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block">Check-In / Hours</span>
-                <span className="font-bold text-slate-800 dark:text-white">
-                  {formatClockIso(attendanceInfo?.checkInAt)} · {attendanceInfo?.workingHours || '0h 00m'}
-                </span>
-              </div>
-            </div>
-
-            {/* Assigned Tasks Reference (read-only from HR Task System) */}
             {assignedTasks.length > 0 && (
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 p-3 bg-slate-50/50 dark:bg-navy-950/50 space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <ClipboardList className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Your Assigned Tasks ({assignedTasks.length})</span>
+              <div className="rounded-2xl border border-slate-200 dark:border-white/10 p-3 bg-slate-50/70 dark:bg-navy-950/50 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5"><ClipboardList className="w-3.5 h-3.5 text-amber-500" /> Assigned Tasks (Click to add)</span>
                 </div>
-                <div className="max-h-24 overflow-y-auto space-y-1">
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
                   {assignedTasks.map((t) => (
-                    <div key={t.id} className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300">
-                      <span className="truncate pr-2">{t.title}</span>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-white/10 shrink-0">
-                        {t.status || 'Assigned'}
-                      </span>
-                    </div>
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => appendTaskToField(t.title)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-400 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-amber-500" /> {t.title}
+                    </button>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[45vh] overflow-y-auto pr-1">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Work Completed Today <span className="text-rose-500">*</span>
+            <div className="space-y-3 max-h-[45vh] overflow-y-auto pr-1">
+              <div>
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
+                  What Work Did You Complete Today? <span className="text-rose-500">*</span>
                 </label>
                 <textarea
-                  rows={2}
+                  ref={reportInputRef}
+                  rows={3}
                   value={workCompleted}
                   onChange={(e) => setWorkCompleted(e.target.value)}
                   disabled={reportSavedPendingCheckout || busy}
-                  placeholder="Summarize the key work accomplished during your shift..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                  placeholder="Describe the candidates screened, interviews conducted, calls, or tasks completed today..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-navy-950 px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                 />
                 {validationErrors.workCompleted && (
-                  <p className="text-[11px] text-rose-500 mt-1">{validationErrors.workCompleted}</p>
+                  <p className="text-[11px] text-rose-500 mt-1 font-semibold">{validationErrors.workCompleted}</p>
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tasks Completed <span className="text-rose-500">*</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={tasksCompleted}
-                  onChange={(e) => setTasksCompleted(e.target.value)}
-                  disabled={reportSavedPendingCheckout || busy}
-                  placeholder="List completed tasks or tickets..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                />
-                {validationErrors.tasksCompleted && (
-                  <p className="text-[11px] text-rose-500 mt-1">{validationErrors.tasksCompleted}</p>
-                )}
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Detailed Breakdown (Optional)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreFields((prev) => !prev)}
+                  className="text-[11px] font-bold text-amber-700 dark:text-gold-400 hover:underline cursor-pointer"
+                >
+                  {showMoreFields ? 'Hide Extra Fields' : 'Show Extra Fields'}
+                </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Work in Progress <span className="text-rose-500">*</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={workInProgress}
-                  onChange={(e) => setWorkInProgress(e.target.value)}
-                  disabled={reportSavedPendingCheckout || busy}
-                  placeholder="Ongoing items carrying forward..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                />
-                {validationErrors.workInProgress && (
-                  <p className="text-[11px] text-rose-500 mt-1">{validationErrors.workInProgress}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Planned Next Steps <span className="text-rose-500">*</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={plannedNextSteps}
-                  onChange={(e) => setPlannedNextSteps(e.target.value)}
-                  disabled={reportSavedPendingCheckout || busy}
-                  placeholder="Priorities for the next workday..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                />
-                {validationErrors.plannedNextSteps && (
-                  <p className="text-[11px] text-rose-500 mt-1">{validationErrors.plannedNextSteps}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Issues or Blockers
-                </label>
-                <textarea
-                  rows={2}
-                  value={issuesBlockers}
-                  onChange={(e) => setIssuesBlockers(e.target.value)}
-                  disabled={reportSavedPendingCheckout || busy}
-                  placeholder="Any blockers or escalations (optional)..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Additional Remarks
-                </label>
-                <input
-                  type="text"
-                  value={additionalRemarks}
-                  onChange={(e) => setAdditionalRemarks(e.target.value)}
-                  disabled={reportSavedPendingCheckout || busy}
-                  placeholder="Optional handover notes or remarks..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                />
-              </div>
+              {showMoreFields && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Tasks Completed</label>
+                    <textarea
+                      rows={2}
+                      value={tasksCompleted}
+                      onChange={(e) => setTasksCompleted(e.target.value)}
+                      disabled={reportSavedPendingCheckout || busy}
+                      placeholder="Key tasks or candidate IDs..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Work in Progress</label>
+                    <textarea
+                      rows={2}
+                      value={workInProgress}
+                      onChange={(e) => setWorkInProgress(e.target.value)}
+                      disabled={reportSavedPendingCheckout || busy}
+                      placeholder="Pending items for tomorrow..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Planned Next Steps</label>
+                    <input
+                      type="text"
+                      value={plannedNextSteps}
+                      onChange={(e) => setPlannedNextSteps(e.target.value)}
+                      disabled={reportSavedPendingCheckout || busy}
+                      placeholder="Tomorrow's top priorities..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Issues / Remarks</label>
+                    <input
+                      type="text"
+                      value={issuesBlockers || additionalRemarks}
+                      onChange={(e) => setIssuesBlockers(e.target.value)}
+                      disabled={reportSavedPendingCheckout || busy}
+                      placeholder="Any blockers or handover note..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-navy-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {submitError && (
@@ -595,48 +543,37 @@ export const HrLogoutConfirmModal = ({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200 dark:border-white/10">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-white/10">
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => !busy && setStep('warning')}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-800 transition-colors cursor-pointer"
+                onClick={() => !busy && onCancel?.()}
+                data-testid="hr-logout-cancel-btn"
+                className="px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               >
-                Back
+                Continue Working
               </button>
-
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => !busy && onCancel?.()}
-                  data-testid="hr-logout-cancel-btn"
-                  className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 bg-slate-100 hover:bg-slate-200 dark:bg-navy-950 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  Continue Working
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  data-testid="hr-submit-report-logout-btn"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 border border-rose-400/40 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  {submitting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : reportSavedPendingCheckout ? (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  ) : (
-                    <LogOut className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {submitting
-                      ? 'Submitting & Checking Out...'
-                      : reportSavedPendingCheckout
-                        ? 'Retry Checkout & Logout'
-                        : 'Submit Report & Logout'}
-                  </span>
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                data-testid="hr-submit-report-logout-btn"
+                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 border border-rose-400/40 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
+              >
+                {submitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : reportSavedPendingCheckout ? (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                ) : (
+                  <LogOut className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {submitting
+                    ? 'Saving Report & Logging Out...'
+                    : reportSavedPendingCheckout
+                      ? 'Retry Checkout & Logout'
+                      : 'Submit Report & Logout'}
+                </span>
+              </button>
             </div>
           </form>
         )}
