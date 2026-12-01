@@ -459,9 +459,29 @@ const buildEnrichedCandidates = async (db) => {
   }
 
   const roundsByCand = new Map();
+  const roundDedupMap = new Map();
   for (const r of rounds) {
+    if (!r?.candidateId) continue;
+    const dedupKey = `${r.candidateId}::${r.roundNumber || r.roundName || r.id}`;
+    const existing = roundDedupMap.get(dedupKey);
+    if (!existing) {
+      roundDedupMap.set(dedupKey, r);
+    } else {
+      const existingHasRec = Boolean(String(existing.finalRecommendation || '').trim());
+      const nextHasRec = Boolean(String(r.finalRecommendation || '').trim());
+      if (!existingHasRec && nextHasRec) {
+        roundDedupMap.set(dedupKey, r);
+      } else if (existingHasRec === nextHasRec && String(r.updatedAt || r.createdAt || '') > String(existing.updatedAt || existing.createdAt || '')) {
+        roundDedupMap.set(dedupKey, r);
+      }
+    }
+  }
+  for (const r of roundDedupMap.values()) {
     if (!roundsByCand.has(r.candidateId)) roundsByCand.set(r.candidateId, []);
     roundsByCand.get(r.candidateId).push(r);
+  }
+  for (const list of roundsByCand.values()) {
+    list.sort((a, b) => Number(a.roundNumber || 1) - Number(b.roundNumber || 1));
   }
 
   const subsByCand = new Map();
@@ -1572,6 +1592,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
   );
 
   // 4b. Interviewer Live Session Init (allows assigned Interviewer to evaluate an unscheduled/assigned candidate directly)
+  const startLiveLockMap = new Map();
   app.post(
     '/api/interview-placement/interviews/start-live',
     requireAllowedRoles(
@@ -1596,53 +1617,69 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           return res.status(403).json({ success: false, message: 'Forbidden: Only interviews assigned to you can be evaluated.' });
         }
 
-        const openRound = await db.get(
-          `SELECT * FROM interview_rounds WHERE candidateId = ? AND (finalRecommendation IS NULL OR finalRecommendation = '') ORDER BY roundNumber DESC LIMIT 1`,
-          [candidateId]
-        );
-        if (openRound) {
-          return res.json({ success: true, round: openRound });
+        if (startLiveLockMap.has(candidateId)) {
+          const round = await startLiveLockMap.get(candidateId);
+          return res.json({ success: true, round });
         }
 
-        const existingRounds = await db.all('SELECT roundNumber FROM interview_rounds WHERE candidateId = ?', [candidateId]).catch(() => []);
-        const nextRoundNum = (existingRounds || []).reduce((m, r) => Math.max(m, Number(r.roundNumber || 0)), 0) + 1;
-        const now = new Date().toISOString();
-        const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
-        const todayDate = nowIst.toISOString().slice(0, 10);
-        const nowTime = nowIst.toISOString().slice(11, 16);
-        const roundId = `RND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const runStartLive = async () => {
+          await db.refreshTable?.('interview_rounds', 0);
+          const existingRounds = await db.all('SELECT * FROM interview_rounds WHERE candidateId = ? ORDER BY roundNumber DESC, createdAt ASC', [candidateId]).catch(() => []);
+          const openRound = (existingRounds || []).find((r) => !String(r.finalRecommendation || '').trim());
+          if (openRound) {
+            return { created: false, round: openRound };
+          }
 
-        await db.run(
-          `INSERT INTO interview_rounds (
-            id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
-            interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
-            meetingLink, officeLocation, instructions, status, createdAt, updatedAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Revival International Hub', 'Live evaluation started by Interviewer', 'Confirmed', ?, ?)`,
-          [
-            roundId,
-            candidateId,
-            existingPipeline.jobId || '',
-            existingPipeline.jobTitle || '',
-            existingPipeline.companyName || '',
-            nextRoundNum,
-            nextRoundNum > 1 ? `Round ${nextRoundNum} — Assessment` : roundName,
-            existingPipeline.assignedInterviewerId || actor.employeeId,
-            existingPipeline.assignedInterviewerName || actor.employeeName,
-            todayDate,
-            nowTime,
-            interviewMode,
-            now,
-            now
-          ]
-        );
+          const nextRoundNum = (existingRounds || []).reduce((m, r) => Math.max(m, Number(r.roundNumber || 0)), 0) + 1;
+          const now = new Date().toISOString();
+          const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+          const todayDate = nowIst.toISOString().slice(0, 10);
+          const nowTime = nowIst.toISOString().slice(11, 16);
+          const roundId = `RND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
-        await db.run(
-          `UPDATE recruitment_pipeline_records SET interviewStatus = 'Confirmed', pipelineStage = 'Interview Confirmed', updatedAt = ? WHERE candidateId = ?`,
-          [now, candidateId]
-        );
+          await db.run(
+            `INSERT INTO interview_rounds (
+              id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
+              interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
+              meetingLink, officeLocation, instructions, status, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Revival International Hub', 'Live evaluation started by Interviewer', 'Confirmed', ?, ?)`,
+            [
+              roundId,
+              candidateId,
+              existingPipeline.jobId || '',
+              existingPipeline.jobTitle || '',
+              existingPipeline.companyName || '',
+              nextRoundNum,
+              nextRoundNum > 1 ? `Round ${nextRoundNum} — Assessment` : roundName,
+              existingPipeline.assignedInterviewerId || actor.employeeId,
+              existingPipeline.assignedInterviewerName || actor.employeeName,
+              todayDate,
+              nowTime,
+              interviewMode,
+              now,
+              now
+            ]
+          );
 
-        const saved = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
-        res.status(201).json({ success: true, round: saved });
+          await db.run(
+            `UPDATE recruitment_pipeline_records SET interviewStatus = 'Confirmed', pipelineStage = 'Interview Confirmed', updatedAt = ? WHERE candidateId = ?`,
+            [now, candidateId]
+          );
+
+          const saved = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
+          return { created: true, round: saved };
+        };
+
+        const lockPromise = runStartLive().then((r) => r.round);
+        startLiveLockMap.set(candidateId, lockPromise);
+        try {
+          const savedRound = await lockPromise;
+          res.status(201).json({ success: true, round: savedRound });
+        } finally {
+          if (startLiveLockMap.get(candidateId) === lockPromise) {
+            startLiveLockMap.delete(candidateId);
+          }
+        }
       } catch (err) {
         console.error('Start live interview error:', err);
         res.status(500).json({ success: false, message: 'Failed to start interview session.' });

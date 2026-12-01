@@ -287,19 +287,24 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
   const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const allScheduledRounds = useMemo(() => {
-    const list = [];
+    const dedupMap = new Map();
     for (const c of candidates) {
+      if (isAssignedToPlacement(c)) continue;
       for (const r of (c.interviewRounds || [])) {
-        list.push({
-          ...r,
-          candidateName: c.name,
-          candidateEmail: c.email,
-          candidatePhone: c.phone,
-          candidateObj: c
-        });
+        const key = `${c.candidateId}::${r.roundNumber || r.roundName || r.id}`;
+        const prev = dedupMap.get(key);
+        if (!prev || (!prev.finalRecommendation && r.finalRecommendation)) {
+          dedupMap.set(key, {
+            ...r,
+            candidateName: c.name,
+            candidateEmail: c.email,
+            candidatePhone: c.phone,
+            candidateObj: c
+          });
+        }
       }
     }
-    return list.sort((a, b) => `${a.interviewDate} ${a.interviewTime}`.localeCompare(`${b.interviewDate} ${b.interviewTime}`));
+    return Array.from(dedupMap.values()).sort((a, b) => `${a.interviewDate} ${a.interviewTime}`.localeCompare(`${b.interviewDate} ${b.interviewTime}`));
   }, [candidates]);
 
   // Real DB KPIs matching Section 1 requirements strictly
