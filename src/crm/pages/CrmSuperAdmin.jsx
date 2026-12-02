@@ -1059,8 +1059,8 @@ export const CrmSuperAdmin = () => {
                 key={t.id}
                 onClick={() => setActiveTab(t.id)}
                 className={`py-2 px-4 rounded-xl text-xs font-extrabold transition cursor-pointer shrink-0 flex items-center gap-1.5 ${activeTab === t.id
-                    ? 'bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 shadow-md'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-navy-900/80 dark:hover:bg-navy-800 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                  ? 'bg-navy-900 text-white dark:bg-gold-500 dark:text-navy-950 shadow-md'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-navy-900/80 dark:hover:bg-navy-800 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
                   }`}
               >
                 <span>{t.label}</span>
@@ -1335,8 +1335,8 @@ export const CrmSuperAdmin = () => {
                           </td>
                           <td className="p-2.5">
                             <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${lead.status === 'New'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
                               }`}>
                               {lead.status || 'New'}
                             </span>
@@ -1522,8 +1522,8 @@ export const CrmSuperAdmin = () => {
                     if (fetchLeadMetrics) fetchLeadMetrics(leadDateRangeFilter);
                   }}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${inquiriesSubView === 'services'
-                      ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
-                      : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
+                    ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
+                    : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
                     }`}
                 >
                   <GraduationCap className="w-3.5 h-3.5" />
@@ -1537,8 +1537,8 @@ export const CrmSuperAdmin = () => {
                     if (fetchFollowUpsSummary) fetchFollowUpsSummary();
                   }}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${inquiriesSubView === 'followups'
-                      ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
-                      : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
+                    ? 'bg-navy-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm font-extrabold'
+                    : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-navy-800'
                     }`}
                 >
                   <Calendar className="w-3.5 h-3.5" />
@@ -1802,8 +1802,8 @@ export const CrmSuperAdmin = () => {
                           </td>
                           <td className="p-3 text-center">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold font-mono ${srv.conversionRate > 0
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-600 dark:bg-navy-900 dark:text-slate-400'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : 'bg-slate-100 text-slate-600 dark:bg-navy-900 dark:text-slate-400'
                               }`}>
                               {srv.conversionRate}%
                             </span>
@@ -1912,16 +1912,16 @@ export const CrmSuperAdmin = () => {
                         {/* 5. Role */}
                         <td className="p-3 whitespace-nowrap">
                           <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${emp.role === 'Super Admin'
-                              ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
-                              : emp.role === 'Admin'
-                                ? 'bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700'
-                                : emp.role === 'HR Lead'
-                                  ? 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-700'
-                                  : emp.role === 'Recruiter'
-                                    ? 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-700'
-                                    : emp.role === 'Placement Coordinator'
-                                      ? 'bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-700'
-                                      : 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
+                            : emp.role === 'Admin'
+                              ? 'bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700'
+                              : emp.role === 'HR Lead'
+                                ? 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-700'
+                                : emp.role === 'Recruiter'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-700'
+                                  : emp.role === 'Placement Coordinator'
+                                    ? 'bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-700'
+                                    : 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700'
                             }`}>
                             {emp.role}
                           </span>
@@ -1937,8 +1937,8 @@ export const CrmSuperAdmin = () => {
                           <button
                             onClick={() => handleToggleEmployeeStatus(emp)}
                             className={`px-2.5 py-0.5 rounded text-[10px] font-extrabold border transition cursor-pointer flex items-center gap-1.5 ${emp.status === 'Active'
-                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-400 dark:border-emerald-700 hover:bg-emerald-200'
-                                : 'bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-950/50 dark:text-rose-400 dark:border-rose-700 hover:bg-rose-200'
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-400 dark:border-emerald-700 hover:bg-emerald-200'
+                              : 'bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-950/50 dark:text-rose-400 dark:border-rose-700 hover:bg-rose-200'
                               }`}
                             title="Click to toggle Active / Inactive"
                           >
@@ -2180,8 +2180,8 @@ export const CrmSuperAdmin = () => {
                             {emp.name}
                           </span>
                           <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${reportedToday
-                              ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30'
-                              : 'bg-slate-200/70 text-slate-600 border-slate-300 dark:bg-navy-800 dark:text-slate-400 dark:border-navy-700'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30'
+                            : 'bg-slate-200/70 text-slate-600 border-slate-300 dark:bg-navy-800 dark:text-slate-400 dark:border-navy-700'
                             }`}>
                             {reportedToday ? 'Reported Today' : `${empReports.length} Reports`}
                           </span>
@@ -2399,8 +2399,8 @@ export const CrmSuperAdmin = () => {
                     )}
                     {selectedLead.priority && (
                       <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded uppercase ${selectedLead.priority === 'Urgent' ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-400' :
-                          selectedLead.priority === 'High' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400' :
-                            'bg-slate-100 text-slate-700 dark:bg-navy-800 dark:text-slate-300'
+                        selectedLead.priority === 'High' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400' :
+                          'bg-slate-100 text-slate-700 dark:bg-navy-800 dark:text-slate-300'
                         }`}>
                         {selectedLead.priority}
                       </span>
@@ -2424,8 +2424,8 @@ export const CrmSuperAdmin = () => {
                     onClick={() => handleArchiveToggle(selectedLead, !selectedLead.isArchived)}
                     disabled={leadActionLoading}
                     className={`p-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 ${selectedLead.isArchived
-                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
-                        : 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 hover:text-amber-600'
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                      : 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 hover:text-amber-600'
                       }`}
                     title={selectedLead.isArchived ? "Restore Lead from Archive" : "Archive Lead (Soft-delete)"}
                   >
@@ -2577,8 +2577,8 @@ export const CrmSuperAdmin = () => {
                   type="button"
                   onClick={() => setLeadModalTab('details')}
                   className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'details'
-                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                     }`}
                 >
                   <FileText className="w-3.5 h-3.5" />
@@ -2588,8 +2588,8 @@ export const CrmSuperAdmin = () => {
                   type="button"
                   onClick={() => setLeadModalTab('activities')}
                   className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'activities'
-                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                     }`}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
@@ -2599,8 +2599,8 @@ export const CrmSuperAdmin = () => {
                   type="button"
                   onClick={() => setLeadModalTab('followups')}
                   className={`py-2 px-3 text-xs font-bold border-b-2 transition cursor-pointer flex items-center gap-1.5 ${leadModalTab === 'followups'
-                      ? 'border-gold-500 text-gold-600 dark:text-gold-400'
-                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                    ? 'border-gold-500 text-gold-600 dark:text-gold-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                     }`}
                 >
                   <Calendar className="w-3.5 h-3.5" />
@@ -2790,8 +2790,8 @@ export const CrmSuperAdmin = () => {
                             type="button"
                             onClick={() => setNewActivity(prev => ({ ...prev, type: t }))}
                             className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer transition ${newActivity.type === t
-                                ? 'bg-gold-500 text-navy-950 font-extrabold'
-                                : 'bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
+                              ? 'bg-gold-500 text-navy-950 font-extrabold'
+                              : 'bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
                               }`}
                           >
                             {t}
@@ -2924,8 +2924,8 @@ export const CrmSuperAdmin = () => {
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-2">
                               <span className={`text-[10px] font-extrabold uppercase px-2 py-0.2 rounded-full ${fu.status === 'Completed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300' :
-                                  fu.status === 'Cancelled' ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400' :
-                                    'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                fu.status === 'Cancelled' ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400' :
+                                  'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                                 }`}>
                                 {fu.status}
                               </span>
