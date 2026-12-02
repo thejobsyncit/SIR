@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
-  Calendar, CheckCircle2, AlertCircle, Clock, ShieldCheck, Lock, 
+  Calendar, CheckCircle2, AlertCircle, Clock, ShieldCheck, Lock, Users,
   Search, Filter, Plus, Edit3, X, Check, XCircle, ArrowRight, UserCheck, Send, RefreshCw, MessageSquare
 } from 'lucide-react';
 import { useCrm } from '../context/CrmContext';
@@ -264,25 +264,20 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="font-serif font-black text-xl text-slate-900 dark:text-white">
-              {canReviewLeaves ? 'Workforce Leave Governance & Approval Ledger' : 'My Leave Requests & Entitlements'}
+              {canReviewLeaves ? 'Leave Approval' : 'My Leave Requests & Entitlements'}
             </h2>
-            {canReviewLeaves ? (
-              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-gold-400 border border-amber-300 dark:border-gold-500/40 inline-flex items-center gap-1">
-                <ShieldCheck className="w-3 h-3 text-gold-500" />
-                {effectiveRole} Authorization Mode
-              </span>
-            ) : (
+            {!canReviewLeaves && (
               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-300 dark:border-blue-500/30 inline-flex items-center gap-1">
                 <UserCheck className="w-3 h-3 text-blue-500" />
                 {effectiveRole} Portal
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 mt-1">
-            {canReviewLeaves
-              ? 'Review employee leave messages, approve or decline absence requests, and track workforce leave quotas in real time.'
-              : 'Submit leave applications with reasons and track live approval or rejection decisions from HR Lead & Super Admin.'}
-          </p>
+          {!canReviewLeaves && (
+            <p className="text-xs text-slate-500 mt-1">
+              Submit leave applications with reasons and track live approval or rejection decisions from HR Lead & Super Admin.
+            </p>
+          )}
         </div>
 
         {/* Action Buttons */}
@@ -307,43 +302,79 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="p-4 bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-2xl shadow-xs">
-          <span className="text-[10px] font-extrabold uppercase text-slate-500">
-            {canReviewLeaves ? 'Pending Applications' : 'My Pending Requests'}
-          </span>
-          <p className="text-2xl font-serif font-black text-amber-600 mt-1">{pendingLeaves.length}</p>
-          <span className="text-[10px] text-amber-600 font-semibold">
-            {canReviewLeaves ? 'Awaiting Decision' : 'Awaiting Manager Approval'}
-          </span>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+        <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+              {canReviewLeaves ? 'Pending Applications' : 'My Pending Requests'}
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-gold-400 flex items-center justify-center shrink-0 border border-amber-200/80 dark:border-amber-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+              <Calendar className="w-4 h-4 stroke-[2.2]" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl sm:text-3xl font-bold font-mono text-amber-700 dark:text-gold-400">
+              {pendingLeaves.length}
+            </p>
+            {!canReviewLeaves && (
+              <span className="text-[10px] text-amber-600 font-semibold block mt-1">
+                Awaiting Manager Approval
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="p-4 bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-2xl shadow-xs">
-          <span className="text-[10px] font-extrabold uppercase text-slate-500">
-            {canReviewLeaves ? 'Approved Leaves' : 'My Approved Leaves'}
-          </span>
-          <p className="text-2xl font-serif font-black text-emerald-600 mt-1">{approvedLeaves.length}</p>
-          <span className="text-[10px] text-emerald-600 font-semibold">Sanctioned & Okay ✓</span>
+        <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+              {canReviewLeaves ? 'Approved Leaves' : 'My Approved Leaves'}
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-200/80 dark:border-emerald-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+              <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl sm:text-3xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
+              {approvedLeaves.length}
+            </p>
+          </div>
         </div>
 
-        <div className="p-4 bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-2xl shadow-xs">
-          <span className="text-[10px] font-extrabold uppercase text-slate-500">
-            {canReviewLeaves ? 'Declined Requests' : 'My Declined Requests'}
-          </span>
-          <p className="text-2xl font-serif font-black text-rose-600 mt-1">{declinedLeaves.length}</p>
-          <span className="text-[10px] text-rose-600 font-semibold">Not Approved ✕</span>
+        <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+              {canReviewLeaves ? 'Declined Requests' : 'My Declined Requests'}
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 flex items-center justify-center shrink-0 border border-rose-200/80 dark:border-rose-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+              <XCircle className="w-4 h-4 stroke-[2.2]" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl sm:text-3xl font-bold font-mono text-rose-700 dark:text-rose-400">
+              {declinedLeaves.length}
+            </p>
+          </div>
         </div>
 
-        <div className="p-4 bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-2xl shadow-xs">
-          <span className="text-[10px] font-extrabold uppercase text-slate-500">
-            {canReviewLeaves ? 'On-Roll Workforce' : 'My Leave Balance'}
-          </span>
-          <p className="text-2xl font-serif font-black text-slate-800 dark:text-slate-200 mt-1">
-            {canReviewLeaves ? balances.length : `${myBalance.total} Days`}
-          </p>
-          <span className="text-[10px] text-slate-400 font-semibold">
-            {canReviewLeaves ? 'Live Quota Tracked' : `Casual: ${myBalance.casual} • Sick: ${myBalance.sick} • Paid: ${myBalance.paid}`}
-          </span>
+        <div className="group relative bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 border-l-4 border-l-gold-500 rounded-2xl p-4 shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-gold-500/40 transition-all duration-200 flex flex-col justify-between min-h-[105px]">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-tight">
+              {canReviewLeaves ? 'On-Roll Workforce' : 'My Leave Balance'}
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-200/80 dark:border-blue-500/25 shadow-2xs group-hover:scale-105 transition-transform duration-200">
+              <Users className="w-4 h-4 stroke-[2.2]" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl sm:text-3xl font-bold font-mono text-slate-950 dark:text-white">
+              {canReviewLeaves ? balances.length : `${myBalance.total} Days`}
+            </p>
+            {!canReviewLeaves && (
+              <span className="text-[10px] text-slate-400 font-semibold block mt-1">
+                {`Casual: ${myBalance.casual} • Sick: ${myBalance.sick} • Paid: ${myBalance.paid}`}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -499,59 +530,6 @@ export const CrmLeaveManagement = ({ isSuperAdmin, currentRole }) => {
           )}
         </div>
       </div>
-
-      {/* SECTION 2: Workforce Leave Quota Matrix (Visible to Leadership, or Personal Summary for Staff) */}
-      {canReviewLeaves && (
-        <div className="bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800 rounded-3xl overflow-hidden shadow-xs">
-          <div className="p-4 border-b border-slate-200/80 dark:border-navy-800 bg-slate-50/50 dark:bg-navy-950/50 flex justify-between items-center">
-            <div>
-              <h3 className="font-serif font-bold text-sm text-slate-900 dark:text-white">
-                Annual Workforce Leave Quota Matrix
-              </h3>
-              <p className="text-[10px] text-slate-500">Live leave balances computed from database records</p>
-            </div>
-            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" />
-              Auto-deducted upon Leave Approval
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-navy-950 text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-navy-800 font-serif">
-                  <th className="p-4 font-bold">Employee Name & ID</th>
-                  <th className="p-4 font-bold">Department & Role</th>
-                  <th className="p-4 font-bold text-center">Casual Leave</th>
-                  <th className="p-4 font-bold text-center">Medical / Sick</th>
-                  <th className="p-4 font-bold text-center">Privilege / Paid</th>
-                  <th className="p-4 font-bold text-center">Total Available</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-navy-800 text-slate-700 dark:text-slate-300">
-                {balances.map(b => (
-                  <tr key={b.id} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                    <td className="p-4 font-bold text-slate-900 dark:text-white">
-                      {b.name}
-                      <span className="block text-[10px] text-slate-400 font-mono font-normal">{b.id}</span>
-                    </td>
-                    <td className="p-4 text-slate-600 dark:text-slate-400">
-                      {b.department}
-                      <span className="block text-[10px] text-slate-400">{b.role}</span>
-                    </td>
-                    <td className="p-4 text-center font-mono font-bold text-blue-600">{b.casual} Days</td>
-                    <td className="p-4 text-center font-mono font-bold text-amber-600">{b.sick} Days</td>
-                    <td className="p-4 text-center font-mono font-bold text-emerald-600">{b.paid} Days</td>
-                    <td className="p-4 text-center font-mono font-black text-slate-900 dark:text-white">
-                      {b.total} Days
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {/* APPLY FOR LEAVE MODAL */}
       {isApplyOpen && (

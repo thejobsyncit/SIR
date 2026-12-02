@@ -113,7 +113,13 @@ export const CrmVisaVerification = () => {
     return {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      'x-user-data': JSON.stringify(user || { role: currentRole || 'HR Operations', email: user?.email })
+      'x-user-data': JSON.stringify({
+        id: user?.id,
+        employeeId: user?.employeeId,
+        email: user?.email,
+        role: currentRole || user?.role || 'HR Operations',
+        name: user?.name
+      })
     };
   }, [crmToken, setCrmToken, currentRole, user]);
 

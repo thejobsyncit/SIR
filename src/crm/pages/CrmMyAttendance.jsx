@@ -311,11 +311,11 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
     String(user?.role || '').toLowerCase().includes('operations');
   const hideWorkingHoursTab = isHrLead || isHrOps;
 
-  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'calendar' | 'hours'
+  const [activeTab, setActiveTab] = useState('calendar'); // 'calendar' | 'hours'
 
   useEffect(() => {
     if (hideWorkingHoursTab && activeTab === 'hours') {
-      setActiveTab('overview');
+      setActiveTab('calendar');
     }
   }, [hideWorkingHoursTab, activeTab]);
   const [selectedMonth, setSelectedMonth] = useState(getInitialMonth);
@@ -1078,285 +1078,38 @@ export const CrmMyAttendance = ({ currentRole: roleProp } = {}) => {
         </div>
       </div>
 
-      {/* Section Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-white/10 pb-2">
-        {[
-          { id: 'overview', label: 'Attendance History', icon: History },
-          { id: 'calendar', label: 'Attendance Calendar', icon: CalendarIcon },
-          ...(!hideWorkingHoursTab ? [{ id: 'hours', label: 'My Working Hours', icon: BarChart3 }] : [])
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
-                active
-                  ? 'bg-slate-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* TAB 1: ATTENDANCE HISTORY TABLE */}
-      {activeTab === 'overview' && (
-        <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-white/10 rounded-2xl p-5 shadow-sm space-y-4">
-          {/* Controls bar with fixed slots to prevent shaking */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-h-[44px]">
-            <div className="flex items-center gap-2.5 shrink-0">
-              {/* Segmented control for range mode */}
-              <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-navy-950/80 rounded-xl border border-slate-200 dark:border-white/10 shrink-0 select-none">
-                {['weekly', 'monthly', 'custom'].map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      if (rangeMode === mode) return;
-                      if (mode === 'custom' && (!customStart || !customEnd)) {
-                        const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-                        const [y, m, d] = todayStr.split('-').map(Number);
-                        const firstDay = `${y}-${String(m).padStart(2, '0')}-01`;
-                        setCustomStart(firstDay);
-                        setCustomEnd(todayStr);
-                      }
-                      setRangeMode(mode);
-                      setCurrentPage(1);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors duration-150 ${
-                      rangeMode === mode
-                        ? 'bg-amber-500 text-white dark:bg-gold-500 dark:text-navy-950 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-
-              {/* Fixed-width date target container (w-[260px]) to prevent any horizontal shift */}
-              <div className="w-[260px] min-w-[260px] max-w-[260px] h-9 flex items-center shrink-0">
-                {rangeMode === 'weekly' && (
-                  <div className="w-full h-9 flex items-center justify-between px-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-xs font-semibold text-slate-700 dark:text-slate-200 select-none">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <CalendarIcon className="w-3.5 h-3.5 text-amber-500 dark:text-gold-400 shrink-0" />
-                      <span className="truncate">{weeklyDateLabel}</span>
-                    </div>
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-gold-500/20 dark:text-gold-300 shrink-0">
-                      7 Days
-                    </span>
-                  </div>
-                )}
-
-                {rangeMode === 'monthly' && (
-                  <input
-                    type="month"
-                    value={selectedMonth}
-                    onChange={(e) => {
-                      if (e.target.value) setSelectedMonth(e.target.value);
-                      setCurrentPage(1);
-                    }}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-xs font-semibold text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                )}
-
-                {rangeMode === 'custom' && (
-                  <div className="w-full h-9 flex items-center justify-between gap-1.5">
-                    <input
-                      type="date"
-                      value={customStart}
-                      onChange={(e) => {
-                        setCustomStart(e.target.value);
-                        setCurrentPage(1);
-                      }}
-                      className="w-[115px] h-9 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-[11px] text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
-                    />
-                    <span className="text-xs text-slate-400 font-medium">to</span>
-                    <input
-                      type="date"
-                      value={customEnd}
-                      onChange={(e) => {
-                        setCustomEnd(e.target.value);
-                        setCurrentPage(1);
-                      }}
-                      className="w-[115px] h-9 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-[11px] text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Right controls: Search & Status Filter */}
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  placeholder="Search date, status, shift..."
-                  className="h-9 w-44 sm:w-52 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-xs text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
-                />
-              </div>
-
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="Filter by attendance status"
-                className="h-9 px-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-navy-950 text-xs font-semibold text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer"
-              >
-                <option value="All">All Statuses</option>
-                <option value="Present">Present</option>
-                <option value="Late">Late</option>
-                <option value="Absent">Absent</option>
-                <option value="On Leave">On Leave</option>
-                <option value="Holiday">Holiday</option>
-                <option value="Weekly Off">Weekly Off</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Missing Checkout">Missing Checkout</option>
-                <option value="Not Checked In">Not Checked In</option>
-                <option value="Upcoming">Upcoming</option>
-              </select>
-            </div>
-          </div>
-
-          {/* 8-column Responsive Table with fixed columns to eliminate jitter */}
-          <div className="overflow-x-auto min-h-[520px]">
-            <table className="w-full text-left border-collapse table-fixed min-w-[860px]">
-              <colgroup>
-                <col className="w-[110px]" />
-                <col className="w-[65px]" />
-                <col className="w-[200px]" />
-                <col className="w-[100px]" />
-                <col className="w-[100px]" />
-                <col className="w-[110px]" />
-                <col className="w-[125px]" />
-                <col className="w-[50px]" />
-              </colgroup>
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-400 h-10 select-none">
-                  <th className="py-2.5 px-3 whitespace-nowrap">Date</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Day</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Shift</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Check-In</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Check-Out</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Total Hours</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs sm:text-sm">
-                {paginatedHistory.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-20 text-center text-slate-400">
-                      No attendance entries match the selected filters.
-                    </td>
-                  </tr>
-                ) : (
-                  <>
-                    {paginatedHistory.map((row) => (
-                      <tr key={row.date} className="h-[52px] hover:bg-slate-50/80 dark:hover:bg-white/[0.02] transition-colors duration-150">
-                        <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap truncate">
-                          {row.date}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {row.day}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
-                          {(() => {
-                            const { name, timing } = parseShiftDisplay(row.shiftName, row.shiftTiming);
-                            return (
-                              <>
-                                <span className="block font-medium text-xs text-slate-800 dark:text-slate-200 truncate" title={name}>
-                                  {name}
-                                </span>
-                                <span className="text-[11px] text-slate-400 block truncate">{timing}</span>
-                              </>
-                            );
-                          })()}
-                        </td>
-                        <td className="py-2 px-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                          {formatClockTime(row.checkInAt, tz)}
-                        </td>
-                        <td className="py-2 px-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                          {formatClockTime(row.checkOutAt, tz)}
-                        </td>
-                        <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                          {row.hasRealRecord
-                            ? (row.checkInAt && !row.checkOutAt
-                              ? formatDuration(Math.max(0, Math.floor((nowMs - new Date(row.checkInAt).getTime()) / 60000) - Number(row.totalBreakMinutes || 0)))
-                              : formatDuration(row.netWorkMinutes))
-                            : '—'}
-                        </td>
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadgeClass(row.status)}`}>
-                            {row.status}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openDetailsModal(row.date)}
-                            title="View Details"
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-
-                    {/* Height lock: filler rows keep total table rows constant so footer never shifts */}
-                    {Array.from({ length: Math.max(0, pageSize - paginatedHistory.length) }).map((_, idx) => (
-                      <tr key={`filler-${idx}`} className="h-[52px] opacity-0 select-none pointer-events-none" aria-hidden="true">
-                        <td colSpan={8} className="py-2 px-3">&nbsp;</td>
-                      </tr>
-                    ))}
-                  </>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination Footer */}
-          <div className="flex items-center justify-between pt-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>
-              Showing {paginatedHistory.length} of {filteredHistory.length} days
-            </span>
-            <div className="flex items-center gap-2">
+      {/* Section Heading / Navigation Tabs */}
+      {hideWorkingHoursTab ? (
+        <div className="border-b border-slate-200 dark:border-white/10 pb-2.5">
+          <h2 className="font-serif text-lg sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <CalendarIcon className="w-5 h-5 text-amber-500" />
+            <span>Attendance Calendar</span>
+          </h2>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-white/10 pb-2">
+          {[
+            { id: 'calendar', label: 'Attendance Calendar', icon: CalendarIcon },
+            { id: 'hours', label: 'My Working Hours', icon: BarChart3 }
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 disabled:opacity-40"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                  active
+                    ? 'bg-slate-900 dark:bg-gold-500 text-white dark:text-navy-950 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
+                }`}
               >
-                Prev
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
               </button>
-              <span className="font-semibold text-slate-700 dark:text-white">
-                Page {Math.min(currentPage, totalPages)} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={currentPage >= totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          </div>
+            );
+          })}
         </div>
       )}
 
