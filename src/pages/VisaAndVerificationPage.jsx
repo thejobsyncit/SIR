@@ -51,6 +51,13 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
   const [submitSuccess, setSubmitSuccess] = useState(null);
   const [submitError, setSubmitError] = useState('');
 
+  // Sync candidate name whenever user profile updates
+  useEffect(() => {
+    if (user?.name && !candidateName) {
+      setCandidateName(user.name);
+    }
+  }, [user?.name]);
+
   // ==========================================
   // SECTION C: TRACKING STATE
   // ==========================================
@@ -416,25 +423,35 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
             {user ? (
-              <div className="bg-white/10 dark:bg-navy-900/60 backdrop-blur-md border border-white/15 rounded-2xl p-3 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gold-500 text-navy-950 font-bold flex items-center justify-center shrink-0">
-                  {user.name ? user.name[0] : 'U'}
-                </div>
-                <div className="text-left text-xs">
-                  <div className="font-bold text-white flex items-center gap-1.5">
-                    <span>{user.name || 'Candidate'}</span>
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="bg-white/10 dark:bg-navy-900/60 backdrop-blur-md border border-white/15 rounded-2xl p-3 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gold-500 text-navy-950 font-bold flex items-center justify-center shrink-0">
+                    {user.name ? user.name[0] : 'U'}
                   </div>
-                  <div className="text-slate-300 font-mono text-[11px] truncate max-w-[160px]">{user.email}</div>
+                  <div className="text-left text-xs">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <span>{user.name || 'Candidate'}</span>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    </div>
+                    <div className="text-slate-300 font-mono text-[11px] truncate max-w-[160px]">{user.email}</div>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo(user.role === 'employer' ? 'employers' : 'candidates')}
+                  className="px-4 py-2.5 bg-gold-500/15 hover:bg-gold-500/25 border border-gold-500/40 text-gold-300 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>My Dashboard</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             ) : (
               <button
-                onClick={() => openAuthModal ? openAuthModal('login', 'candidate') : navigateTo('candidate-portal')}
+                onClick={() => openAuthModal ? openAuthModal('register', 'candidate') : navigateTo('register')}
                 className="px-5 py-3 bg-gold-shimmer text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 <User className="w-4 h-4" />
-                <span>Candidate Portal Login</span>
+                <span>Create Dashboard to Apply</span>
               </button>
             )}
           </div>

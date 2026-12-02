@@ -113,6 +113,10 @@ export const Navbar = () => {
                     if (item.hasMega) {
                       e.preventDefault();
                       setMegaMenuType((prev) => (prev === item.hasMega ? null : item.hasMega));
+                    } else if (item.id === 'visa-verification' && !user) {
+                      e.preventDefault();
+                      navigateTo('visa-verification');
+                      openAuthModal('register', 'candidate', 'visa-verification');
                     } else {
                       e.preventDefault();
                       navigateTo(item.id);
@@ -262,16 +266,6 @@ export const Navbar = () => {
                             >
                               <span>Explore All 6 Services</span>
                               <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition" />
-                            </button>
-                            <button
-                              onClick={() => {
-                                setActiveModal('education-enquiry');
-                                setMegaMenuType(null);
-                              }}
-                              className="text-[10.5px] font-bold bg-gold-shimmer hover:opacity-95 text-navy-950 px-3 py-1 rounded-lg shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Sparkles className="w-3 h-3 text-navy-950" />
-                              <span>Enquire Now</span>
                             </button>
                           </div>
                         </div>
@@ -575,7 +569,12 @@ export const Navbar = () => {
                   href={item.id === 'home' ? '/' : `#${item.id}`}
                   onClick={(e) => {
                     e.preventDefault();
-                    navigateTo(item.id);
+                    if (item.id === 'visa-verification' && !user) {
+                      navigateTo('visa-verification');
+                      openAuthModal('register', 'candidate', 'visa-verification');
+                    } else {
+                      navigateTo(item.id);
+                    }
                     setMobileMenuOpen(false);
                   }}
                   className={`p-3.5 rounded-xl text-xs sm:text-sm font-semibold text-center transition-all duration-300 active:scale-95 shadow-sm block ${isNavActive(item.id)

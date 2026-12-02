@@ -37,11 +37,27 @@ import { getEducationServiceById, getEducationServiceBySlug } from './data/educa
 import { NotFound } from './pages/NotFound';
 import { UnifiedAuthModal } from './components/UnifiedAuthModal';
 import { UnifiedAuth } from './components/UnifiedAuth';
+import { EducationEnquiryModal } from './components/EducationEnquiryModal';
 import { CrmApp } from './crm/CrmApp';
 import { ErpApp } from './erp/ErpApp';
 
 export function App() {
-  const { activeTab, user } = useApp();
+  const { activeTab, user, activeModal, setActiveModal, selectedServiceId, openAuthModal } = useApp();
+
+  const isVisaRoute = [
+    'visa-verification',
+    'visa-and-verification',
+    'visa',
+    'verification',
+    'visa-eligibility',
+    'background-verification'
+  ].includes(activeTab);
+
+  React.useEffect(() => {
+    if (isVisaRoute && !user) {
+      openAuthModal('register', 'candidate', 'visa-verification');
+    }
+  }, [isVisaRoute, user]);
 
   const isCrmRoute = activeTab === 'crm' || 
     (typeof window !== 'undefined' && (window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('crm') || window.location.hash === '#crm'));
@@ -255,6 +271,31 @@ export function App() {
       case 'verification':
       case 'visa-eligibility':
       case 'background-verification':
+        if (!user) {
+          return (
+            <div className="relative">
+              <div className="pointer-events-none select-none opacity-60 blur-[2px]">
+                <VisaAndVerificationPage />
+              </div>
+              {activeModal !== 'auth' && (
+                <div className="fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
+                  <div className="bg-white dark:bg-navy-900 border border-gold-500/40 rounded-2xl px-5 py-3.5 shadow-2xl flex flex-wrap items-center gap-3">
+                    <span className="text-xs sm:text-sm font-bold text-navy-950 dark:text-white">
+                      Register or sign in to create your dashboard &amp; apply for Visa &amp; Verification.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('register', 'candidate', 'visa-verification')}
+                      className="px-4 py-2 bg-gold-shimmer text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow cursor-pointer"
+                    >
+                      Create Candidate Account
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        }
         return <VisaAndVerificationPage />;
       case 'report-issue':
       case 'legal/report-issue':
@@ -327,6 +368,11 @@ export function App() {
 
       {/* Global Interactive Modals & Floating Widgets */}
       <UnifiedAuthModal />
+      <EducationEnquiryModal
+        isOpen={activeModal === 'education-enquiry'}
+        onClose={() => setActiveModal(null)}
+        preselectedServiceId={selectedServiceId}
+      />
       <AIResumeAnalyzerModal />
       <PaymentGatewayModal />
       <ResumeBuilderModal />

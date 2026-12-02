@@ -176,10 +176,10 @@ export const AppProvider = ({ children }) => {
   }, []);
 const [selectedJob, setSelectedJob] = useState(null);
 const [activeModal, setActiveModal] = useState(null); // 'apply', 'ai-resume', 'payment', 'resume-builder', 'post-job', 'verification-modal', 'auth'
-const [authModalConfig, setAuthModalConfig] = useState({ mode: 'login', role: null });
+const [authModalConfig, setAuthModalConfig] = useState({ mode: 'login', role: null, redirectAfterAuth: null });
 
-const openAuthModal = (mode = 'login', role = null) => {
-  setAuthModalConfig({ mode, role });
+const openAuthModal = (mode = 'login', role = null, redirectAfterAuth = null) => {
+  setAuthModalConfig({ mode, role, redirectAfterAuth });
   setActiveModal('auth');
 };
 

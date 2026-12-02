@@ -4879,6 +4879,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const nowParts = getCompanyDateTimeParts(now);
     await refreshAttendanceTables(db, ['attendance_records', 'attendance_breaks', 'daily_work_reports'], 0);
     const shiftConfig = await getEmployeeShift(db, employee);
+    await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig).catch(() => {});
     const workDate = resolveCheckInWorkDate(nowParts, shiftConfig);
 
     const [allEmpRecords, allEmpBreaks, allEmpReports, allTasks] = await Promise.all([
@@ -4888,9 +4889,16 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       db.all(`SELECT id, serviceTitle AS title, taskStatus AS status, priority, dueDate FROM hr_task_assignments WHERE assignedEmployeeId = ?`, [employee.employeeId]).catch(() => [])
     ]);
 
+    const isSessionStillOpen = (r) =>
+      r &&
+      !r.checkOutAt &&
+      String(r.sessionStatus || '').toUpperCase() !== 'COMPLETED' &&
+      r.status !== 'Missing Checkout' &&
+      r.status !== 'Auto-Logged Out';
+
     const openRec =
       (allEmpRecords || [])
-        .filter((r) => !r.checkOutAt)
+        .filter((r) => isSessionStillOpen(r) && (r.workDate === workDate || Number(r.isOvernightShift) === 1))
         .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))[0] || null;
     const todayRec = openRec || (allEmpRecords || []).find((r) => r.workDate === workDate) || null;
     const targetDate = todayRec?.workDate || workDate;
@@ -4907,9 +4915,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const isShiftFinished = Number.isFinite(shiftEndMs) ? now.getTime() >= shiftEndMs : false;
 
     let workingMinutes = 0;
-    if (todayRec?.checkOutAt) {
+    if (todayRec?.checkOutAt || (todayRec && !isSessionStillOpen(todayRec))) {
       workingMinutes = Math.max(0, Number(todayRec.netWorkMinutes || 0));
-    } else if (todayRec?.checkInAt) {
+    } else if (todayRec?.checkInAt && isSessionStillOpen(todayRec)) {
       const checkInMs = new Date(todayRec.checkInAt).getTime();
       if (Number.isFinite(checkInMs)) {
         const grossMins = Math.max(0, Math.round((now.getTime() - checkInMs) / 60000));
@@ -5007,10 +5015,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const additionalRemarks = String(body?.additionalRemarks || '').trim();
 
     const errors = {};
-    if (!workCompleted) errors.workCompleted = 'Work completed today is required.';
-    if (!tasksCompleted) errors.tasksCompleted = 'Tasks completed is required.';
-    if (!workInProgress) errors.workInProgress = 'Work in progress is required.';
-    if (!plannedNextSteps) errors.plannedNextSteps = 'Planned next steps are required.';
+    if (!workCompleted) errors.workCompleted = 'Please describe the work completed today before logging out.';
 
     if (Object.keys(errors).length > 0) {
       return { validationErrors: errors };
@@ -5275,17 +5280,24 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const employee = req.authEmployee;
       const canViewAll = HR_LEADERSHIP_ROLES.includes(employee.role);
       const targetDate = req.query?.date ? String(req.query.date).trim() : '';
+      const targetMonth = req.query?.month ? String(req.query.month).trim() : '';
       const targetEmployeeId = req.query?.employeeId ? String(req.query.employeeId).trim() : '';
 
+      await refreshAttendanceTables(db, ['daily_work_reports'], 0);
       const allReports = await db.all(`SELECT * FROM daily_work_reports`).catch(() => []);
       const filtered = (allReports || [])
         .filter((r) => {
           if (!canViewAll && r.employeeId !== employee.employeeId) return false;
           if (targetEmployeeId && r.employeeId !== targetEmployeeId) return false;
           if (targetDate && r.reportDate !== targetDate) return false;
+          if (targetMonth && !String(r.reportDate || '').startsWith(targetMonth)) return false;
           return true;
         })
-        .sort((a, b) => String(b.submittedAt || b.reportDate || '').localeCompare(String(a.submittedAt || a.reportDate || '')));
+        .sort((a, b) => String(b.submittedAt || b.reportDate || '').localeCompare(String(a.submittedAt || a.reportDate || '')))
+        .map((r) => ({
+          ...r,
+          workingHoursFormatted: formatMinutesDuration(Number(r.workingMinutesAtReport || 0))
+        }));
 
       res.json({
         success: true,
@@ -5562,9 +5574,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
               `${actor.name} (${actor.role}) applied for ${cleanType} (${cleanStart}${cleanEnd !== cleanStart ? ` to ${cleanEnd}` : ''}).`,
               nowIso
             ]
-          ).catch(() => {});
+          ).catch(() => { });
         }
-      } catch (_) {}
+      } catch (_) { }
 
       await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
       const created = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [id]);
@@ -5664,7 +5676,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           nextStatus === 'Approved' ? 'success' : 'warning',
           reviewedAt
         ]
-      ).catch(() => {});
+      ).catch(() => { });
 
       await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
       const updated = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [existing.id]);
