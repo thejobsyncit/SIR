@@ -1,6 +1,6 @@
 import { getPendingCareerEnquiry } from '../utils/careerGuidanceAuth.js';
 import { getPendingStudentAcademyEnquiry } from '../utils/studentAcademyAuth.js';
-import React, { createContext, useContext, useState, useEffect, useLayoutEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { TRANSLATIONS } from '../data/translations';
 import { translateDomToLanguage, preloadLanguageDictionaries, isTranslatingDom, restoreOriginalEnglish } from '../utils/autoTranslator';
 import { useCrm } from '../crm/context/CrmContext';
@@ -307,6 +307,24 @@ const [user, setUser] = useState(() => {
   }
 });
 
+const [profileLoading, setProfileLoading] = useState(false);
+const [profileResolved, setProfileResolved] = useState(() => !(user && user.role === 'candidate'));
+const [profileError, setProfileError] = useState('');
+// Onboarding wizard is shown only right after a fresh registration.
+// Returning (already registered) users who sign in go straight to Home.
+const [onboardingRequired, setOnboardingRequiredState] = useState(() => {
+  try { return sessionStorage.getItem('sir_onboarding_required') === '1'; } catch { return false; }
+});
+const setOnboardingRequired = (val) => {
+  setOnboardingRequiredState(Boolean(val));
+  try {
+    if (val) sessionStorage.setItem('sir_onboarding_required', '1');
+    else sessionStorage.removeItem('sir_onboarding_required');
+  } catch { }
+};
+const profileFetchInFlightRef = useRef(null);
+const lastProfileResolvedKeyRef = useRef('');
+
 // Candidate Data Isolation: Load candidate-specific applications and saved jobs
 useEffect(() => {
   if (user && (user.candidateId || user.email)) {
@@ -534,6 +552,9 @@ const loginCandidate = async (email, password) => {
     const candidateUser = data.user;
     saveUserSession(candidateUser, { isNewRegistration: false });
     setUser(candidateUser);
+    setProfileResolved(true);
+    setProfileError('');
+    if (candidateUser.candidateId) lastProfileResolvedKeyRef.current = `${candidateUser.candidateId}:${candidateUser.token || ''}`;
     if (candidateUser.applications && Array.isArray(candidateUser.applications)) {
       setApplications(candidateUser.applications);
     }
@@ -543,11 +564,13 @@ const loginCandidate = async (email, password) => {
 
     const pendingAcademy = typeof getPendingStudentAcademyEnquiry === 'function' ? getPendingStudentAcademyEnquiry() : null;
     const pendingCareer = typeof getPendingCareerEnquiry === 'function' ? getPendingCareerEnquiry() : null;
+    // Already registered user: sign-in always lands on Home (or a pending enquiry route)
+    setOnboardingRequired(false);
     const targetTab = (pendingAcademy && pendingAcademy.route)
       ? pendingAcademy.route
-      : ((pendingCareer && pendingCareer.route) ? pendingCareer.route : 'candidates');
+      : ((pendingCareer && pendingCareer.route) ? pendingCareer.route : 'home');
     setActiveTab(targetTab);
-    if (typeof window !== 'undefined' && targetTab !== 'candidates') {
+    if (typeof window !== 'undefined') {
       window.location.hash = targetTab;
     }
     return { success: true, user: candidateUser };
@@ -651,17 +674,29 @@ const loginWithGoogle = async (googleUser) => {
     isRegistered: true,
     authProvider: 'google',
     googleVerified: true,
-    preferredCountry: existing.preferredCountry || '',
-    location: backendUser?.location || existing.location || '',
-    title: backendUser?.title || existing.title || (normalizedEmail === 'thejobsyncit@gmail.com' ? 'Super Admin' : ''),
-    experience: backendUser?.experience || existing.experience || '',
-    qualification: backendUser?.qualification || existing.qualification || '',
-    expectedSalary: backendUser?.expectedSalary || existing.expectedSalary || '',
+    preferredCountry: backendUser?.preferredCountry ?? existing.preferredCountry ?? '',
+    nationality: backendUser?.nationality ?? existing.nationality ?? '',
+    citizenship: backendUser?.citizenship ?? existing.citizenship ?? '',
+    location: backendUser?.location ?? existing.location ?? '',
+    title: backendUser?.title ?? backendUser?.currentRole ?? existing.title ?? '',
+    currentRole: backendUser?.currentRole ?? existing.currentRole ?? '',
+    currentEmployer: backendUser?.currentEmployer ?? existing.currentEmployer ?? '',
+    experience: backendUser?.experience ?? existing.experience ?? '',
+    qualification: backendUser?.qualification ?? backendUser?.education ?? existing.qualification ?? '',
+    education: backendUser?.education ?? backendUser?.qualification ?? existing.education ?? '',
+    college: backendUser?.college ?? existing.college ?? '',
+    graduationYear: backendUser?.graduationYear ?? existing.graduationYear ?? '',
+    employmentStatus: backendUser?.employmentStatus ?? existing.employmentStatus ?? '',
+    expectedSalary: backendUser?.expectedSalary ?? existing.expectedSalary ?? '',
     skills: backendUser?.skills && backendUser.skills.length > 0 ? backendUser.skills : (existing.skills && existing.skills.length > 0 ? existing.skills : []),
     savedJobs: backendUser?.savedJobs || existing.savedJobs || [],
     applications: backendUser?.applications || existing.applications || [],
     notifications: backendUser?.notifications || existing.notifications || [],
-    profileCompletion: backendUser?.profileCompletion || existing.profileCompletion || 65,
+    profileCompletion: backendUser?.profileCompletion ?? existing.profileCompletion ?? 30,
+    profileCompleted: Boolean(backendUser?.profileCompleted),
+    onboardingStep: Number(backendUser?.onboardingStep || (backendUser?.profileCompleted ? 3 : 1)),
+    onboardingCompletedAt: backendUser?.onboardingCompletedAt || null,
+    emailVerified: Boolean(backendUser?.emailVerified ?? true),
     stage: backendUser?.stage || existing.stage || 'lead',
     offerDetails: backendUser?.offerDetails || existing.offerDetails || null,
     placementStatus: backendUser?.placementStatus || existing.placementStatus || null,
@@ -672,11 +707,14 @@ const loginWithGoogle = async (googleUser) => {
     createdAt: originalRegisteredAt,
     registeredAt: originalRegisteredAt,
     loginTime: new Date().toISOString(),
-    token: backendToken || existing.token || `revival_jwt_gis_${Date.now()}`
+    token: backendToken || backendUser?.token || existing.token || ''
   };
 
   saveUserSession(candidateUser, { isNewRegistration: mode === 'register' });
   setUser(candidateUser);
+  setProfileResolved(true);
+  setProfileError('');
+  lastProfileResolvedKeyRef.current = `${candidateId}:${candidateUser.token || ''}`;
 
   // Populate candidate-specific applications & saved jobs
   if (backendUser?.applications && Array.isArray(backendUser.applications)) {
@@ -693,7 +731,14 @@ const loginWithGoogle = async (googleUser) => {
     } catch { }
   }
 
-  setActiveTab('candidates');
+  // Google sign-in of a registered user goes straight to Home; only a fresh Google sign-up starts onboarding
+  const needsOnboarding = mode === 'register' && !candidateUser.profileCompleted;
+  setOnboardingRequired(needsOnboarding);
+  const nextTab = needsOnboarding ? 'profile-setup' : 'home';
+  setActiveTab(nextTab);
+  if (typeof window !== 'undefined') {
+    window.location.hash = nextTab;
+  }
 
   if (mode === 'register' && crm && crm.fetchCandidates) {
     crm.fetchCandidates();
@@ -800,7 +845,15 @@ const registerCandidate = async (data) => {
     } catch (_) { }
     saveUserSession(candidateUser, { isNewRegistration: true });
     setUser(candidateUser);
-    setActiveTab('candidates');
+    setProfileResolved(true);
+    setProfileError('');
+    if (candidateUser?.candidateId) lastProfileResolvedKeyRef.current = `${candidateUser.candidateId}:${candidateUser.token || ''}`;
+    setOnboardingRequired(!candidateUser?.profileCompleted);
+    const nextTab = candidateUser?.profileCompleted ? 'home' : 'profile-setup';
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      window.location.hash = nextTab;
+    }
 
     // Immediately inject candidate into CRM cache & state for 0ms instant display
     try {
@@ -850,60 +903,216 @@ const registerCandidate = async (data) => {
   }
 };
 
-const updateUserProfile = (profileData) => {
-  let updatedSnapshot = null;
-  setUser(prev => {
-    const updated = { ...prev, ...profileData };
-    updatedSnapshot = updated;
-    saveUserSession(updated);
-    saveCandidateToDB(updated);
-    return updated;
-  });
+const fetchCandidateProfile = useCallback(async ({ force = false } = {}) => {
+  if (!user || user.role !== 'candidate') {
+    setProfileResolved(true);
+    setProfileLoading(false);
+    setProfileError('');
+    return null;
+  }
+  if (!user.token) {
+    setProfileResolved(true);
+    setProfileLoading(false);
+    return null;
+  }
+  const sessionKey = `${user.candidateId || user.id || user.email}:${user.token}`;
+  if (!force && lastProfileResolvedKeyRef.current === sessionKey && profileResolved && !profileError) {
+    return user;
+  }
+  if (profileFetchInFlightRef.current) {
+    return profileFetchInFlightRef.current;
+  }
 
-  const activeUser = updatedSnapshot || user;
+  const job = (async () => {
+    setProfileLoading(true);
+    setProfileError('');
+    try {
+      const res = await fetch('/api/candidate/profile', {
+        headers: {
+          Authorization: `Bearer ${user.token}`
+        }
+      });
+
+      if (res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        setProfileError(errData?.message || 'Your session has expired. Please sign in again.');
+        setProfileResolved(true);
+        if (errData?.code === 'SESSION_EXPIRED' || errData?.code === 'UNAUTHORIZED') {
+          saveUserSession(null);
+        }
+        return null;
+      }
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data?.data) {
+        setProfileError(data?.message || 'Unable to load your profile from the server. Please retry.');
+        setProfileResolved(true);
+        return null;
+      }
+
+      const p = data.data;
+      const mergedUser = {
+        ...user,
+        id: p.id || user.id,
+        candidateId: p.id || user.candidateId,
+        userId: p.userId || user.userId,
+        name: p.name ?? user.name,
+        email: p.email ?? user.email,
+        phone: p.phone ?? user.phone ?? '',
+        avatar: (p.avatar && !String(p.avatar).includes('dicebear')) ? p.avatar : (user.avatar || ''),
+        nationality: p.nationality ?? user.nationality ?? '',
+        citizenship: p.citizenship ?? user.citizenship ?? '',
+        location: p.location ?? user.location ?? '',
+        preferredCountry: p.preferredCountry ?? user.preferredCountry ?? '',
+        title: p.currentRole ?? p.title ?? user.title ?? '',
+        currentRole: p.currentRole ?? user.currentRole ?? '',
+        currentEmployer: p.currentEmployer ?? user.currentEmployer ?? '',
+        experience: p.experience ?? user.experience ?? '',
+        education: p.education ?? p.qualification ?? user.education ?? '',
+        qualification: p.education ?? p.qualification ?? user.qualification ?? '',
+        college: p.college ?? user.college ?? '',
+        graduationYear: p.graduationYear ?? user.graduationYear ?? '',
+        employmentStatus: p.employmentStatus ?? user.employmentStatus ?? '',
+        currentSalary: p.currentSalary ?? user.currentSalary ?? '',
+        expectedSalary: p.expectedSalary ?? user.expectedSalary ?? '',
+        noticePeriod: p.noticePeriod ?? user.noticePeriod ?? '',
+        dob: p.dob ?? user.dob ?? '',
+        gender: p.gender ?? user.gender ?? '',
+        mohreAttested: Boolean(p.mohreAttested),
+        skills: Array.isArray(p.skills) ? p.skills : (user.skills || []),
+        resumeName: p.resumeName ?? user.resumeName ?? null,
+        resumeUrl: p.resumeUrl ?? user.resumeUrl ?? null,
+        resumeSize: p.resumeSize ?? user.resumeSize ?? null,
+        profileCompletion: p.profileCompletion ?? user.profileCompletion ?? 40,
+        profileCompleted: Boolean(p.profileCompleted),
+        onboardingStep: Number(p.onboardingStep || (p.profileCompleted ? 3 : 1)),
+        onboardingCompletedAt: p.onboardingCompletedAt || null
+      };
+      setUser(mergedUser);
+      safeStorageSetItem('sir_user_session', mergedUser);
+      lastProfileResolvedKeyRef.current = sessionKey;
+      setProfileError('');
+      setProfileResolved(true);
+      return mergedUser;
+    } catch (err) {
+      setProfileError('Network error while checking your profile. Please retry.');
+      setProfileResolved(true);
+      return null;
+    } finally {
+      setProfileLoading(false);
+      profileFetchInFlightRef.current = null;
+    }
+  })();
+
+  profileFetchInFlightRef.current = job;
+  return job;
+}, [user, profileResolved, profileError]);
+
+useEffect(() => {
+  if (user && user.role === 'candidate' && user.token) {
+    fetchCandidateProfile();
+  } else {
+    setProfileResolved(true);
+    setProfileError('');
+  }
+}, [user?.candidateId, user?.token]);
+
+const updateUserProfile = async (profileData) => {
+  const activeUser = user;
   const cid = activeUser?.candidateId || activeUser?.id;
   const email = activeUser?.email;
 
-  if (cid || email) {
-    // Sync to backend candidate profile API
-    fetch('/api/candidate/profile', {
+  if (!activeUser?.token) {
+    return { success: false, status: 401, message: 'Authentication required. Please sign in again.' };
+  }
+
+  try {
+    const res = await fetch('/api/candidate/profile', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeUser.token}`
+      },
       body: JSON.stringify({
         candidateId: cid,
         email: email,
         ...profileData
       })
-    }).catch(err => console.warn('Candidate profile sync notice:', err));
+    });
 
-    // Also sync to CRM candidates API so Recruiter CRM immediately reflects latest CV & credentials
-    fetch('/api/candidates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: cid,
-        email: email,
-        name: activeUser?.name,
-        phone: activeUser?.phone,
-        nationality: activeUser?.nationality || activeUser?.preferredCountry || 'UAE',
-        citizenship: activeUser?.citizenship,
-        currentRole: activeUser?.title || activeUser?.currentRole || 'Executive Candidate',
-        currentEmployer: activeUser?.currentEmployer || 'Revival International Candidate',
-        expectedSalary: activeUser?.expectedSalary || 'Market Standard',
-        experience: activeUser?.experience || '3-5 Years',
-        education: activeUser?.qualification || activeUser?.education || 'Bachelor Degree / Professional Diploma',
-        skills: activeUser?.skills || [],
-        resumeName: profileData?.resumeName || activeUser?.resumeName,
-        resumeUrl: profileData?.resumeUrl || activeUser?.resumeUrl,
-        resumeSize: profileData?.resumeSize || activeUser?.resumeSize,
-        dob: activeUser?.dob,
-        gender: activeUser?.gender,
-        location: activeUser?.location,
-        preferredCountry: activeUser?.preferredCountry,
-        mohreAttested: activeUser?.mohreAttested,
-        avatar: activeUser?.avatar
-      })
-    }).catch(err => console.warn('CRM candidate mirror notice:', err));
+    const resData = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      saveUserSession(null);
+      return {
+        success: false,
+        status: 401,
+        message: resData?.message || 'Your session has expired. Please sign in again.'
+      };
+    }
+
+    if (!res.ok || !resData?.success || !resData?.data) {
+      return {
+        success: false,
+        status: res.status,
+        errors: resData?.errors || null,
+        message: resData?.message || 'Failed to save profile to the database. Please try again.'
+      };
+    }
+
+    const p = resData.data;
+    const mergedUser = {
+      ...activeUser,
+      ...profileData,
+      id: p.id || activeUser.id,
+      candidateId: p.id || activeUser.candidateId,
+      userId: p.userId || activeUser.userId,
+      name: p.name ?? profileData.name ?? activeUser.name,
+      email: p.email ?? activeUser.email,
+      phone: p.phone ?? profileData.phone ?? activeUser.phone,
+      avatar: p.avatar !== undefined ? p.avatar : (profileData.avatar !== undefined ? profileData.avatar : activeUser.avatar),
+      nationality: p.nationality ?? profileData.nationality ?? activeUser.nationality,
+      citizenship: p.citizenship ?? profileData.citizenship ?? activeUser.citizenship,
+      location: p.location ?? profileData.location ?? activeUser.location,
+      preferredCountry: p.preferredCountry ?? profileData.preferredCountry ?? activeUser.preferredCountry,
+      title: p.currentRole ?? p.title ?? profileData.title ?? activeUser.title,
+      currentRole: p.currentRole ?? profileData.currentRole ?? activeUser.currentRole,
+      currentEmployer: p.currentEmployer ?? profileData.currentEmployer ?? activeUser.currentEmployer,
+      experience: p.experience ?? profileData.experience ?? activeUser.experience,
+      education: p.education ?? p.qualification ?? profileData.education ?? activeUser.education,
+      qualification: p.education ?? p.qualification ?? profileData.qualification ?? activeUser.qualification,
+      college: p.college ?? profileData.college ?? activeUser.college,
+      graduationYear: p.graduationYear ?? profileData.graduationYear ?? activeUser.graduationYear,
+      employmentStatus: p.employmentStatus ?? profileData.employmentStatus ?? activeUser.employmentStatus,
+      currentSalary: p.currentSalary ?? profileData.currentSalary ?? activeUser.currentSalary,
+      expectedSalary: p.expectedSalary ?? profileData.expectedSalary ?? activeUser.expectedSalary,
+      noticePeriod: p.noticePeriod ?? profileData.noticePeriod ?? activeUser.noticePeriod,
+      dob: p.dob ?? profileData.dob ?? activeUser.dob,
+      gender: p.gender ?? profileData.gender ?? activeUser.gender,
+      mohreAttested: p.mohreAttested !== undefined ? Boolean(p.mohreAttested) : Boolean(activeUser.mohreAttested),
+      skills: Array.isArray(p.skills) ? p.skills : (profileData.skills || activeUser.skills || []),
+      resumeName: p.resumeName ?? profileData.resumeName ?? activeUser.resumeName,
+      resumeUrl: p.resumeUrl ?? profileData.resumeUrl ?? activeUser.resumeUrl,
+      resumeSize: p.resumeSize ?? profileData.resumeSize ?? activeUser.resumeSize,
+      profileCompletion: p.profileCompletion ?? activeUser.profileCompletion,
+      profileCompleted: Boolean(p.profileCompleted),
+      onboardingStep: Number(p.onboardingStep || (p.profileCompleted ? 3 : 1)),
+      onboardingCompletedAt: p.onboardingCompletedAt || activeUser.onboardingCompletedAt || null
+    };
+
+    saveUserSession(mergedUser);
+    saveCandidateToDB(mergedUser);
+    setUser(mergedUser);
+    setProfileResolved(true);
+    setProfileError('');
+
+    return { success: true, data: mergedUser };
+  } catch (err) {
+    console.warn('Candidate profile sync error:', err);
+    return {
+      success: false,
+      status: 0,
+      message: 'Network error while saving your profile. Please check your connection and try again.'
+    };
   }
 };
 
@@ -924,6 +1133,7 @@ const loginEmployer = (companyEmail, accountId, password) => {
 };
 
 const logout = () => {
+  setOnboardingRequired(false);
   saveUserSession(null);
   setSavedJobs([]);
   setApplications([]);
@@ -1608,6 +1818,12 @@ return (
       deleteJob,
       user,
       setUser,
+      profileLoading,
+      profileResolved,
+      profileError,
+      onboardingRequired,
+      setOnboardingRequired,
+      fetchCandidateProfile,
       updateUserProfile,
       loginCandidate,
       registerCandidate,

@@ -308,7 +308,9 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     const handleSync = () => loadData(true);
     window.addEventListener('focus', handleSync);
     window.addEventListener('sir-interview-queue-updated', handleSync);
-    const timer = setInterval(handleSync, 12000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') handleSync();
+    }, 45000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', handleSync);

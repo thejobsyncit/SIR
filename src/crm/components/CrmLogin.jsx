@@ -282,7 +282,9 @@ export const CrmLogin = () => {
     };
 
     pollGate();
-    const timer = setInterval(pollGate, 2000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') pollGate();
+    }, 5000);
     return () => {
       stopped = true;
       clearInterval(timer);
@@ -343,7 +345,9 @@ export const CrmLogin = () => {
       } catch (_) {}
     };
 
-    const interval = setInterval(pollApproval, 2000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') pollApproval();
+    }, 5000);
     // Also re-check immediately whenever employee switches back to this tab/window
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
