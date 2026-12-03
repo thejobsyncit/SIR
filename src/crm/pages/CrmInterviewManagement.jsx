@@ -253,6 +253,10 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
   const [deletingCandidate, setDeletingCandidate] = useState(false);
   const [stepperError, setStepperError] = useState('');
   const [savingStep, setSavingStep] = useState('');
+  const [dossierData, setDossierData] = useState(null);
+  const [dossierLoading, setDossierLoading] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState(null);
+  const [requestingDocs, setRequestingDocs] = useState(false);
   const [resumeFile, setResumeFile] = useState(null);
   const [bgDocFile, setBgDocFile] = useState(null);
   const [visaDocFile, setVisaDocFile] = useState(null);
@@ -517,10 +521,74 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     }
   };
 
+  const loadDossier = useCallback(async (candId) => {
+    if (!candId) return;
+    setDossierLoading(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/interviewer/candidates/${encodeURIComponent(candId)}/dossier`, {
+        cache: 'no-store',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setDossierData(data.dossier || null);
+      } else {
+        console.error('[Interviewer Dossier Load Failed]', res.status, data);
+      }
+    } catch (err) {
+      console.error('[Interviewer Dossier Error]', err);
+    } finally {
+      setDossierLoading(false);
+    }
+  }, [buildHeaders]);
+
+  useEffect(() => {
+    if (workflowCandidate?.candidateId) {
+      loadDossier(workflowCandidate.candidateId);
+    } else {
+      setDossierData(null);
+    }
+  }, [workflowCandidate?.candidateId, loadDossier]);
+
+  const handleRequestMissingDocs = async (missingItems = []) => {
+    const target = workflowCandidate || detailCandidate;
+    if (!target) return;
+    setRequestingDocs(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/interviewer/candidates/${encodeURIComponent(target.candidateId)}/request-documents`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          documents: missingItems,
+          missingItems,
+          note: stepperForm.background_notes || ''
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setStepperError(data?.message || 'Failed to send document request.');
+        return;
+      }
+      setFeedbackBanner({ type: 'success', text: data.message || `Document request sent to ${target.name}.` });
+      loadDossier(target.candidateId);
+    } catch (err) {
+      console.error('[Request Docs Error]', err);
+      setStepperError('Network error while requesting documents.');
+    } finally {
+      setRequestingDocs(false);
+    }
+  };
+
   const handleSaveBackgroundVerification = async (e) => {
     e.preventDefault();
     const target = workflowCandidate || detailCandidate;
     if (!target) return;
+    if (['Rejected', 'Failed', 'Need More Info'].includes(stepperForm.background_status) && !String(stepperForm.background_notes || '').trim()) {
+      setStepperError(`Please enter notes explaining why Background Verification is marked "${stepperForm.background_status}".`);
+      return;
+    }
     let docPayload = {};
     if (bgDocFile) {
       const fileData = await readFileAsBase64(bgDocFile);
@@ -538,6 +606,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     );
     if (ok) {
       setBgDocFile(null);
+      loadDossier(target.candidateId);
       if (stepperForm.background_status === 'Verified') setWorkflowStep(3);
     }
   };
@@ -546,6 +615,10 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     e.preventDefault();
     const target = workflowCandidate || detailCandidate;
     if (!target) return;
+    if (['Rejected', 'Failed'].includes(stepperForm.visa_status) && !String(stepperForm.visa_notes || '').trim()) {
+      setStepperError('Please enter notes explaining why Visa Verification is marked Rejected.');
+      return;
+    }
     let docPayload = {};
     if (visaDocFile) {
       const fileData = await readFileAsBase64(visaDocFile);
@@ -565,6 +638,7 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
     );
     if (ok) {
       setVisaDocFile(null);
+      loadDossier(target.candidateId);
       if (['Verified', 'Not Required'].includes(stepperForm.visa_status)) setWorkflowStep(4);
     }
   };
@@ -1577,11 +1651,126 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
             )}
 
             {workflowStep === 2 && (
-              <form onSubmit={handleSaveBackgroundVerification} className="space-y-4">
+              <form onSubmit={handleSaveBackgroundVerification} className="space-y-5">
                 <div>
                   <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white">Step 2: Background Verification</h2>
-                  <p className="text-slate-500">Review Background Verification status from the candidate&apos;s Profile / Verification dossier and add notes. Step 3 unlocks when status is Verified.</p>
+                  <p className="text-slate-500 mt-0.5">
+                    Check each document. If all are correct, choose <strong>Verified</strong>. If something is wrong, choose <strong>Rejected</strong> and write the reason.
+                  </p>
                 </div>
+
+                {/* VERIFICATION DOSSIER PANEL */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-4">
+                  {dossierLoading ? (
+                    <div className="animate-pulse space-y-3">
+                      <div className="h-5 bg-slate-200 dark:bg-navy-800 rounded w-1/3" />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="h-16 bg-slate-200 dark:bg-navy-800 rounded-xl" />
+                        <div className="h-16 bg-slate-200 dark:bg-navy-800 rounded-xl" />
+                        <div className="h-16 bg-slate-200 dark:bg-navy-800 rounded-xl" />
+                        <div className="h-16 bg-slate-200 dark:bg-navy-800 rounded-xl" />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 1. Candidate Summary Card */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-navy-800">
+                        <div>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Verification Dossier</span>
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                            <strong className="text-sm text-slate-900 dark:text-white">{wc.name}</strong>
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-navy-800 text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300">
+                              {dossierData?.caseId || 'No Case ID Yet'}
+                            </span>
+                            <span className="text-xs text-slate-500">• Target: <strong>{dossierData?.targetCountry || wc.jobLocation || 'UAE'}</strong></span>
+                          </div>
+                        </div>
+                        <span className={`px-3 py-1 rounded-full text-[11px] font-extrabold border ${STATUS_BADGE_MAP[dossierData?.overallStatus || wc.background_status || 'Pending'] || STATUS_BADGE_MAP.Pending}`}>
+                          Overall: {dossierData?.overallStatus || wc.background_status || 'Pending'}
+                        </span>
+                      </div>
+
+                      {/* Missing Documents Alert */}
+                      {(dossierData?.missingDocs || []).length > 0 && (
+                        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs text-rose-800 dark:text-rose-300">
+                            <strong>Missing documents:</strong> {dossierData.missingDocs.join(', ')}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={requestingDocs}
+                            onClick={() => handleRequestMissingDocs(dossierData.missingDocs)}
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                          >
+                            {requestingDocs ? 'Sending...' : 'Request from candidate'}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* 2. 4-Item Checklist */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {(dossierData?.checklist || [
+                          { key: 'identity', label: 'Identity (Passport)', status: 'Missing', doc: null },
+                          { key: 'education', label: 'Education (Degree Certificate)', status: 'Missing', doc: null },
+                          { key: 'employment', label: 'Employment (Service Letters / Experience)', status: 'Missing', doc: null },
+                          { key: 'pcc', label: 'Police Clearance (PCC)', status: 'Missing', doc: null }
+                        ]).map((item) => {
+                          const badgeCls =
+                            item.status === 'Verified' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
+                            item.status === 'Submitted' ? 'bg-blue-100 text-blue-800 border-blue-300' :
+                            item.status === 'Rejected' ? 'bg-rose-100 text-rose-800 border-rose-300' :
+                            'bg-rose-50 text-rose-700 border-rose-200';
+                          return (
+                            <div key={item.key} className="p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex flex-col justify-between gap-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="font-bold text-xs text-slate-900 dark:text-white">{item.label}</p>
+                                  <p className="text-[11px] text-slate-500 truncate max-w-[240px]">
+                                    {item.doc ? item.doc.docName : 'Candidate has not uploaded this yet'}
+                                  </p>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${badgeCls}`}>
+                                  {item.status}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 pt-1">
+                                {item.doc ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewDoc({ docName: item.doc.docName, fileUrl: item.doc.fileUrl, mimeType: item.doc.mimeType })}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 text-slate-800 dark:text-slate-200 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                                    >
+                                      <Eye className="w-3 h-3" /> View
+                                    </button>
+                                    <a
+                                      href={`${item.doc.fileUrl}${item.doc.fileUrl.includes('?') ? '&' : '?'}download=1`}
+                                      download={item.doc.docName}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      Download
+                                    </a>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={requestingDocs}
+                                    onClick={() => handleRequestMissingDocs([item.label])}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Request from candidate
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* BGV Decision Form */}
                 <fieldset disabled={isFinalized || savingStep === 'background'} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block font-bold mb-1">Background Status *</label>
@@ -1591,39 +1780,66 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
                     >
                       <option value="Pending">Pending</option>
+                      <option value="In Review">In Review</option>
                       <option value="Verified">Verified</option>
-                      <option value="Failed">Failed</option>
+                      <option value="Rejected">Rejected</option>
+                      <option value="Need More Info">Need More Info</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-bold mb-1">Profile BGV Document</label>
-                    <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
-                      <span className="flex-1 truncate text-slate-600 dark:text-slate-300">
-                        {wc.background_doc_url ? (wc.background_doc_name || 'BGV Document Submitted') : 'No BGV document submitted in Profile'}
-                      </span>
-                      {wc.background_doc_url && (
-                        <a href={wc.background_doc_url} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1 shrink-0">
-                          View <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
+                  <div className="flex items-end">
+                    <p className="text-[11px] text-slate-500 pb-2">
+                      Step 3 unlocks only when Background Status is <strong>Verified</strong>. Selecting <strong>Need More Info</strong> notifies the candidate.
+                    </p>
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block font-bold mb-1">Notes</label>
+                    <label className="block font-bold mb-1">
+                      Notes {['Rejected', 'Need More Info'].includes(stepperForm.background_status) && <span className="text-rose-600">* (Required)</span>}
+                    </label>
                     <textarea
                       rows={3}
                       value={stepperForm.background_notes}
                       onChange={(e) => setStepperForm({ ...stepperForm, background_notes: e.target.value })}
-                      placeholder="Background verification notes..."
+                      placeholder={
+                        stepperForm.background_status === 'Rejected'
+                          ? 'Write the reason for rejection...'
+                          : stepperForm.background_status === 'Need More Info'
+                            ? 'List the missing items or clarification needed from the candidate...'
+                            : 'Background verification notes...'
+                      }
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
                     />
                   </div>
                 </fieldset>
+
+                {/* Audit Trail */}
+                {(dossierData?.activities || []).length > 0 && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Verification Audit Trail</span>
+                    <div className="space-y-1.5 max-h-32 overflow-y-auto text-[11px]">
+                      {dossierData.activities.slice(0, 6).map((act) => (
+                        <div key={act.id} className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                          <span><strong>{act.actorName}</strong>: {act.action} {act.details ? `— ${act.details}` : ''}</span>
+                          <span className="text-[10px] text-slate-400 font-mono">{String(act.createdAt || '').slice(0, 16).replace('T', ' ')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-navy-800">
                   <button type="button" onClick={() => setWorkflowStep(1)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">
                     ← Back
                   </button>
-                  <button type="submit" disabled={savingStep === 'background' || isFinalized} className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50">
+                  <button
+                    type="submit"
+                    disabled={
+                      savingStep === 'background' ||
+                      isFinalized ||
+                      !stepperForm.background_status ||
+                      (['Rejected', 'Need More Info'].includes(stepperForm.background_status) && !String(stepperForm.background_notes || '').trim())
+                    }
+                    className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
                     {savingStep === 'background' ? 'Saving...' : 'Save & Next'}
                   </button>
                 </div>
@@ -1631,14 +1847,121 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
             )}
 
             {workflowStep === 3 && (
-              <form onSubmit={handleSaveVisaVerification} className="space-y-4">
+              <form onSubmit={handleSaveVisaVerification} className="space-y-5">
                 <div>
                   <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white">Step 3: Visa Verification</h2>
-                  <p className="text-slate-500">Verify visa eligibility or mark Not Required. Step 4 unlocks when status is Verified or Not Required.</p>
+                  <p className="text-slate-500 mt-0.5">Review passport, visa eligibility, and destination requirements. Step 4 unlocks when status is Verified or Not Required.</p>
                 </div>
+
+                {/* VISA DOSSIER SUMMARY & AUTO-WARNINGS */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Destination</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.targetCountry || wc.jobLocation || 'UAE'}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Visa Type</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.visaType || stepperForm.visa_type || 'Work Visa'}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Passport No.</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.passportNumber || 'Not Provided'}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Passport Expiry</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.passportExpiry || stepperForm.visa_expiry_date || 'Missing'}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Eligibility Score</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.eligibilityScore != null ? `${dossierData.eligibilityScore}/100` : '—'}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Roadmap Stage</span>
+                      <strong className="text-slate-900 dark:text-white">{dossierData?.roadmapStage || 'Quota & Offer'}</strong>
+                    </div>
+                  </div>
+
+                  {/* Auto-detected Visa Warnings */}
+                  {(() => {
+                    const warnings = [];
+                    const expStr = dossierData?.passportExpiry || stepperForm.visa_expiry_date;
+                    if (!expStr) {
+                      warnings.push('Passport / Visa expiry date is missing.');
+                    } else {
+                      const expDate = new Date(expStr);
+                      const sixMonths = new Date();
+                      sixMonths.setMonth(sixMonths.getMonth() + 6);
+                      if (!Number.isNaN(expDate.getTime()) && expDate < sixMonths) {
+                        warnings.push('Passport/Visa expires within 6 months — check renewal requirement.');
+                      }
+                    }
+                    if (!dossierData?.visaDocument && !wc.visa_doc_url) {
+                      warnings.push('Visa / Passport document has not been uploaded yet.');
+                    }
+                    if (dossierData?.eligibilityScore != null && Number(dossierData.eligibilityScore) < 70) {
+                      warnings.push(`Eligibility score (${dossierData.eligibilityScore}/100) is below 70 threshold.`);
+                    }
+                    if (warnings.length === 0) return null;
+                    return (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+                        <strong className="block">Attention / Checks Needed:</strong>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Visa Document Action Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Submitted Visa / Passport Document</span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        {dossierData?.visaDocument?.docName || wc.visa_doc_name || 'Candidate has not uploaded this yet'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(dossierData?.visaDocument?.fileUrl || wc.visa_doc_url) ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDoc({
+                              docName: dossierData?.visaDocument?.docName || wc.visa_doc_name || 'Visa Document',
+                              fileUrl: dossierData?.visaDocument?.fileUrl || wc.visa_doc_url,
+                              mimeType: dossierData?.visaDocument?.mimeType || ''
+                            })}
+                            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> View
+                          </button>
+                          <a
+                            href={`${dossierData?.visaDocument?.fileUrl || wc.visa_doc_url}${(dossierData?.visaDocument?.fileUrl || wc.visa_doc_url).includes('?') ? '&' : '?'}download=1`}
+                            download={dossierData?.visaDocument?.docName || wc.visa_doc_name || 'visa-document.pdf'}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold"
+                          >
+                            Download
+                          </a>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={requestingDocs}
+                          onClick={() => handleRequestMissingDocs(['Passport / Visa Document'])}
+                          className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {requestingDocs ? 'Sending...' : 'Request from candidate'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <fieldset disabled={isFinalized || savingStep === 'visa'} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block font-bold mb-1">Visa Status *</label>
+                    <label className="block font-bold mb-1" title="What to check: Confirm if visa is cleared, not required for domestic roles, or rejected.">
+                      Visa Status * <span className="text-[10px] font-normal text-slate-400">(What to check: clearance)</span>
+                    </label>
                     <select
                       value={stepperForm.visa_status}
                       onChange={(e) => setStepperForm({ ...stepperForm, visa_status: e.target.value })}
@@ -1646,22 +1969,26 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                     >
                       <option value="Pending">Pending</option>
                       <option value="Verified">Verified</option>
-                      <option value="Failed">Failed</option>
                       <option value="Not Required">Not Required</option>
+                      <option value="Rejected">Rejected</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold mb-1">Visa Type</label>
+                    <label className="block font-bold mb-1" title="What to check: Match visa category with destination job offer (e.g. Work Visa / EU Blue Card).">
+                      Visa Type <span className="text-[10px] font-normal text-slate-400">(e.g. Work Visa)</span>
+                    </label>
                     <input
                       type="text"
                       value={stepperForm.visa_type}
                       onChange={(e) => setStepperForm({ ...stepperForm, visa_type: e.target.value })}
-                      placeholder="e.g. Employment / Visit / N/A"
+                      placeholder="e.g. Work Visa / Employment / N/A"
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold mb-1">Expiry Date</label>
+                    <label className="block font-bold mb-1" title="What to check: Passport/Visa must have at least 6 months validity.">
+                      Expiry Date <span className="text-[10px] font-normal text-slate-400">(6+ mo validity)</span>
+                    </label>
                     <input
                       type="date"
                       value={stepperForm.visa_expiry_date}
@@ -1669,39 +1996,74 @@ export const CrmInterviewManagement = ({ initialTab = 'queue' }) => {
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block font-bold mb-1">Notes</label>
+                  <div className="sm:col-span-3">
+                    <label className="block font-bold mb-1">
+                      Notes {stepperForm.visa_status === 'Rejected' && <span className="text-rose-600">* (Required)</span>}
+                    </label>
                     <input
                       type="text"
                       value={stepperForm.visa_notes}
                       onChange={(e) => setStepperForm({ ...stepperForm, visa_notes: e.target.value })}
-                      placeholder="Visa verification notes..."
+                      placeholder={stepperForm.visa_status === 'Rejected' ? 'Write the reason for Visa rejection...' : 'Visa verification notes...'}
                       className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
                     />
-                  </div>
-                  <div>
-                    <label className="block font-bold mb-1">Profile Visa Document</label>
-                    <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
-                      <span className="flex-1 truncate text-slate-600 dark:text-slate-300">
-                        {wc.visa_doc_url ? (wc.visa_doc_name || 'Visa Document Submitted') : 'No Visa document submitted in Profile'}
-                      </span>
-                      {wc.visa_doc_url && (
-                        <a href={wc.visa_doc_url} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1 shrink-0">
-                          View <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
                   </div>
                 </fieldset>
                 <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-navy-800">
                   <button type="button" onClick={() => setWorkflowStep(2)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">
                     ← Back
                   </button>
-                  <button type="submit" disabled={savingStep === 'visa' || isFinalized} className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50">
+                  <button
+                    type="submit"
+                    disabled={savingStep === 'visa' || isFinalized || (stepperForm.visa_status === 'Rejected' && !String(stepperForm.visa_notes || '').trim())}
+                    className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
                     {savingStep === 'visa' ? 'Saving...' : 'Save & Next'}
                   </button>
                 </div>
               </form>
+            )}
+
+            {/* Document Preview Modal */}
+            {previewDoc && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/80 backdrop-blur-sm"
+                onClick={() => setPreviewDoc(null)}
+                role="dialog"
+                aria-modal="true"
+              >
+                <div
+                  className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-3xl w-full p-5 space-y-4 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-navy-800 pb-3">
+                    <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">{previewDoc.docName}</h3>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`${previewDoc.fileUrl}${previewDoc.fileUrl.includes('?') ? '&' : '?'}download=1`}
+                        download={previewDoc.docName}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                      >
+                        Download
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(null)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-navy-800 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <div className="w-full h-[65vh] rounded-2xl overflow-hidden bg-slate-100 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex items-center justify-center">
+                    {/\.(png|jpg|jpeg|webp|gif)$/i.test(previewDoc.docName || '') || String(previewDoc.mimeType || '').startsWith('image/') ? (
+                      <img src={previewDoc.fileUrl} alt={previewDoc.docName} className="max-w-full max-h-full object-contain" />
+                    ) : (
+                      <iframe src={previewDoc.fileUrl} title={previewDoc.docName} className="w-full h-full border-0" />
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
 
             {workflowStep === 4 && (

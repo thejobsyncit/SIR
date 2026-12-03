@@ -3173,6 +3173,25 @@ export const CandidatePortal = () => {
                         ))}
                       </div>
                     )}
+                    {(verificationSummary?.verification?.alerts || []).length > 0 && (
+                      <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+                        <strong className="block">Interviewer Action / Document Request:</strong>
+                        {verificationSummary.verification.alerts.slice(0, 3).map((al) => (
+                          <p key={al.id}>• {al.title}: {al.message}</p>
+                        ))}
+                      </div>
+                    )}
+                    {(verificationSummary?.verification?.activities || []).length > 0 && (
+                      <div className="pt-2 border-t border-slate-100 dark:border-navy-800 text-[11px] text-slate-500 space-y-1">
+                        <span className="font-bold uppercase text-[10px] text-slate-400 block">Recent Verification Audit Trail</span>
+                        {verificationSummary.verification.activities.slice(0, 4).map((act) => (
+                          <div key={act.id} className="flex flex-wrap justify-between gap-2">
+                            <span><strong>{act.actorName || 'Reviewer'}</strong> — {act.action}: {act.details}</span>
+                            <span className="font-mono text-[10px] text-slate-400">{String(act.createdAt || '').slice(0, 16).replace('T', ' ')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-xs text-slate-500 mt-3">

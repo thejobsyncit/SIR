@@ -259,11 +259,24 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
     setSubmitLoading(true);
 
     try {
-      const docPayload = Object.entries(uploadedFiles).map(([key, f]) => ({
-        name: f.name || `${key}.pdf`,
-        type: key,
-        size: f.size ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : '1.5 MB'
-      }));
+      const readAsDataUrl = (file) =>
+        new Promise((resolve) => {
+          if (!file || typeof FileReader === 'undefined') return resolve('');
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+
+      const docPayload = await Promise.all(
+        Object.entries(uploadedFiles).map(async ([key, f]) => ({
+          name: f.name || `${key}.pdf`,
+          type: key,
+          mimeType: f.type || 'application/pdf',
+          fileData: await readAsDataUrl(f),
+          size: f.size ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : '1.5 MB'
+        }))
+      );
 
       const res = await fetch('/api/verification/verify', {
         method: 'POST',
@@ -1674,22 +1687,61 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  if (newVaultDoc.name) {
-                    setVaultDocs(prev => [
+                type="button"
+                onClick={async () => {
+                  if (!newVaultDoc.name) return;
+                  let fileData = '';
+                  let mimeType = '';
+                  if (newVaultDoc.file && typeof FileReader !== 'undefined') {
+                    fileData = await new Promise((resolve) => {
+                      const reader = new FileReader();
+                      reader.onload = () => resolve(String(reader.result || ''));
+                      reader.onerror = () => resolve('');
+                      reader.readAsDataURL(newVaultDoc.file);
+                    });
+                    mimeType = newVaultDoc.file.type || 'application/pdf';
+                  }
+                  const fileSize = newVaultDoc.file ? `${(newVaultDoc.file.size / (1024 * 1024)).toFixed(1)} MB` : '1.8 MB';
+                  try {
+                    const res = await fetch('/api/verification/vault-upload', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'x-candidate-id': user?.id || '',
+                        'x-candidate-email': user?.email || ''
+                      },
+                      body: JSON.stringify({
+                        candidateId: user?.id || '',
+                        candidateEmail: user?.email || '',
+                        candidateName: user?.name || candidateName || 'Candidate',
+                        docName: newVaultDoc.name,
+                        docType: newVaultDoc.category,
+                        fileData,
+                        mimeType,
+                        fileSize
+                      })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data?.success) {
+                      console.error('[Vault Upload Failed]', res.status, data);
+                      return;
+                    }
+                    setVaultDocs((prev) => [
                       {
-                        id: `doc-${Date.now()}`,
-                        name: newVaultDoc.name,
-                        category: newVaultDoc.category,
-                        size: newVaultDoc.file ? `${(newVaultDoc.file.size / (1024 * 1024)).toFixed(1)} MB` : '1.8 MB',
-                        uploadDate: new Date().toISOString().slice(0, 10),
+                        id: data.document.id,
+                        name: data.document.docName,
+                        category: data.document.docType,
+                        size: data.document.fileSize || fileSize,
+                        uploadDate: String(data.document.submittedAt || '').slice(0, 10) || new Date().toISOString().slice(0, 10),
                         status: 'Under Review',
-                        fileUrl: '#'
+                        fileUrl: data.document.fileUrl || '#'
                       },
                       ...prev
                     ]);
                     setUploadVaultModal(false);
                     setNewVaultDoc({ name: '', category: 'Degrees & Diplomas', file: null });
+                  } catch (err) {
+                    console.error('[Vault Upload Error]', err);
                   }
                 }}
                 className="px-4 py-2 bg-gold-shimmer text-navy-950 font-bold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition"

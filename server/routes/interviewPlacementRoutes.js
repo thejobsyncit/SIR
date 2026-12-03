@@ -3196,11 +3196,21 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         return { errorStatus: 403, errorMessage: 'Forbidden: You can only access candidates assigned to you.' };
       }
     }
-    const candRow = await db.get('SELECT name, email, phone FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
-    const profRow = await db.get('SELECT name, email, phone FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+    const [candRow, profRow, candApps] = await Promise.all([
+      db.get('SELECT id, name, email, phone FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null),
+      db.get('SELECT id, userId, name, email, phone FROM candidate_profiles WHERE id = ? OR userId = ? LIMIT 1', [candidateId, candidateId]).catch(() => null),
+      db.all('SELECT id FROM candidate_applications WHERE candidateId = ?', [candidateId]).catch(() => [])
+    ]);
     const candidateEmail = (candRow?.email || profRow?.email || '').toLowerCase().trim();
     const candidateName = candRow?.name || profRow?.name || candidateId;
     const candidatePhone = candRow?.phone || profRow?.phone || '';
+    const idsSet = new Set([
+      candidateId,
+      candRow?.id,
+      profRow?.id,
+      profRow?.userId,
+      ...(candApps || []).map((a) => a.id)
+    ].filter(Boolean));
 
     await ensureVisaVerificationTables(db);
     const [allCases, allBgvs, allInterviews] = await Promise.all([
@@ -3209,11 +3219,14 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
       db.all('SELECT * FROM interviews WHERE candidateId = ? ORDER BY createdAt DESC', [candidateId]).catch(() => [])
     ]);
     const matchedVisaCase = (allCases || []).find((vc) =>
-      (candidateId && (vc.candidateId === candidateId || vc.candidateKey === candidateId)) ||
+      (vc.candidateId && idsSet.has(vc.candidateId)) ||
+      (vc.candidateKey && idsSet.has(vc.candidateKey)) ||
+      (vc.enquiryId && idsSet.has(vc.enquiryId)) ||
       (candidateEmail && (String(vc.candidateEmail || '').toLowerCase().trim() === candidateEmail || String(vc.candidateKey || '').toLowerCase().trim() === `email:${candidateEmail}`))
     ) || null;
     const matchedBgvRecord = (allBgvs || []).find((b) =>
-      (candidateId && (b.candidateKey === candidateId || b.enquiryId === candidateId)) ||
+      (b.candidateKey && idsSet.has(b.candidateKey)) ||
+      (b.enquiryId && idsSet.has(b.enquiryId)) ||
       (candidateEmail && String(b.candidateKey || '').toLowerCase().trim() === `email:${candidateEmail}`) ||
       (matchedVisaCase?.candidateKey && b.candidateKey === matchedVisaCase.candidateKey)
     ) || null;
@@ -3238,7 +3251,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
       candidateName,
       candidateEmail,
       candidatePhone,
-      matchedVisaCase
+      matchedVisaCase,
+      idsSet
     };
   };
 
@@ -3362,6 +3376,299 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
     }
   );
 
+  // Step 2 & 3 Dossier: Fetch candidate's submitted Visa & BGV verification data, 4-item checklist & audit trail
+  app.get(
+    '/api/interview-placement/interviewer/candidates/:candidateId/dossier',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can view verification dossier.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const emailKey = (access.candidateEmail || '').toLowerCase().trim();
+        const candKeyEmail = emailKey ? `email:${emailKey}` : '';
+        const [candRow, profRow, vDocs, cDocs, vBgvs, vActs, stageLogs] = await Promise.all([
+          db.get('SELECT id, name, email, phone, nationality, passport, experience, education FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null),
+          db.get('SELECT id, userId, name, email, phone, nationality, qualification, experience, dob, passportNumber, passportExpiry FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null),
+          db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, mimeType, fileSize, verificationStatus, remarks, submittedAt FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
+          db.all('SELECT id, candidateId, userId, documentType, fileName, fileUrl, uploadDate FROM candidate_documents ORDER BY uploadDate DESC').catch(() => []),
+          db.all('SELECT id, candidateKey, enquiryId, checkType, status, progress, notes, updatedAt FROM visa_case_bgv_records ORDER BY updatedAt DESC').catch(() => []),
+          db.all('SELECT id, caseId, candidateKey, enquiryId, action, details, actorName, actorRole, createdAt FROM visa_case_activities ORDER BY createdAt DESC LIMIT 50').catch(() => []),
+          db.all('SELECT id, candidateId, stage, status, notes, actorName, actorRole, createdAt FROM interviewer_stage_logs WHERE candidateId = ? ORDER BY createdAt DESC LIMIT 30', [candidateId]).catch(() => [])
+        ]);
+
+        const matchedCase = access.matchedVisaCase || null;
+        const idsSet = new Set([
+          ...(access.idsSet ? Array.from(access.idsSet) : [candidateId]),
+          candRow?.id,
+          profRow?.id,
+          profRow?.userId
+        ].filter(Boolean));
+        const matchedVDocs = (vDocs || []).filter((d) =>
+          (matchedCase?.id && d.caseId === matchedCase.id) ||
+          (d.enquiryId && idsSet.has(d.enquiryId)) ||
+          (d.candidateKey && idsSet.has(d.candidateKey)) ||
+          (candKeyEmail && String(d.candidateKey || '').toLowerCase().trim() === candKeyEmail)
+        );
+        const matchedCDocs = (cDocs || []).filter((d) =>
+          ((d.candidateId && idsSet.has(d.candidateId)) || (d.userId && idsSet.has(d.userId))) &&
+          !/resume|cv|curriculum/i.test(`${d.documentType || ''} ${d.fileName || ''}`)
+        );
+        const allDocs = [
+          ...matchedVDocs.map((d) => ({
+            id: d.id,
+            source: 'visa_case_documents',
+            docName: d.docName,
+            docType: d.docType || 'Supporting Document',
+            fileUrl: d.fileUrl && d.fileUrl !== '#' ? d.fileUrl : `/api/interview-placement/interviewer/vault-documents/${d.id}/file`,
+            mimeType: d.mimeType || '',
+            fileSize: d.fileSize || '—',
+            verificationStatus: d.verificationStatus || 'Pending',
+            remarks: d.remarks || '',
+            submittedAt: d.submittedAt || ''
+          })),
+          ...matchedCDocs.map((d) => ({
+            id: d.id,
+            source: 'candidate_documents',
+            docName: d.fileName,
+            docType: d.documentType || 'Profile Document',
+            fileUrl: d.fileUrl || `/api/interview-placement/interviewer/vault-documents/${d.id}/file`,
+            mimeType: '',
+            fileSize: '—',
+            verificationStatus: 'Submitted',
+            remarks: '',
+            submittedAt: d.uploadDate || ''
+          }))
+        ];
+
+        const findDocByPatterns = (regex) =>
+          allDocs.find((d) => regex.test(`${d.docType || ''} ${d.docName || ''}`)) || null;
+
+        const checklistDefs = [
+          { key: 'identity', label: 'Identity (Passport)', pattern: /passport|identity|id_card|emirates/i },
+          { key: 'education', label: 'Education (Degree Certificate)', pattern: /degree|diploma|education|transcript|certificate/i },
+          { key: 'employment', label: 'Employment (Service Letters / Experience)', pattern: /experience|employment|service|relieving|offer/i },
+          { key: 'pcc', label: 'Police Clearance (PCC)', pattern: /pcc|police|clearance|criminal|bgv|background/i }
+        ];
+
+        const bgvOverall = access.existing.background_status || 'Pending';
+        const checklist = checklistDefs.map((def) => {
+          const doc = findDocByPatterns(def.pattern);
+          let itemStatus = 'Missing';
+          if (doc) {
+            const ds = String(doc.verificationStatus || '').toLowerCase();
+            if (ds === 'verified' || bgvOverall === 'Verified') itemStatus = 'Verified';
+            else if (ds.includes('reject') || bgvOverall === 'Rejected' || bgvOverall === 'Failed') itemStatus = 'Rejected';
+            else itemStatus = 'Submitted';
+          }
+          return {
+            key: def.key,
+            label: def.label,
+            status: itemStatus,
+            doc
+          };
+        });
+
+        const missingDocs = checklist.filter((item) => item.status === 'Missing').map((item) => item.label);
+        const visaDoc = findDocByPatterns(/visa|permit|entry|passport|attestation/i);
+
+        const matchedBgv = (vBgvs || []).find((b) =>
+          (candKeyEmail && String(b.candidateKey || '').toLowerCase().trim() === candKeyEmail) ||
+          (b.enquiryId && idsSet.has(b.enquiryId)) ||
+          (b.candidateKey && idsSet.has(b.candidateKey))
+        ) || null;
+
+        const passportMatch = String(matchedCase?.assessmentNotes || '').match(/Passport:\s*([A-Za-z0-9-]+)/i);
+        const passportNumber = profRow?.passportNumber || passportMatch?.[1] || '';
+        const passportExpiry = profRow?.passportExpiry || access.existing.visa_expiry_date || '';
+
+        const matchedActivities = [
+          ...(vActs || []).filter((a) =>
+            (matchedCase?.id && a.caseId === matchedCase.id) ||
+            (a.enquiryId && idsSet.has(a.enquiryId)) ||
+            (candKeyEmail && String(a.candidateKey || '').toLowerCase().trim() === candKeyEmail)
+          ).map((a) => ({
+            id: a.id,
+            action: a.action,
+            details: a.details,
+            actorName: a.actorName || 'System',
+            actorRole: a.actorRole || '',
+            createdAt: a.createdAt
+          })),
+          ...(stageLogs || [])
+            .filter((l) => /background|visa|document/i.test(String(l.stage || '')))
+            .map((l) => ({
+              id: l.id,
+              action: `${l.stage}: ${l.status}`,
+              details: l.notes || '',
+              actorName: l.actorName || 'Interviewer',
+              actorRole: l.actorRole || 'Interviewer',
+              createdAt: l.createdAt
+            }))
+        ].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+        res.json({
+          success: true,
+          dossier: {
+            candidateId,
+            candidateName: access.candidateName,
+            caseId: matchedCase?.id || '',
+            targetCountry: matchedCase?.destinationCountry || access.existing.jobLocation || 'UAE',
+            overallStatus: matchedCase?.caseStatus || access.existing.background_status || 'Pending',
+            bgvStatus: bgvOverall,
+            bgvNotes: access.existing.background_notes || matchedBgv?.notes || '',
+            visaStatus: access.existing.visa_status || 'Pending',
+            visaType: access.existing.visa_type || matchedCase?.visaCategory || 'Work Visa',
+            passportNumber,
+            passportExpiry,
+            visaDocument: visaDoc,
+            eligibilityScore: candRow?.score ?? null,
+            roadmapStage: matchedCase?.caseStatus === 'Eligible' || access.existing.visa_status === 'Verified'
+              ? 'Entry Permit'
+              : matchedCase?.documentStatus === 'Verified'
+                ? 'Degree Attestation'
+                : 'Quota & Offer Clearance',
+            checklist,
+            missingDocs,
+            allDocs,
+            activities: matchedActivities.slice(0, 20)
+          }
+        });
+      } catch (err) {
+        console.error('Interviewer dossier error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load candidate verification dossier.' });
+      }
+    }
+  );
+
+  // On-demand document preview / download for Interviewer (visa_case_documents + candidate_documents)
+  app.get('/api/interview-placement/interviewer/vault-documents/:docId/file', async (req, res) => {
+    try {
+      const db = req.db;
+      const { docId } = req.params;
+      const isDownload = req.query.download === '1';
+      const vDoc = await db.get('SELECT id, docName, docType, fileUrl, fileData, mimeType FROM visa_case_documents WHERE id = ? LIMIT 1', [docId]).catch(() => null);
+      const cDoc = !vDoc ? await db.get('SELECT id, fileName, documentType, fileUrl FROM candidate_documents WHERE id = ? LIMIT 1', [docId]).catch(() => null) : null;
+
+      if (!vDoc && !cDoc) {
+        return res.status(404).json({ success: false, message: 'Document not found.' });
+      }
+      const docName = vDoc?.docName || cDoc?.fileName || 'document.pdf';
+      const rawData = vDoc?.fileData || (String(cDoc?.fileUrl || '').startsWith('data:') ? cDoc.fileUrl : '') || (String(vDoc?.fileUrl || '').startsWith('data:') ? vDoc.fileUrl : '');
+
+      if (rawData && rawData.startsWith('data:')) {
+        const match = rawData.match(/^data:([^;]+);base64,(.*)$/);
+        if (match) {
+          const buf = Buffer.from(match[2], 'base64');
+          res.setHeader('Content-Type', match[1] || vDoc?.mimeType || 'application/pdf');
+          res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="${docName}"`);
+          return res.send(buf);
+        }
+      }
+      const extUrl = (vDoc?.fileUrl && !vDoc.fileUrl.includes('/vault-documents/') && vDoc.fileUrl !== '#')
+        ? vDoc.fileUrl
+        : (cDoc?.fileUrl && !String(cDoc.fileUrl).startsWith('data:') ? cDoc.fileUrl : '');
+      if (extUrl) {
+        return res.redirect(extUrl);
+      }
+      res.status(200).json({
+        success: true,
+        metadataOnly: true,
+        document: { id: docId, docName, docType: vDoc?.docType || cDoc?.documentType || 'Document' },
+        message: 'Document metadata is recorded, but the binary file was not uploaded by the candidate yet.'
+      });
+    } catch (err) {
+      console.error('Vault document fetch error:', err);
+      res.status(500).json({ success: false, message: 'Failed to load document.' });
+    }
+  });
+
+  // Request missing documents from candidate
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/request-documents',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can request documents.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const { documents = [], missingItems = [], note = '', message = '' } = req.body || {};
+        const requestedList = Array.isArray(documents) && documents.length > 0
+          ? documents.map((d) => String(d).trim()).filter(Boolean)
+          : Array.isArray(missingItems) && missingItems.length > 0
+            ? missingItems.map((d) => String(d).trim()).filter(Boolean)
+            : ['Missing Verification Documents'];
+        const itemsText = requestedList.join(', ');
+        const customNote = String(note || message || '').trim();
+        const noteText = customNote ? `${itemsText} — ${customNote}` : `Please upload: ${itemsText}`;
+        const now = new Date().toISOString();
+        const candKey = access.matchedVisaCase?.candidateKey || (access.candidateEmail ? `email:${access.candidateEmail}` : candidateId);
+
+        await db.run(
+          `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole, createdAt)
+           VALUES (?, ?, ?, ?, 'DOCUMENTS_REQUESTED', ?, ?, ?, ?, ?)`,
+          [
+            `VVA-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            access.matchedVisaCase?.id || null,
+            candKey,
+            candidateId,
+            noteText,
+            actor.employeeId || '',
+            actor.employeeName || 'Interviewer',
+            actor.employeeRole || 'Interviewer',
+            now
+          ]
+        ).catch(() => {});
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Document Request',
+          status: 'Need More Info',
+          notes: noteText,
+          actor,
+          previousStatus: access.existing.background_status || 'Pending',
+          notifyTitle: 'Missing Verification Documents Requested',
+          notifyMessage: noteText,
+          targetRole: 'Candidate'
+        });
+
+        // Non-blocking async email notification to candidate
+        if (access.candidateEmail) {
+          void safeSendMail({
+            to: access.candidateEmail,
+            subject: `Action Required: Missing Verification Documents - The Revival`,
+            html: `
+              <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a;">
+                <h2 style="margin-top: 0; color: #0f172a;">Verification Documents Requested</h2>
+                <p>Dear <strong>${access.candidateName}</strong>,</p>
+                <p>Your interviewer (<strong>${actor.employeeName || 'Interviewer'}</strong>) has requested the following verification documents:</p>
+                <ul style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 14px 28px;">
+                  ${requestedList.map((item) => `<li><strong>${item}</strong></li>`).join('')}
+                </ul>
+                ${customNote ? `<p><strong>Interviewer Note:</strong> ${customNote}</p>` : ''}
+                <p style="font-size: 12px; color: #64748b; margin-top: 20px;">Please upload these in your Candidate Portal under <strong>Visa &amp; Verification</strong>.</p>
+              </div>
+            `
+          }).catch((mailErr) => {
+            console.warn('[Request Documents Email Notice]:', mailErr?.message || mailErr);
+          });
+        }
+
+        res.json({ success: true, requested: requestedList, message: `Document request sent to ${access.candidateName}.` });
+      } catch (err) {
+        console.error('Request documents error:', err);
+        res.status(500).json({ success: false, message: 'Failed to send document request.' });
+      }
+    }
+  );
+
   // Step 2: Background Verification
   app.post(
     '/api/interview-placement/interviewer/candidates/:candidateId/background-verification',
@@ -3379,18 +3686,26 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
 
         const { background_status = 'Pending', background_notes = '', docName = '', fileData = '', mimeType = '', fileSize = 0 } = req.body || {};
-        if (!['Pending', 'Verified', 'Failed'].includes(background_status)) {
-          return res.status(400).json({ success: false, message: 'Invalid background_status. Must be Pending, Verified, or Failed.' });
+        const allowedBgv = ['Pending', 'In Review', 'Verified', 'Rejected', 'Need More Info', 'Failed'];
+        if (!allowedBgv.includes(background_status)) {
+          return res.status(400).json({ success: false, message: 'Invalid background_status.' });
+        }
+        const normalizedBgv = background_status === 'Failed' ? 'Rejected' : background_status;
+        if (['Rejected', 'Need More Info'].includes(normalizedBgv) && !String(background_notes || '').trim()) {
+          return res.status(400).json({ success: false, message: `Notes are required when marking Background Verification as ${normalizedBgv}.` });
         }
 
         const savedDoc = await saveInterviewerDoc(db, { candidateId, stage: 'Background Verification', docName, fileData, mimeType, fileSize, actor });
         const now = new Date().toISOString();
         const nextIntStatus =
-          background_status === 'Verified' ? 'Background Verified' :
-          background_status === 'Failed' ? 'Background Failed' : 'Background Pending';
+          normalizedBgv === 'Verified' ? 'Background Verified' :
+          normalizedBgv === 'Rejected' ? 'Background Failed' :
+          normalizedBgv === 'Need More Info' ? 'Need More Info' :
+          normalizedBgv === 'In Review' ? 'Background In Review' : 'Background Pending';
         const nextDocStat =
-          background_status === 'Verified' ? 'BGV Verified' :
-          background_status === 'Failed' ? 'BGV Failed' : 'BGV Pending';
+          normalizedBgv === 'Verified' ? 'BGV Verified' :
+          normalizedBgv === 'Rejected' ? 'BGV Failed' :
+          normalizedBgv === 'Need More Info' ? 'Action Required' : 'BGV Pending';
 
         await db.run(
           `UPDATE recruitment_pipeline_records SET
@@ -3404,13 +3719,16 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Submitted to Employer', 'Selected', 'Rejected') THEN pipelineStage ELSE ? END,
             updatedAt = ?
            WHERE candidateId = ?`,
-          [background_status, background_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, background_status, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
+          [normalizedBgv, background_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, normalizedBgv, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
         );
 
-        // Single Source of Truth sync: visa_case_bgv_records + visa_verification_cases
+        // Single Source of Truth sync: visa_case_bgv_records + visa_verification_cases + visa_case_documents + audit trail
         const candKey = access.matchedVisaCase?.candidateKey || (access.candidateEmail ? `email:${access.candidateEmail}` : candidateId);
-        const bgvMappedStatus = background_status === 'Failed' ? 'Flagged Discrepancy' : background_status;
-        const bgvProgress = background_status === 'Verified' ? '100%' : '0%';
+        const bgvMappedStatus =
+          normalizedBgv === 'Rejected' ? 'Flagged Discrepancy' :
+          normalizedBgv === 'Need More Info' ? 'Need More Info' :
+          normalizedBgv === 'In Review' ? 'In Progress' : normalizedBgv;
+        const bgvProgress = normalizedBgv === 'Verified' ? '100%' : normalizedBgv === 'In Review' ? '50%' : '0%';
         const existingBgv = await db.get(
           'SELECT id FROM visa_case_bgv_records WHERE candidateKey = ? OR enquiryId = ? ORDER BY updatedAt DESC LIMIT 1',
           [candKey, candidateId]
@@ -3429,25 +3747,41 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
         if (access.matchedVisaCase?.id) {
           await db.run(
-            'UPDATE visa_verification_cases SET updatedAt = ? WHERE id = ?',
-            [now, access.matchedVisaCase.id]
+            `UPDATE visa_verification_cases SET documentStatus = ?, assessmentNotes = COALESCE(NULLIF(?, ''), assessmentNotes), updatedAt = ? WHERE id = ?`,
+            [normalizedBgv === 'Verified' ? 'Verified' : normalizedBgv === 'Rejected' ? 'Action Required' : 'Under Review', background_notes || '', now, access.matchedVisaCase.id]
           ).catch(() => {});
         }
+        await db.run(
+          `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            `VVA-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            access.matchedVisaCase?.id || null,
+            candKey,
+            candidateId,
+            `BGV_${normalizedBgv.toUpperCase().replace(/\s+/g, '_')}`,
+            background_notes || `Background verification marked ${normalizedBgv}`,
+            actor.employeeId || '',
+            actor.employeeName || 'Interviewer',
+            actor.employeeRole || 'Interviewer',
+            now
+          ]
+        ).catch(() => {});
 
         await logInterviewerStage(db, {
           candidateId,
           candidateName: access.candidateName,
           stage: 'Background Verification',
-          status: background_status,
+          status: normalizedBgv,
           notes: background_notes || (savedDoc ? `Document uploaded: ${savedDoc.docName}` : ''),
           actor,
           previousStatus: access.existing.background_status || 'Pending',
-          notifyTitle: `Background Verification: ${background_status}`,
-          notifyMessage: `${access.candidateName} background verification marked ${background_status}.`,
-          targetRole: 'Interviewer'
+          notifyTitle: normalizedBgv === 'Need More Info' ? 'More Information Requested (BGV)' : `Background Verification: ${normalizedBgv}`,
+          notifyMessage: normalizedBgv === 'Need More Info' ? background_notes : `${access.candidateName} background verification marked ${normalizedBgv}.`,
+          targetRole: normalizedBgv === 'Need More Info' ? 'Candidate' : 'Interviewer'
         });
 
-        res.json({ success: true, background_status, docUrl: savedDoc?.docUrl || access.existing.background_doc_url || '' });
+        res.json({ success: true, background_status: normalizedBgv, docUrl: savedDoc?.docUrl || access.existing.background_doc_url || '' });
       } catch (err) {
         console.error('Background verification error:', err);
         res.status(500).json({ success: false, message: 'Failed to update background verification.' });
@@ -3482,18 +3816,22 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           fileSize = 0
         } = req.body || {};
 
-        if (!['Pending', 'Verified', 'Failed', 'Not Required'].includes(visa_status)) {
+        if (!['Pending', 'Verified', 'Rejected', 'Failed', 'Not Required'].includes(visa_status)) {
           return res.status(400).json({ success: false, message: 'Invalid visa_status.' });
+        }
+        const normalizedVisa = visa_status === 'Failed' ? 'Rejected' : visa_status;
+        if (normalizedVisa === 'Rejected' && !String(visa_notes || '').trim()) {
+          return res.status(400).json({ success: false, message: 'Notes are required when marking Visa Verification as Rejected.' });
         }
 
         const savedDoc = await saveInterviewerDoc(db, { candidateId, stage: 'Visa Verification', docName, fileData, mimeType, fileSize, actor });
         const now = new Date().toISOString();
         const nextIntStatus =
-          visa_status === 'Verified' || visa_status === 'Not Required' ? 'Visa Cleared' :
-          visa_status === 'Failed' ? 'Visa Failed' : 'Visa Pending';
+          normalizedVisa === 'Verified' || normalizedVisa === 'Not Required' ? 'Visa Cleared' :
+          normalizedVisa === 'Rejected' ? 'Visa Failed' : 'Visa Pending';
         const nextDocStat =
-          visa_status === 'Verified' || visa_status === 'Not Required' ? 'All Verified' :
-          visa_status === 'Failed' ? 'Visa Failed' : 'BGV Verified';
+          normalizedVisa === 'Verified' || normalizedVisa === 'Not Required' ? 'All Verified' :
+          normalizedVisa === 'Rejected' ? 'Visa Failed' : 'BGV Verified';
 
         await db.run(
           `UPDATE recruitment_pipeline_records SET
@@ -3509,22 +3847,22 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Submitted to Employer', 'Selected', 'Rejected') THEN pipelineStage ELSE ? END,
             updatedAt = ?
            WHERE candidateId = ?`,
-          [visa_status, visa_type, visa_expiry_date, visa_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
+          [normalizedVisa, visa_type, visa_expiry_date, visa_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
         );
 
         // Single Source of Truth sync: visa_verification_cases
         const caseStatusVal =
-          visa_status === 'Verified' ? 'Eligible' :
-          visa_status === 'Not Required' ? 'Not Required' :
-          visa_status === 'Failed' ? 'Ineligible' : 'Needs Assessment';
+          normalizedVisa === 'Verified' ? 'Eligible' :
+          normalizedVisa === 'Not Required' ? 'Not Required' :
+          normalizedVisa === 'Rejected' ? 'Ineligible' : 'Needs Assessment';
         const officialDecisionVal =
-          visa_status === 'Verified' ? 'Officially Approved' :
-          visa_status === 'Not Required' ? 'Not Required' :
-          visa_status === 'Failed' ? 'Officially Rejected' : 'Pending';
+          normalizedVisa === 'Verified' ? 'Officially Approved' :
+          normalizedVisa === 'Not Required' ? 'Not Required' :
+          normalizedVisa === 'Rejected' ? 'Officially Rejected' : 'Pending';
         const eligStatusVal =
-          visa_status === 'Verified' ? 'Eligible' :
-          visa_status === 'Not Required' ? 'Not Required' :
-          visa_status === 'Failed' ? 'Ineligible' : 'Eligibility Assessment Pending';
+          normalizedVisa === 'Verified' ? 'Eligible' :
+          normalizedVisa === 'Not Required' ? 'Not Required' :
+          normalizedVisa === 'Rejected' ? 'Ineligible' : 'Eligibility Assessment Pending';
         const expiryNote = visa_expiry_date ? `Expiry: ${visa_expiry_date}` : '';
         const candKey = access.matchedVisaCase?.candidateKey || (access.candidateEmail ? `email:${access.candidateEmail}` : candidateId);
 
@@ -3582,21 +3920,37 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             ]
           ).catch(() => {});
         }
+        await db.run(
+          `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            `VVA-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            access.matchedVisaCase?.id || null,
+            candKey,
+            candidateId,
+            `VISA_${normalizedVisa.toUpperCase().replace(/\s+/g, '_')}`,
+            [visa_type ? `Type: ${visa_type}` : '', visa_notes].filter(Boolean).join(' • ') || `Visa verification marked ${normalizedVisa}`,
+            actor.employeeId || '',
+            actor.employeeName || 'Interviewer',
+            actor.employeeRole || 'Interviewer',
+            now
+          ]
+        ).catch(() => {});
 
         await logInterviewerStage(db, {
           candidateId,
           candidateName: access.candidateName,
           stage: 'Visa Verification',
-          status: visa_status,
+          status: normalizedVisa,
           notes: [visa_type ? `Type: ${visa_type}` : '', visa_expiry_date ? `Exp: ${visa_expiry_date}` : '', visa_notes].filter(Boolean).join(' • '),
           actor,
           previousStatus: access.existing.visa_status || 'Pending',
-          notifyTitle: `Visa Verification: ${visa_status}`,
-          notifyMessage: `${access.candidateName} visa verification marked ${visa_status}.`,
+          notifyTitle: `Visa Verification: ${normalizedVisa}`,
+          notifyMessage: `${access.candidateName} visa verification marked ${normalizedVisa}.`,
           targetRole: 'Interviewer'
         });
 
-        res.json({ success: true, visa_status, docUrl: savedDoc?.docUrl || access.existing.visa_doc_url || '' });
+        res.json({ success: true, visa_status: normalizedVisa, docUrl: savedDoc?.docUrl || access.existing.visa_doc_url || '' });
       } catch (err) {
         console.error('Visa verification error:', err);
         res.status(500).json({ success: false, message: 'Failed to update visa verification.' });

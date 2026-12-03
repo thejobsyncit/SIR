@@ -10069,6 +10069,20 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
       }
     };
 
+    const [matchedActivities, matchedNotifications] = await Promise.all([
+      db.all('SELECT id, caseId, candidateKey, enquiryId, action, details, actorName, actorRole, createdAt FROM visa_case_activities ORDER BY createdAt DESC LIMIT 100').catch(() => []),
+      db.all('SELECT id, candidateId, title, message, type, createdAt FROM recruitment_notifications ORDER BY createdAt DESC LIMIT 50').catch(() => [])
+    ]);
+    const candActivities = (matchedActivities || []).filter(
+      (a) =>
+        (matched?.id && a.caseId === matched.id) ||
+        (a.enquiryId && candIds.has(a.enquiryId)) ||
+        (a.candidateKey && candIds.has(a.candidateKey)) ||
+        (candEmail && String(a.candidateKey || '').toLowerCase().trim() === `email:${candEmail}`)
+    );
+    const candAlerts = (matchedNotifications || []).filter((n) => n.candidateId && candIds.has(n.candidateId));
+    const passportMatch = String(matched?.assessmentNotes || '').match(/Passport:\s*([A-Za-z0-9-]+)/i);
+
     const matchedInterviews = (intRows || []).filter((iv) => candIds.has(iv.candidateId));
     res.json({
       success: true,
@@ -10082,9 +10096,13 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
               documentStatus: effectiveDocStatus,
               verificationPackage: matched?.visaCategory || '6-Point Comprehensive Executive Audit',
               targetCountry: matched?.destinationCountry || 'UAE',
+              passportNumber: passportMatch?.[1] || profMatch?.passportNumber || candMatch?.passportNumber || '',
+              passportExpiry: profMatch?.passportExpiry || candMatch?.passportExpiry || '',
               remarks: matched?.assessmentNotes || matched?.officialDecisionNotes || '',
               createdAt: matched?.createdAt || matchedPipe?.createdAt || '',
-              documents: combinedDocuments
+              documents: combinedDocuments,
+              activities: candActivities,
+              alerts: candAlerts
             }
           : null,
         pipeline: normalizedPipeline,
@@ -10178,13 +10196,42 @@ app.post('/api/verification/verify', async (req, res) => {
     if (Array.isArray(documents)) {
       for (let i = 0; i < documents.length; i++) {
         const d = documents[i];
+        const vcdId = `VCD-${Date.now()}-${i}-${Math.floor(100 + Math.random() * 900)}`;
+        const docUrl = d.fileUrl || `/api/interview-placement/interviewer/vault-documents/${vcdId}/file`;
         await db.run(
-          `INSERT INTO visa_case_documents (id, caseId, candidateKey, docName, docType, verificationStatus, submittedAt)
-           VALUES (?, ?, ?, ?, ?, 'Pending', ?)`,
-          [`VCD-${Date.now()}-${i}`, caseId, candKey, d.name || `document-${i + 1}.pdf`, d.type || 'Supporting Document', now]
+          `INSERT INTO visa_case_documents (id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, fileData, mimeType, fileSize, verificationStatus, submittedAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)`,
+          [
+            vcdId,
+            caseId,
+            candKey,
+            candidateId || '',
+            d.name || `document-${i + 1}.pdf`,
+            d.type || 'Supporting Document',
+            docUrl,
+            d.fileData || null,
+            d.mimeType || null,
+            d.size || '1.0 MB',
+            now
+          ]
         ).catch(() => {});
       }
     }
+
+    await db.run(
+      `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole, createdAt)
+       VALUES (?, ?, ?, ?, 'VERIFICATION_SUBMITTED', ?, ?, ?, 'Candidate', ?)`,
+      [
+        `VVA-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        caseId,
+        candKey,
+        candidateId || '',
+        `Submitted verification request (${Array.isArray(documents) ? documents.length : 0} documents)`,
+        candidateId || '',
+        candidateName.trim(),
+        now
+      ]
+    ).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -10195,6 +10242,73 @@ app.post('/api/verification/verify', async (req, res) => {
   } catch (err) {
     console.error('Verification initiate error:', err);
     res.status(500).json({ success: false, error: 'Failed to submit verification request.' });
+  }
+});
+
+app.post('/api/verification/vault-upload', async (req, res) => {
+  try {
+    const db = await getDb();
+    const candId = String(req.headers['x-candidate-id'] || req.body?.candidateId || '').trim();
+    const candEmail = String(req.headers['x-candidate-email'] || req.body?.candidateEmail || '').toLowerCase().trim();
+    const candName = String(req.body?.candidateName || 'Candidate').trim();
+    const { docName = '', docType = 'Supporting Document', fileData = '', mimeType = '', fileSize = '1.0 MB' } = req.body || {};
+    if (!docName || !docType) {
+      return res.status(400).json({ success: false, message: 'docName and docType are required.' });
+    }
+    const now = new Date().toISOString();
+    const candKey = candEmail ? `email:${candEmail}` : (candId || `CAND-${Date.now()}`);
+    const allCases = await db.all('SELECT id, candidateId, candidateKey, candidateEmail FROM visa_verification_cases ORDER BY updatedAt DESC LIMIT 100').catch(() => []);
+    let matched = (allCases || []).find(
+      (r) =>
+        (candId && (r.candidateId === candId || r.candidateKey === candId)) ||
+        (candEmail && (String(r.candidateEmail || '').toLowerCase().trim() === candEmail || String(r.candidateKey || '').toLowerCase().trim() === `email:${candEmail}`))
+    );
+    let caseId = matched?.id || '';
+    if (!caseId) {
+      caseId = `VVC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      await db.run(
+        `INSERT INTO visa_verification_cases (
+          id, candidateKey, candidateId, candidateName, candidateEmail, destinationCountry,
+          visaCategory, documentStatus, eligibilityStatus, caseStatus, officialDecision, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, 'UAE', 'Work Visa', 'Under Review', 'Submitted for Review', 'In Progress', 'Pending', ?, ?)`,
+        [caseId, candKey, candId, candName, candEmail, now, now]
+      );
+    } else {
+      await db.run(
+        `UPDATE visa_verification_cases SET documentStatus = CASE WHEN documentStatus = 'Pending Documents' THEN 'Under Review' ELSE documentStatus END, updatedAt = ? WHERE id = ?`,
+        [now, caseId]
+      ).catch(() => {});
+    }
+    const vcdId = `VCD-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const fileUrl = `/api/interview-placement/interviewer/vault-documents/${vcdId}/file`;
+    await db.run(
+      `INSERT INTO visa_case_documents (id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, fileData, mimeType, fileSize, verificationStatus, submittedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)`,
+      [vcdId, caseId, candKey, candId, docName, docType, fileUrl, fileData || null, mimeType || null, fileSize, now]
+    );
+    await db.run(
+      `INSERT INTO visa_case_activities (id, caseId, candidateKey, enquiryId, action, details, actorId, actorName, actorRole, createdAt)
+       VALUES (?, ?, ?, ?, 'DOCUMENT_SUBMITTED', ?, ?, ?, 'Candidate', ?)`,
+      [`VVA-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`, caseId, candKey, candId, `Uploaded ${docType}: ${docName}`, candId, candName, now]
+    ).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      caseId,
+      document: {
+        id: vcdId,
+        caseId,
+        docName,
+        docType,
+        fileUrl,
+        fileSize,
+        verificationStatus: 'Pending',
+        submittedAt: now
+      }
+    });
+  } catch (err) {
+    console.error('Vault upload error:', err);
+    res.status(500).json({ success: false, message: 'Failed to upload document to vault.' });
   }
 });
 
