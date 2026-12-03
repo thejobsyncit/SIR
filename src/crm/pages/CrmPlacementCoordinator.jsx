@@ -22,7 +22,9 @@ import {
   CalendarPlus,
   Lock,
   UserCheck,
-  History
+  History,
+  Upload,
+  Plus
 } from 'lucide-react';
 
 const INTERVIEW_STATUS_OPTIONS = [
@@ -68,7 +70,14 @@ const STATUS_BADGE_MAP = {
   'Joining Pending': 'bg-purple-100 dark:bg-purple-500/20 text-purple-800 dark:text-purple-300 border-purple-300',
   Joined: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
   'Placement Completed': 'bg-emerald-600 text-white border-emerald-700',
-  'Successfully Placed': 'bg-emerald-600 text-white border-emerald-700'
+  'Successfully Placed': 'bg-emerald-600 text-white border-emerald-700',
+  New: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300',
+  'Sent to Company': 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
+  Selected: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
+  Rejected: 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
+  'On Hold': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
+  Accepted: 'bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 border-teal-300',
+  Declined: 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300'
 };
 
 const getLatestRound = (cand) => {
@@ -106,10 +115,41 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     setStatusFilter('all');
   }, [initialTab]);
 
-  // Modals
+  // Modals & New Flow States
   const [scheduleCandidate, setScheduleCandidate] = useState(null);
   const [resultCommsCandidate, setResultCommsCandidate] = useState(null);
   const [placementCandidate, setPlacementCandidate] = useState(null);
+  const [companiesList, setCompaniesList] = useState([]);
+  const [coordSubTab, setCoordSubTab] = useState('new'); // 'new' | 'sent'
+  const [resultsFilter, setResultsFilter] = useState('all'); // 'all' | 'awaiting' | 'rejected_hold'
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [readOnlyProfile, setReadOnlyProfile] = useState(null);
+  const [sendCompanyModal, setSendCompanyModal] = useState(null); // { candidateIds, label }
+  const [sendCompanyForm, setSendCompanyForm] = useState({
+    mode: 'existing',
+    companyId: '',
+    companyName: '',
+    companyEmail: '',
+    message: ''
+  });
+  const [responseModal, setResponseModal] = useState(null); // { candidate, response }
+  const [responseForm, setResponseForm] = useState({
+    company_response: 'Selected',
+    response_date: new Date().toISOString().slice(0, 10),
+    remarks: ''
+  });
+  const [releaseOfferModal, setReleaseOfferModal] = useState(null);
+  const [releaseOfferForm, setReleaseOfferForm] = useState({
+    company: '',
+    position: '',
+    salary: '',
+    currency: 'AED',
+    joiningDate: '',
+    remarks: ''
+  });
+  const [offerLetterFile, setOfferLetterFile] = useState(null);
+  const [submittingAction, setSubmittingAction] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const isExecutiveOverride = currentRole === 'Super Admin' || currentRole === 'Admin';
   const isCoordinatorOnly = currentRole === 'Placement Coordinator';
@@ -219,14 +259,16 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
         params.set('employeeName', currentEmployee?.name || user?.name);
       }
 
-      const [candRes, intRes, actRes] = await Promise.all([
+      const [candRes, intRes, actRes, compRes] = await Promise.all([
         fetch(`/api/interview-placement/candidates?${params.toString()}`, { cache: 'no-store', headers }),
         fetch('/api/interview-placement/interviewers', { cache: 'no-store', headers }),
-        fetch('/api/interview-placement/activity', { cache: 'no-store', headers })
+        fetch(`/api/interview-placement/activity?${params.toString()}`, { cache: 'no-store', headers }),
+        fetch('/api/interview-placement/placement/companies', { cache: 'no-store', headers })
       ]);
       const candData = await candRes.json().catch(() => ({}));
       const intData = await intRes.json().catch(() => ({}));
       const actData = await actRes.json().catch(() => ({}));
+      const compData = await compRes.json().catch(() => ({}));
 
       if (candRes.ok && candData.success) {
         const list = candData.candidates || [];
@@ -234,6 +276,10 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
         // Refresh open modal candidate object cleanly
         setResultCommsCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
         setPlacementCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
+        setReadOnlyProfile((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
+      }
+      if (compRes.ok && compData.success) {
+        setCompaniesList(compData.companies || []);
       }
       if (intRes.ok && intData.success) {
         setInterviewersList(intData.interviewers || []);
@@ -272,58 +318,225 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
 
   const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  // All 12 Exact Live DB KPIs from Section 2
   const kpis = useMemo(() => {
-    const totalAssignedCandidates = allCandidates.length;
-    const allRounds = allCandidates.flatMap((c) => c.interviewRounds || []);
-    const interviewsScheduled = allCandidates.filter((c) =>
-      ['Scheduled', 'Rescheduled', 'Confirmed'].includes(getLatestRound(c)?.status || c.interviewStatus)
+    const newProfilesCount = allCandidates.filter((c) => !c.sent_date && (c.placement_status === 'New' || !c.placement_status)).length;
+    const sentToCompanyCount = allCandidates.filter((c) => Boolean(c.sent_date || c.sent_company_name)).length;
+    const selectedByCompanyCount = allCandidates.filter(
+      (c) => c.company_response === 'Selected' || c.placement_status === 'Selected' || ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status)
     ).length;
-    const interviewsConfirmed = allCandidates.filter((c) =>
-      (getLatestRound(c)?.status || c.interviewStatus) === 'Confirmed'
-    ).length;
-    const interviewsToday = allRounds.filter((r) => r.interviewDate === todayISO).length;
-    const interviewsCompleted = allCandidates.filter((c) =>
-      c.interviewStatus === 'Completed' || Boolean(c.latestInterviewResult) || (c.interviewRounds || []).some((r) => r.status === 'Completed' || Boolean(r.finalRecommendation))
-    ).length;
-    const candidatesAwaitingResults = allCandidates.filter((c) => {
-      const lr = getLatestRound(c);
-      return lr && !lr.finalRecommendation && !c.latestInterviewResult;
-    }).length;
-    const selectedCandidates = allCandidates.filter((c) => c.latestInterviewResult === 'Selected').length;
-    const offersReleased = allCandidates.filter((c) => {
+    const offersCount = allCandidates.filter((c) => {
       const o = getLatestOffer(c);
-      return o && ['Released', 'Offer Released', 'Accepted', 'Offer Accepted'].includes(o.offerStatus);
+      return Boolean(o) || ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status);
     }).length;
-    const offersAccepted = allCandidates.filter((c) => {
+    const joinedCount = allCandidates.filter((c) => {
       const o = getLatestOffer(c);
-      return o && (o.candidateAcceptance === 'Accepted' || o.offerStatus === 'Accepted' || c.pipelineStage === 'Offer Accepted');
+      return c.placement_status === 'Joined' || c.pipelineStage === 'Joined' || c.finalPlacementStatus === 'Joined' || o?.offerStatus === 'Joined' || Boolean(o?.joiningConfirmedAt);
     }).length;
-    const joiningPending = allCandidates.filter((c) => {
-      const o = getLatestOffer(c);
-      return ['Joining Pending', 'Offer Accepted'].includes(c.pipelineStage) || o?.finalPlacementStatus === 'Joining Pending';
-    }).length;
-    const candidatesJoined = allCandidates.filter((c) => {
-      const o = getLatestOffer(c);
-      return c.pipelineStage === 'Joined' || c.finalPlacementStatus === 'Joined' || o?.finalPlacementStatus === 'Joined' || Boolean(o?.joiningConfirmedAt);
-    }).length;
-    const successfulPlacements = allCandidates.filter((c) => isPlacementCompletedState(c)).length;
 
     return {
-      totalAssignedCandidates,
-      interviewsScheduled,
-      interviewsConfirmed,
-      interviewsToday,
-      interviewsCompleted,
-      candidatesAwaitingResults,
-      selectedCandidates,
-      offersReleased,
-      offersAccepted,
-      joiningPending,
-      candidatesJoined,
-      successfulPlacements
+      newProfilesCount,
+      sentToCompanyCount,
+      selectedByCompanyCount,
+      offersCount,
+      joinedCount,
+      totalAssignedCandidates: allCandidates.length,
+      selectedCandidates: selectedByCompanyCount,
+      offersReleased: offersCount,
+      candidatesJoined: joinedCount
     };
-  }, [allCandidates, todayISO]);
+  }, [allCandidates]);
+
+  const coordNewProfiles = useMemo(
+    () => allCandidates.filter((c) => !c.sent_date && (c.placement_status === 'New' || !c.placement_status)),
+    [allCandidates]
+  );
+
+  const coordSentProfiles = useMemo(
+    () => allCandidates.filter((c) => Boolean(c.sent_date || c.sent_company_name)),
+    [allCandidates]
+  );
+
+  const offerEligibleCandidates = useMemo(
+    () => allCandidates.filter((c) =>
+      c.company_response === 'Selected' ||
+      c.placement_status === 'Selected' ||
+      ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status)
+    ),
+    [allCandidates]
+  );
+
+  const readFileAsBase64 = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+  const openSendToCompanyModal = (candidateIds, label) => {
+    setActionError('');
+    setSendCompanyModal({ candidateIds, label });
+    const firstComp = companiesList[0];
+    setSendCompanyForm({
+      mode: companiesList.length > 0 ? 'existing' : 'new',
+      companyId: firstComp?.id || '',
+      companyName: firstComp?.name || '',
+      companyEmail: firstComp?.email || '',
+      message: ''
+    });
+  };
+
+  const handleSendToCompanySubmit = async (e) => {
+    e.preventDefault();
+    if (!sendCompanyModal) return;
+    setActionError('');
+    const compName = sendCompanyForm.mode === 'existing'
+      ? (companiesList.find((c) => c.id === sendCompanyForm.companyId)?.name || sendCompanyForm.companyName)
+      : sendCompanyForm.companyName;
+    const compEmail = sendCompanyForm.mode === 'existing'
+      ? (companiesList.find((c) => c.id === sendCompanyForm.companyId)?.email || sendCompanyForm.companyEmail)
+      : sendCompanyForm.companyEmail;
+    if (!String(compName || '').trim()) {
+      setActionError('Please select or enter a company name.');
+      return;
+    }
+    setSubmittingAction(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch('/api/interview-placement/placement/send-to-company', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          candidateIds: sendCompanyModal.candidateIds,
+          companyId: sendCompanyForm.mode === 'existing' ? sendCompanyForm.companyId : '',
+          companyName: compName,
+          companyEmail: compEmail,
+          message: sendCompanyForm.message
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setActionError(data.message || 'Failed to send to company.');
+        return;
+      }
+      setFeedbackBanner({ type: 'success', text: `Sent ${data.sentCount || sendCompanyModal.candidateIds.length} profile(s) to ${data.companyName}.` });
+      setSendCompanyModal(null);
+      setSelectedIds([]);
+      await loadData(true);
+    } catch (_) {
+      setActionError('Network error while sending to company.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const openResponseModal = (cand, presetResponse = 'Selected') => {
+    setActionError('');
+    setResponseModal({ candidate: cand, response: presetResponse });
+    setResponseForm({
+      company_response: presetResponse,
+      response_date: cand?.response_date || new Date().toISOString().slice(0, 10),
+      remarks: cand?.company_remarks || ''
+    });
+  };
+
+  const handleSaveCompanyResponse = async (e) => {
+    e.preventDefault();
+    if (!responseModal?.candidate) return;
+    setActionError('');
+    if (!responseForm.response_date) {
+      setActionError('Response date is required.');
+      return;
+    }
+    setSubmittingAction(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(responseModal.candidate.candidateId)}/company-response`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(responseForm)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setActionError(data.message || 'Failed to save company response.');
+        return;
+      }
+      setFeedbackBanner({ type: 'success', text: `${responseModal.candidate.name} marked as ${responseForm.company_response}.` });
+      setResponseModal(null);
+      await loadData(true);
+    } catch (_) {
+      setActionError('Network error while saving response.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const openReleaseOfferModal = (cand) => {
+    setActionError('');
+    setOfferLetterFile(null);
+    setReleaseOfferModal(cand);
+    setReleaseOfferForm({
+      company: cand.sent_company_name || cand.companyName || '',
+      position: cand.jobTitle || '',
+      salary: cand.expectedSalary || '',
+      currency: 'AED',
+      joiningDate: '',
+      remarks: ''
+    });
+  };
+
+  const handleReleaseOfferSubmit = async (e) => {
+    e.preventDefault();
+    if (!releaseOfferModal) return;
+    setActionError('');
+    if (!releaseOfferForm.company || !releaseOfferForm.position || !releaseOfferForm.salary || !releaseOfferForm.joiningDate) {
+      setActionError('Company, position, salary, and joining date are required.');
+      return;
+    }
+    setSubmittingAction(true);
+    try {
+      let docPayload = {};
+      if (offerLetterFile) {
+        const fileData = await readFileAsBase64(offerLetterFile);
+        docPayload = { docName: offerLetterFile.name, fileData, mimeType: offerLetterFile.type };
+      }
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(releaseOfferModal.candidateId)}/release-offer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...releaseOfferForm, ...docPayload })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setActionError(data.message || 'Failed to release offer.');
+        return;
+      }
+      setFeedbackBanner({ type: 'success', text: `Offer released for ${releaseOfferModal.name}.` });
+      setReleaseOfferModal(null);
+      setOfferLetterFile(null);
+      await loadData(true);
+    } catch (_) {
+      setActionError('Network error while releasing offer.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const handleQuickOfferStatusUpdate = async (offerId, candName, status) => {
+    const headers = await buildHeaders();
+    const res = await fetch(`/api/interview-placement/placement/offers/${encodeURIComponent(offerId)}/status`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ status })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      setFeedbackBanner({ type: 'success', text: `${candName} offer marked ${status}.` });
+      await loadData(true);
+    } else {
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to update offer status.' });
+    }
+  };
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -359,6 +572,8 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
       const effPlaceStatus = getLatestOffer(c)?.finalPlacementStatus || c.finalPlacementStatus || c.pipelineStage || '';
       const matchesStatus =
         statusFilter === 'all' ||
+        c.placement_status === statusFilter ||
+        c.company_response === statusFilter ||
         effIntStatus === statusFilter ||
         effPlaceStatus === statusFilter ||
         c.pipelineStage === statusFilter ||
@@ -666,32 +881,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              { id: 'queue', label: `All Assigned (${allCandidates.length})` },
-              { id: 'interviews', label: `Interview Scheduling` },
-              { id: 'submissions', label: `Results & Comms` },
-              { id: 'offers', label: `Placement & Offers (${kpis.selectedCandidates})` },
-              { id: 'notifications', label: `Alerts (${notifications.length})`, icon: Bell }
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
-                    activeTab === t.id
-                      ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
-                      : 'bg-slate-100 dark:bg-navy-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'
-                  }`}
-                >
-                  {Icon && <Icon className="w-3.5 h-3.5" />}
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* 5 Real Summary Cards: New, Sent, Selected, Offers, Joined */}
         </div>
 
         {feedbackBanner && (
@@ -705,31 +895,29 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
           </div>
         )}
 
-        {/* 12 Exact Live DB KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {/* 5 Real Summary Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           {[
-            { label: 'Total Assigned Candidates', value: kpis.totalAssignedCandidates, icon: Users, color: 'text-blue-600 dark:text-blue-400' },
-            { label: 'Interviews Scheduled', value: kpis.interviewsScheduled, icon: Calendar, color: 'text-indigo-600 dark:text-indigo-400' },
-            { label: 'Interviews Confirmed', value: kpis.interviewsConfirmed, icon: CheckCircle2, color: 'text-cyan-600 dark:text-cyan-400' },
-            { label: 'Interviews Today', value: kpis.interviewsToday, icon: Clock, color: 'text-purple-600 dark:text-purple-400' },
-            { label: 'Interviews Completed', value: kpis.interviewsCompleted, icon: FileCheck, color: 'text-teal-600 dark:text-teal-400' },
-            { label: 'Candidates Awaiting Results', value: kpis.candidatesAwaitingResults, icon: Clock, color: 'text-amber-600 dark:text-amber-400' },
-            { label: 'Selected Candidates', value: kpis.selectedCandidates, icon: UserCheck, color: 'text-emerald-600 dark:text-emerald-400' },
-            { label: 'Offers Released', value: kpis.offersReleased, icon: Send, color: 'text-amber-700 dark:text-gold-400' },
-            { label: 'Offers Accepted', value: kpis.offersAccepted, icon: Briefcase, color: 'text-teal-700 dark:text-teal-300' },
-            { label: 'Joining Pending', value: kpis.joiningPending, icon: AlertTriangle, color: 'text-orange-600 dark:text-orange-400' },
-            { label: 'Candidates Joined', value: kpis.candidatesJoined, icon: Building2, color: 'text-emerald-700 dark:text-emerald-300' },
-            { label: 'Successful Placements', value: kpis.successfulPlacements, icon: Award, color: 'text-emerald-800 dark:text-emerald-200' }
+            { label: 'New', value: kpis.newProfilesCount, icon: Users, color: 'text-blue-600 dark:text-blue-400', onClick: () => { setActiveTab('review'); setCoordSubTab('new'); } },
+            { label: 'Sent', value: kpis.sentToCompanyCount, icon: Send, color: 'text-indigo-600 dark:text-indigo-400', onClick: () => { setActiveTab('review'); setCoordSubTab('sent'); } },
+            { label: 'Selected', value: kpis.selectedByCompanyCount, icon: UserCheck, color: 'text-emerald-600 dark:text-emerald-400', onClick: () => setActiveTab('offers') },
+            { label: 'Offers', value: kpis.offersCount, icon: Briefcase, color: 'text-amber-700 dark:text-gold-400', onClick: () => setActiveTab('offers') },
+            { label: 'Joined', value: kpis.joinedCount, icon: Award, color: 'text-emerald-700 dark:text-emerald-300', onClick: () => setActiveTab('offers') }
           ].map((k) => {
             const Icon = k.icon;
             return (
-              <div key={k.label} className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 p-3.5 rounded-2xl shadow-sm">
+              <button
+                type="button"
+                key={k.label}
+                onClick={k.onClick}
+                className="text-left bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 hover:border-gold-400 p-4 rounded-2xl shadow-sm transition cursor-pointer"
+              >
                 <div className="flex items-center justify-between gap-1 mb-1">
                   <span className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 leading-tight">{k.label}</span>
-                  <Icon className={`w-3.5 h-3.5 shrink-0 ${k.color}`} />
+                  <Icon className={`w-4 h-4 shrink-0 ${k.color}`} />
                 </div>
-                <p className={`font-serif text-xl font-bold ${k.color}`}>{k.value}</p>
-              </div>
+                <p className={`font-serif text-2xl font-bold ${k.color}`}>{k.value}</p>
+              </button>
             );
           })}
         </div>
@@ -765,6 +953,341 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
               ))}
             </div>
           </div>
+        ) : activeTab === 'review' ? (
+          /* CANDIDATE COORDINATION PAGE: New Profiles | Sent to Company */
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Candidate Coordination</h3>
+                <p className="text-slate-500 dark:text-slate-400">Review interviewer-forwarded profiles and send them to partner companies (single or bulk).</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setCoordSubTab('new'); setSelectedIds([]); }}
+                  className={`px-3.5 py-2 rounded-xl font-bold cursor-pointer ${coordSubTab === 'new' ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950' : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'}`}
+                >
+                  New Profiles ({coordNewProfiles.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCoordSubTab('sent'); setSelectedIds([]); }}
+                  className={`px-3.5 py-2 rounded-xl font-bold cursor-pointer ${coordSubTab === 'sent' ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950' : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'}`}
+                >
+                  Sent to Company ({coordSentProfiles.length})
+                </button>
+              </div>
+            </div>
+
+            {coordSubTab === 'new' && selectedIds.length > 0 && (
+              <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-800 dark:text-indigo-300">{selectedIds.length} candidate(s) selected</span>
+                <button
+                  type="button"
+                  onClick={() => openSendToCompanyModal(selectedIds, `${selectedIds.length} Selected Candidates`)}
+                  className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" /> Send Selected to Company
+                </button>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="py-10 text-center text-slate-500 font-bold">Loading profiles...</div>
+            ) : coordSubTab === 'new' ? (
+              coordNewProfiles.length === 0 ? (
+                <div className="py-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                  No new profiles awaiting coordination. Forwarded candidates from Interviewers appear here.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-3 w-8">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.length === coordNewProfiles.length && coordNewProfiles.length > 0}
+                            onChange={(e) => setSelectedIds(e.target.checked ? coordNewProfiles.map((c) => c.candidateId) : [])}
+                          />
+                        </th>
+                        <th className="p-3">Name</th>
+                        <th className="p-3">Skills</th>
+                        <th className="p-3">Experience</th>
+                        <th className="p-3">Job</th>
+                        <th className="p-3">Interviewer</th>
+                        <th className="p-3">Verification Summary</th>
+                        <th className="p-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                      {coordNewProfiles.map((c) => {
+                        const checked = selectedIds.includes(c.candidateId);
+                        return (
+                          <tr
+                            key={c.candidateId}
+                            onClick={() => setReadOnlyProfile(c)}
+                            className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition cursor-pointer"
+                          >
+                            <td className="p-3" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedIds((prev) =>
+                                    e.target.checked ? [...prev, c.candidateId] : prev.filter((id) => id !== c.candidateId)
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="p-3 whitespace-nowrap">
+                              <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
+                              <p className="text-[10px] text-slate-500">{c.email} • {c.phone}</p>
+                            </td>
+                            <td className="p-3 max-w-[200px] truncate text-slate-600 dark:text-slate-300">{c.skills || '—'}</td>
+                            <td className="p-3 whitespace-nowrap">{c.totalExperience || '—'}</td>
+                            <td className="p-3 whitespace-nowrap font-semibold text-slate-900 dark:text-white">{c.jobTitle}</td>
+                            <td className="p-3 whitespace-nowrap">{c.assignedInterviewerName || 'Interviewer'}</td>
+                            <td className="p-3 whitespace-nowrap text-[10px]">
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                                BGV: {c.background_status || c.verificationGate?.bgvStatus || 'Verified'} • Visa: {c.visa_status || c.verificationGate?.visaStatus || 'Verified'}
+                              </span>
+                            </td>
+                            <td className="p-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => openSendToCompanyModal([c.candidateId], c.name)}
+                                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" /> Send to Company
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : coordSentProfiles.length === 0 ? (
+              <div className="py-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                No candidates have been sent to companies yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                      <th className="p-3">Candidate</th>
+                      <th className="p-3">Job</th>
+                      <th className="p-3">Company</th>
+                      <th className="p-3">Sent Date</th>
+                      <th className="p-3">Message</th>
+                      <th className="p-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                    {coordSentProfiles.map((c) => (
+                      <tr key={c.candidateId} onClick={() => setReadOnlyProfile(c)} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 cursor-pointer">
+                        <td className="p-3 font-bold text-slate-900 dark:text-white">{c.name}</td>
+                        <td className="p-3">{c.jobTitle}</td>
+                        <td className="p-3">
+                          <p className="font-bold text-slate-900 dark:text-white">{c.sent_company_name || c.companyName}</p>
+                          <p className="text-[10px] text-slate-500">{c.sent_company_email || '—'}</p>
+                        </td>
+                        <td className="p-3 font-mono">{c.sent_date || '—'}</td>
+                        <td className="p-3 max-w-xs truncate text-slate-500">{c.sent_message || '—'}</td>
+                        <td className="p-3">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[c.placement_status || 'Sent to Company'] || STATUS_BADGE_MAP['Sent to Company']}`}>
+                            {c.placement_status || 'Sent to Company'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : activeTab === 'submissions' ? (
+          /* RESULTS & FOLLOW-UP PAGE */
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Results &amp; Follow-up</h3>
+                <p className="text-slate-500 dark:text-slate-400">Record company responses (Selected / Rejected / On Hold) for sent candidates.</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all', label: `All Sent (${coordSentProfiles.length})` },
+                  { id: 'awaiting', label: `Awaiting Response (${coordSentProfiles.filter((c) => !c.company_response).length})` },
+                  { id: 'rejected_hold', label: `Rejected / On Hold (${coordSentProfiles.filter((c) => ['Rejected', 'On Hold'].includes(c.company_response)).length})` }
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setResultsFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-xl font-bold text-[11px] cursor-pointer ${resultsFilter === f.id ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950' : 'bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-navy-800'}`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const list = coordSentProfiles.filter((c) => {
+                if (resultsFilter === 'awaiting') return !c.company_response;
+                if (resultsFilter === 'rejected_hold') return ['Rejected', 'On Hold'].includes(c.company_response);
+                return true;
+              });
+              if (list.length === 0) {
+                return (
+                  <div className="py-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                    No candidates match this filter.
+                  </div>
+                );
+              }
+              return (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-3">Candidate</th>
+                        <th className="p-3">Company &amp; Job</th>
+                        <th className="p-3">Sent Date</th>
+                        <th className="p-3">Company Response</th>
+                        <th className="p-3">Remarks</th>
+                        <th className="p-3 text-right">Update Response</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                      {list.map((c) => (
+                        <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60">
+                          <td className="p-3 font-bold text-slate-900 dark:text-white">{c.name}</td>
+                          <td className="p-3">
+                            <p className="font-bold">{c.sent_company_name || c.companyName}</p>
+                            <p className="text-[11px] text-slate-500">{c.jobTitle}</p>
+                          </td>
+                          <td className="p-3 font-mono">{c.sent_date || '—'}</td>
+                          <td className="p-3">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[c.company_response || 'Sent to Company'] || STATUS_BADGE_MAP['Sent to Company']}`}>
+                              {c.company_response || 'Awaiting Response'}
+                            </span>
+                            {c.response_date && <p className="text-[10px] text-slate-500 mt-0.5">{c.response_date}</p>}
+                          </td>
+                          <td className="p-3 max-w-xs truncate text-slate-500">{c.company_remarks || '—'}</td>
+                          <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button type="button" onClick={() => openResponseModal(c, 'Selected')} className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer">
+                              Selected
+                            </button>
+                            <button type="button" onClick={() => openResponseModal(c, 'On Hold')} className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-navy-950 font-bold text-[11px] cursor-pointer">
+                              On Hold
+                            </button>
+                            <button type="button" onClick={() => openResponseModal(c, 'Rejected')} className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer">
+                              Rejected
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+          </div>
+        ) : activeTab === 'offers' ? (
+          /* PLACEMENT & OFFERS PAGE (ONLY Selected Candidates) */
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Placement &amp; Offers — Selected Candidates ({offerEligibleCandidates.length})</h3>
+                <p className="text-slate-500 dark:text-slate-400">Release offers for Selected candidates and track Accepted, Declined, and Joined status.</p>
+              </div>
+              {offerEligibleCandidates.length === 0 ? (
+                <div className="py-10 text-center rounded-2xl bg-slate-50 dark:bg-navy-950 border border-dashed border-slate-300 dark:border-navy-800 text-slate-500">
+                  No Selected candidates yet. Mark a candidate as <strong>Selected</strong> in <strong>Results &amp; Follow-up</strong> to release an offer.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-navy-800">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
+                        <th className="p-3">Candidate</th>
+                        <th className="p-3">Company &amp; Position</th>
+                        <th className="p-3">Salary &amp; Joining Date</th>
+                        <th className="p-3">Offer Letter</th>
+                        <th className="p-3">Offer Status</th>
+                        <th className="p-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
+                      {offerEligibleCandidates.map((c) => {
+                        const lo = getLatestOffer(c);
+                        const statusText = lo?.offerStatus || c.placement_status || 'Selected';
+                        return (
+                          <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60">
+                            <td className="p-3">
+                              <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
+                              <p className="text-[10px] text-slate-500">{c.email} • {c.phone}</p>
+                            </td>
+                            <td className="p-3">
+                              <p className="font-bold">{lo?.companyName || c.sent_company_name || c.companyName}</p>
+                              <p className="text-[11px] text-slate-500">{lo?.offeredJobRole || c.jobTitle}</p>
+                            </td>
+                            <td className="p-3">
+                              <p className="font-bold">{lo?.salary ? `${lo.currency || 'AED'} ${lo.salary}` : '—'}</p>
+                              <p className="text-[10px] text-slate-500">Joining: {lo?.joiningDate || '—'}</p>
+                            </td>
+                            <td className="p-3">
+                              {lo?.offer_letter_url ? (
+                                <a href={lo.offer_letter_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-bold inline-flex items-center gap-1">
+                                  {lo.offer_letter_name || 'Offer Letter'} <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ) : (
+                                <span className="text-slate-400">Not Uploaded</span>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[statusText] || STATUS_BADGE_MAP.Selected}`}>
+                                {statusText}
+                              </span>
+                              {lo?.accepted_at && <p className="text-[10px] text-slate-400 mt-0.5">Accepted: {String(lo.accepted_at).slice(0, 10)}</p>}
+                              {lo?.declined_at && <p className="text-[10px] text-rose-500 mt-0.5">Declined: {String(lo.declined_at).slice(0, 10)}</p>}
+                              {lo?.joiningConfirmedAt && <p className="text-[10px] text-emerald-600 mt-0.5">Joined: {String(lo.joiningConfirmedAt).slice(0, 10)}</p>}
+                            </td>
+                            <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                              {!lo ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openReleaseOfferModal(c)}
+                                  className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Award className="w-3.5 h-3.5" /> Offer
+                                </button>
+                              ) : (
+                                <>
+                                  <button type="button" onClick={() => handleQuickOfferStatusUpdate(lo.id, c.name, 'Accepted')} className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold text-[11px] cursor-pointer">
+                                    Accepted
+                                  </button>
+                                  <button type="button" onClick={() => handleQuickOfferStatusUpdate(lo.id, c.name, 'Declined')} className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer">
+                                    Declined
+                                  </button>
+                                  <button type="button" onClick={() => handleQuickOfferStatusUpdate(lo.id, c.name, 'Joined')} className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer">
+                                    Joined
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           /* CANDIDATE COORDINATION TABLE */
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
@@ -784,12 +1307,12 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-2 font-semibold"
               >
-                <option value="all">All Interview &amp; Placement Statuses</option>
+                <option value="all">All Placement &amp; Interview Statuses</option>
+                {['New', 'Sent to Company', 'Selected', 'Rejected', 'On Hold', 'Offer Released', 'Accepted', 'Declined', 'Joined'].map((s) => (
+                  <option key={`st-${s}`} value={s}>Status: {s}</option>
+                ))}
                 {INTERVIEW_STATUS_OPTIONS.map((s) => (
                   <option key={`int-${s}`} value={s}>Interview: {s}</option>
-                ))}
-                {PLACEMENT_STATUS_OPTIONS.map((s) => (
-                  <option key={`plc-${s}`} value={s}>Placement: {s}</option>
                 ))}
               </select>
             </div>
@@ -1374,6 +1897,316 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* READ-ONLY FULL PROFILE MODAL (Candidate Coordination) */}
+      {readOnlyProfile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">{readOnlyProfile.name}</h3>
+                <p className="text-slate-500">{readOnlyProfile.jobTitle} • {readOnlyProfile.email} • {readOnlyProfile.phone}</p>
+              </div>
+              <button type="button" onClick={() => setReadOnlyProfile(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1.5">
+                <h4 className="font-extrabold uppercase text-[10px] text-gold-700 dark:text-gold-400">Profile &amp; Skills</h4>
+                <p><strong>Experience:</strong> {readOnlyProfile.totalExperience || '—'}</p>
+                <p><strong>Skills:</strong> {readOnlyProfile.skills || '—'}</p>
+                <p><strong>Education:</strong> {readOnlyProfile.education || '—'}</p>
+                <p><strong>Interviewer:</strong> {readOnlyProfile.assignedInterviewerName || '—'}</p>
+                <p><strong>Interviewer Notes:</strong> {readOnlyProfile.interview_notes || readOnlyProfile.notes || '—'}</p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+                <h4 className="font-extrabold uppercase text-[10px] text-emerald-700 dark:text-emerald-400">Resume &amp; Verification Documents</h4>
+                <p><strong>BGV:</strong> {readOnlyProfile.background_status || readOnlyProfile.verificationGate?.bgvStatus || 'Pending'}</p>
+                <p><strong>Visa:</strong> {readOnlyProfile.visa_status || readOnlyProfile.verificationGate?.visaStatus || 'Pending'}</p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {readOnlyProfile.resumeUrl ? (
+                    <a href={readOnlyProfile.resumeUrl} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1">
+                      Open Resume <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <span className="text-slate-400">No resume uploaded</span>
+                  )}
+                  {readOnlyProfile.background_doc_url && (
+                    <a href={readOnlyProfile.background_doc_url} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-bold inline-flex items-center gap-1">
+                      BGV Doc <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {readOnlyProfile.visa_doc_url && (
+                    <a href={readOnlyProfile.visa_doc_url} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-bold inline-flex items-center gap-1">
+                      Visa Doc <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
+              <h4 className="font-extrabold uppercase text-[10px] text-slate-500">Stage History</h4>
+              {[...(readOnlyProfile.placementStageHistory || []), ...(readOnlyProfile.stageHistory || [])].length === 0 ? (
+                <p className="text-slate-500">No stage history recorded yet.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {[...(readOnlyProfile.placementStageHistory || []), ...(readOnlyProfile.stageHistory || [])]
+                    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+                    .map((h) => (
+                      <div key={h.id} className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 flex justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white">{h.stage}: {h.status}</p>
+                          {(h.remarks || h.notes) && <p className="text-[11px] text-slate-500">{h.remarks || h.notes}</p>}
+                          <p className="text-[10px] text-slate-400">By {h.actorName} ({h.actorRole})</p>
+                        </div>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">{new Date(h.createdAt).toLocaleString()}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReadOnlyProfile(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Close</button>
+              {!readOnlyProfile.sent_date && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = readOnlyProfile;
+                    setReadOnlyProfile(null);
+                    openSendToCompanyModal([target.candidateId], target.name);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-extrabold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" /> Send to Company
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SEND TO COMPANY MODAL (Single or Bulk) */}
+      {sendCompanyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Send to Company</h3>
+                <p className="text-slate-500">{sendCompanyModal.label}</p>
+              </div>
+              <button type="button" onClick={() => setSendCompanyModal(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            <form onSubmit={handleSendToCompanySubmit} className="space-y-3">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSendCompanyForm({ ...sendCompanyForm, mode: 'existing' })}
+                  className={`flex-1 py-2 rounded-xl font-bold cursor-pointer border ${sendCompanyForm.mode === 'existing' ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 border-transparent' : 'bg-slate-50 dark:bg-navy-950 border-slate-300 dark:border-navy-700'}`}
+                >
+                  Select Company
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSendCompanyForm({ ...sendCompanyForm, mode: 'new', companyId: '', companyName: '', companyEmail: '' })}
+                  className={`flex-1 py-2 rounded-xl font-bold cursor-pointer border inline-flex items-center justify-center gap-1 ${sendCompanyForm.mode === 'new' ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 border-transparent' : 'bg-slate-50 dark:bg-navy-950 border-slate-300 dark:border-navy-700'}`}
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add New Company
+                </button>
+              </div>
+
+              {sendCompanyForm.mode === 'existing' ? (
+                <div>
+                  <label className="block font-bold mb-1">Choose Company *</label>
+                  <select
+                    required
+                    value={sendCompanyForm.companyId}
+                    onChange={(e) => {
+                      const found = companiesList.find((c) => c.id === e.target.value);
+                      setSendCompanyForm({
+                        ...sendCompanyForm,
+                        companyId: e.target.value,
+                        companyName: found?.name || '',
+                        companyEmail: found?.email || ''
+                      });
+                    }}
+                    className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                  >
+                    <option value="">Select company...</option>
+                    {companiesList.map((comp) => (
+                      <option key={comp.id} value={comp.id}>
+                        {comp.name}{comp.email ? ` (${comp.email})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold mb-1">Company Name *</label>
+                    <input
+                      required
+                      value={sendCompanyForm.companyName}
+                      onChange={(e) => setSendCompanyForm({ ...sendCompanyForm, companyName: e.target.value })}
+                      placeholder="e.g. ADNOC Offshore"
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Company Email</label>
+                    <input
+                      type="email"
+                      value={sendCompanyForm.companyEmail}
+                      onChange={(e) => setSendCompanyForm({ ...sendCompanyForm, companyEmail: e.target.value })}
+                      placeholder="hr@company.com"
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold mb-1">Optional Message</label>
+                <textarea
+                  rows={2}
+                  value={sendCompanyForm.message}
+                  onChange={(e) => setSendCompanyForm({ ...sendCompanyForm, message: e.target.value })}
+                  placeholder="Optional cover message for the company..."
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+                />
+              </div>
+
+              {actionError && <p className="text-rose-600 font-bold">{actionError}</p>}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setSendCompanyModal(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
+                <button type="submit" disabled={submittingAction} className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold cursor-pointer disabled:opacity-50">
+                  {submittingAction ? 'Sending...' : 'Send to Company'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* COMPANY RESPONSE MODAL (Results & Follow-up) */}
+      {responseModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Record Company Response</h3>
+                <p className="text-slate-500">{responseModal.candidate.name} • {responseModal.candidate.sent_company_name || responseModal.candidate.companyName}</p>
+              </div>
+              <button type="button" onClick={() => setResponseModal(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleSaveCompanyResponse} className="space-y-3">
+              <div>
+                <label className="block font-bold mb-1">Response *</label>
+                <select
+                  value={responseForm.company_response}
+                  onChange={(e) => setResponseForm({ ...responseForm, company_response: e.target.value })}
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                >
+                  <option value="Selected">Selected</option>
+                  <option value="On Hold">On Hold</option>
+                  <option value="Rejected">Rejected</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Response Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={responseForm.response_date}
+                  onChange={(e) => setResponseForm({ ...responseForm, response_date: e.target.value })}
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Remarks</label>
+                <textarea
+                  rows={2}
+                  value={responseForm.remarks}
+                  onChange={(e) => setResponseForm({ ...responseForm, remarks: e.target.value })}
+                  placeholder="Company feedback or follow-up remarks..."
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+                />
+              </div>
+              {actionError && <p className="text-rose-600 font-bold">{actionError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setResponseModal(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
+                <button type="submit" disabled={submittingAction} className="px-5 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50">
+                  {submittingAction ? 'Saving...' : 'Save Response'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RELEASE OFFER MODAL (Placement & Offers) */}
+      {releaseOfferModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Release Offer — {releaseOfferModal.name}</h3>
+                <p className="text-slate-500">{releaseOfferModal.email} • {releaseOfferModal.phone}</p>
+              </div>
+              <button type="button" onClick={() => setReleaseOfferModal(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleReleaseOfferSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold mb-1">Company *</label>
+                <input required value={releaseOfferForm.company} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, company: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Position *</label>
+                <input required value={releaseOfferForm.position} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, position: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Salary *</label>
+                <div className="flex gap-1.5">
+                  <select value={releaseOfferForm.currency} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, currency: e.target.value })} className="bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl px-2 font-bold">
+                    <option value="AED">AED</option>
+                    <option value="INR">INR</option>
+                    <option value="USD">USD</option>
+                    <option value="SAR">SAR</option>
+                  </select>
+                  <input required value={releaseOfferForm.salary} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, salary: e.target.value })} placeholder="e.g. 8500 / month" className="flex-1 bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Joining Date *</label>
+                <input required type="date" value={releaseOfferForm.joiningDate} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, joiningDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">Offer Letter Upload</label>
+                <label className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 cursor-pointer inline-flex items-center gap-2">
+                  <Upload className="w-4 h-4" />
+                  <span>{offerLetterFile ? offerLetterFile.name : 'Choose offer letter file (PDF/DOC)...'}</span>
+                  <input type="file" className="hidden" onChange={(e) => setOfferLetterFile(e.target.files?.[0] || null)} />
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">Remarks</label>
+                <textarea rows={2} value={releaseOfferForm.remarks} onChange={(e) => setReleaseOfferForm({ ...releaseOfferForm, remarks: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              </div>
+              {actionError && <p className="sm:col-span-2 text-rose-600 font-bold">{actionError}</p>}
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setReleaseOfferModal(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
+                <button type="submit" disabled={submittingAction} className="px-5 py-2 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer disabled:opacity-50">
+                  {submittingAction ? 'Releasing...' : 'Release Offer'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

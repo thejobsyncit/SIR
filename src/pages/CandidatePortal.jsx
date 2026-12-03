@@ -118,6 +118,53 @@ export const CandidatePortal = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [visaVerificationSubTab, setVisaVerificationSubTab] = useState('visa'); // 'visa' | 'verification'
   const [selectedVisaDestCountry, setSelectedVisaDestCountry] = useState('UAE');
+  const [verificationSummary, setVerificationSummary] = useState(null);
+  const [verificationSummaryLoading, setVerificationSummaryLoading] = useState(false);
+
+  useEffect(() => {
+    if (!user?.id && !user?.email) return;
+    let active = true;
+    const loadVerification = async (silent = false) => {
+      try {
+        if (!silent) setVerificationSummaryLoading(true);
+        const headers = {};
+        if (user?.id) headers['x-candidate-id'] = user.id;
+        if (user?.email) headers['x-candidate-email'] = user.email;
+        const countryParam = selectedVisaDestCountry ? `?country=${encodeURIComponent(selectedVisaDestCountry)}` : '';
+        const res = await fetch(`/api/verification/candidate-summary${countryParam}`, { cache: 'no-store', headers });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          console.error('[Portal Verification Fetch Failed]', res.status, data);
+          return;
+        }
+        if (active) {
+          setVerificationSummary(data.summary || null);
+        }
+      } catch (err) {
+        console.error('[Portal Verification Fetch Error]', err);
+      } finally {
+        if (active && !silent) setVerificationSummaryLoading(false);
+      }
+    };
+    loadVerification(false);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') loadVerification(true);
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_interview_queue_updated_at') loadVerification(true);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('storage', onStorage);
+    const pollTimer = setInterval(() => loadVerification(true), 12000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('storage', onStorage);
+      clearInterval(pollTimer);
+    };
+  }, [user?.id, user?.email, activeTab, selectedVisaDestCountry]);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -2615,59 +2662,114 @@ export const CandidatePortal = () => {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {candidateApplications.filter(a => a.interviewDetails || a.status === 'Interview Scheduled').length === 0 ? (
-                  <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-12 text-center space-y-3 col-span-full">
-                    <Calendar className="w-12 h-12 text-gold-500/40 mx-auto" />
-                    <h3 className="font-serif text-lg font-bold text-navy-950 dark:text-white">No Interviews Scheduled Yet</h3>
-                    <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                      When hiring managers review your application and confirm an interview session, calendar details and video links will be listed here.
-                    </p>
-                  </div>
-                ) : candidateApplications.filter(a => a.interviewDetails || a.status === 'Interview Scheduled').map(app => (
-                  <div
-                    key={app.id}
-                    className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4"
-                  >
-                    <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-navy-800">
-                      <span className="text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                        Interview Confirmed
-                      </span>
-                      <span className="text-xs font-mono font-bold text-slate-500">Time Zone: GST (UTC+4)</span>
-                    </div>
+                {(() => {
+                  const appInterviews = candidateApplications
+                    .filter((a) => a.interviewDetails || a.status === 'Interview Scheduled')
+                    .map((a) => ({
+                      id: a.id,
+                      jobTitle: a.jobTitle,
+                      company: a.company,
+                      location: a.location || 'Dubai',
+                      roundtype: 'Employer / HR Interview',
+                      interviewer: a.interviewDetails?.interviewer || 'Technical Committee & HR Director',
+                      date: a.interviewDetails?.date || '',
+                      time: a.interviewDetails?.time || '',
+                      platform: a.interviewDetails?.platform || 'Video Call',
+                      meetinglink: a.interviewDetails?.meetingLink || '',
+                      status: a.status || 'Interview Scheduled',
+                      result: '',
+                      feedback: '',
+                      rawApp: a
+                    }));
+                  const crmInterviews = (verificationSummary?.interviews || []).map((iv) => ({
+                    id: iv.id,
+                    jobTitle: iv.jobTitle || 'Applied Role',
+                    company: iv.company || 'Revival Partner',
+                    location: 'International',
+                    roundtype: iv.roundtype || 'Interviewer Short Interview',
+                    interviewer: 'Assigned Interviewer',
+                    date: iv.date || '',
+                    time: iv.time || '',
+                    platform: iv.platform || 'Google Meet',
+                    meetinglink: iv.meetinglink || iv.meetingLink || '',
+                    status: iv.status || 'Scheduled',
+                    result: iv.result || '',
+                    feedback: iv.feedback || '',
+                    rawApp: null
+                  }));
+                  const combined = [...crmInterviews, ...appInterviews];
+                  if (combined.length === 0) {
+                    return (
+                      <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-12 text-center space-y-3 col-span-full">
+                        <Calendar className="w-12 h-12 text-gold-500/40 mx-auto" />
+                        <h3 className="font-serif text-lg font-bold text-navy-950 dark:text-white">No Interviews Scheduled Yet</h3>
+                        <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                          When hiring managers or interviewers schedule an interview session, calendar details and video links will be listed here.
+                        </p>
+                      </div>
+                    );
+                  }
+                  return combined.map((item) => (
+                    <div
+                      key={item.id}
+                      className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 shadow-sm space-y-4"
+                    >
+                      <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-navy-800">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          {item.result && item.result !== 'Pending' ? `Result: ${item.result}` : (item.status || 'Interview Confirmed')}
+                        </span>
+                        <span className="text-xs font-mono font-bold text-slate-500">{item.roundtype}</span>
+                      </div>
 
-                    <div className="space-y-1.5">
-                      <h3 className="font-serif text-lg font-bold text-navy-950 dark:text-white">{app.jobTitle}</h3>
-                      <p className="text-xs text-gold-500 font-bold">{app.company} • {app.location || 'Dubai'}</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        Panellist: <strong>{app.interviewDetails?.interviewer || 'Technical Committee & HR Director'}</strong>
-                      </p>
-                      <p className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 pt-1">
-                        📅 {app.interviewDetails?.date || 'Thursday, Nov 20, 2026'} • ⏰ {app.interviewDetails?.time || '11:00 AM GST'}
-                      </p>
-                    </div>
+                      <div className="space-y-1.5">
+                        <h3 className="font-serif text-lg font-bold text-navy-950 dark:text-white">{item.jobTitle}</h3>
+                        <p className="text-xs text-gold-500 font-bold">{item.company} • {item.location}</p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          Interviewer: <strong>{item.interviewer}</strong>
+                        </p>
+                        <p className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 pt-1">
+                          📅 {item.date || 'TBD'} • ⏰ {item.time || 'TBD'}
+                        </p>
+                      </div>
 
-                    <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
-                      <strong className="block text-navy-950 dark:text-white">Interview Format:</strong>
-                      <p>{app.interviewDetails?.platform || 'Microsoft Teams Video Call (Executive Panel Room)'}</p>
-                    </div>
+                      <div className="p-3 bg-slate-50 dark:bg-navy-950 rounded-xl border border-slate-200 dark:border-navy-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                        <strong className="block text-navy-950 dark:text-white">Interview Format:</strong>
+                        <p>{item.platform}{item.meetinglink ? ` • ${item.meetinglink}` : ''}</p>
+                        {item.feedback && <p className="text-slate-500 pt-1">Notes: {item.feedback}</p>}
+                      </div>
 
-                    <div className="flex gap-2.5 pt-2">
-                      <button
-                        onClick={() => { setInterviewModalApp(app); startCameraStream(); }}
-                        className="flex-1 py-2.5 bg-gradient-to-r from-gold-500 to-amber-400 text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Video className="w-4 h-4" />
-                        <span>Join Video Room</span>
-                      </button>
-                      <button
-                        onClick={() => setScreeningModalApp(app)}
-                        className="px-4 py-2.5 bg-slate-200 dark:bg-navy-800 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl hover:bg-slate-300 transition"
-                      >
-                        View Details
-                      </button>
+                      <div className="flex gap-2.5 pt-2">
+                        {item.meetinglink ? (
+                          <a
+                            href={item.meetinglink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex-1 py-2.5 bg-gradient-to-r from-gold-500 to-amber-400 text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Video className="w-4 h-4" />
+                            <span>Join Google Meet</span>
+                          </a>
+                        ) : item.rawApp ? (
+                          <button
+                            onClick={() => { setInterviewModalApp(item.rawApp); startCameraStream(); }}
+                            className="flex-1 py-2.5 bg-gradient-to-r from-gold-500 to-amber-400 text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Video className="w-4 h-4" />
+                            <span>Join Video Room</span>
+                          </button>
+                        ) : null}
+                        {item.rawApp && (
+                          <button
+                            onClick={() => setScreeningModalApp(item.rawApp)}
+                            className="px-4 py-2.5 bg-slate-200 dark:bg-navy-800 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl hover:bg-slate-300 transition"
+                          >
+                            View Details
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ));
+                })()}
               </div>
 
               {/* Preparation Guidelines Card */}
@@ -2950,6 +3052,83 @@ export const CandidatePortal = () => {
                 </div>
               </div>
 
+              {/* Live Verification & Visa Case Status Banner */}
+              <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm mb-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-serif text-base font-bold text-navy-950 dark:text-white flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-gold-500" />
+                      Your Live Visa &amp; Verification Status
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Real-time status synced from your submitted verification dossier and CRM recruitment checks.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/visa-and-verification')}
+                    className="px-4 py-2 rounded-xl bg-gold-500 text-navy-950 text-xs font-extrabold cursor-pointer shrink-0"
+                  >
+                    {verificationSummary?.verification ? 'Open Verification & Calculator' : 'Submit Verification Request'}
+                  </button>
+                </div>
+
+                {verificationSummaryLoading ? (
+                  <p className="text-xs text-slate-500 mt-3 font-semibold">Loading verification status...</p>
+                ) : (verificationSummary?.verification || verificationSummary?.pipeline) ? (
+                  <div className="mt-4 space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Case ID / Overall</span>
+                        <strong className="text-navy-950 dark:text-white block mt-0.5">
+                          {verificationSummary?.verification?.caseId || 'CRM Pipeline'}
+                        </strong>
+                        <span className="text-[11px] font-bold text-emerald-600">
+                          {verificationSummary?.verification?.status || verificationSummary?.pipeline?.interviewer_status || 'In Progress'}
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Background (BGV)</span>
+                        <strong className="text-navy-950 dark:text-white block mt-0.5">
+                          {verificationSummary?.pipeline?.background_status || verificationSummary?.verification?.bgvStatus || 'Pending'}
+                        </strong>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Visa Verification</span>
+                        <strong className="text-navy-950 dark:text-white block mt-0.5">
+                          {verificationSummary?.pipeline?.visa_status || verificationSummary?.verification?.visaStatus || 'Needs Assessment'}
+                        </strong>
+                        {verificationSummary?.pipeline?.visa_type && (
+                          <span className="text-[10px] text-slate-500">{verificationSummary.pipeline.visa_type}</span>
+                        )}
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Documents</span>
+                        <strong className="text-navy-950 dark:text-white block mt-0.5">
+                          {verificationSummary?.verification?.documentStatus || 'Submitted'}
+                        </strong>
+                        {verificationSummary?.verification?.targetCountry && (
+                          <span className="text-[10px] text-slate-500">Target: {verificationSummary.verification.targetCountry}</span>
+                        )}
+                      </div>
+                    </div>
+                    {(verificationSummary?.verification?.documents || []).length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {verificationSummary.verification.documents.map((d) => (
+                          <span key={d.id} className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-bold">
+                            {d.docType}: {d.docName} ({d.verificationStatus})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 mt-3">
+                    No verification request submitted yet. Click <strong>Submit Verification Request</strong> to initiate your background and visa check.
+                  </p>
+                )}
+              </div>
+
               {/* ========================================================== */}
               {/* SUB-TAB 1: VISA ELIGIBILITY */}
               {/* ========================================================== */}
@@ -3021,17 +3200,19 @@ export const CandidatePortal = () => {
 
                       <div className="flex items-center gap-4 bg-white/5 border border-white/10 rounded-2xl p-4 sm:p-5 backdrop-blur-sm shrink-0">
                         <div className="text-center">
-                          <div className="font-serif text-4xl sm:text-5xl font-black text-gold-400">88</div>
+                          <div className="font-serif text-4xl sm:text-5xl font-black text-gold-400">
+                            {verificationSummary?.visaEligibility?.score ?? '—'}
+                          </div>
                           <div className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Out of 100 Pts</div>
                         </div>
                         <div className="h-12 w-px bg-white/15" />
                         <div className="text-left space-y-0.5">
                           <div className="text-xs font-extrabold text-emerald-400 flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Approved
+                            {verificationSummary?.visaEligibility?.status || 'Evaluating'}
                           </div>
-                          <div className="text-[11px] text-slate-300">Fast-Track Quota</div>
-                          <div className="text-[10px] text-slate-400">7 - 14 Days ETA</div>
+                          <div className="text-[11px] text-slate-300">{verificationSummary?.visaEligibility?.readiness || 'Live Profile Assessment'}</div>
+                          <div className="text-[10px] text-slate-400">{verificationSummary?.visaEligibility?.processingTime || '7 - 14 Days ETA'}</div>
                         </div>
                       </div>
                     </div>
@@ -3041,26 +3222,26 @@ export const CandidatePortal = () => {
                       <div className="bg-white/5 rounded-xl p-3 border border-white/5">
                         <span className="text-[10px] text-slate-400 font-bold block uppercase">Age & Demographics</span>
                         <div className="flex items-center justify-between mt-1">
-                          <span className="font-bold text-white">Prime Age (28 Yrs)</span>
-                          <span className="text-gold-400 font-mono font-bold">25 / 25</span>
+                          <span className="font-bold text-white">{verificationSummary?.visaEligibility?.breakdown?.age?.label || 'Profile Age'}</span>
+                          <span className="text-gold-400 font-mono font-bold">{verificationSummary?.visaEligibility?.breakdown?.age?.score ?? '—'} / {verificationSummary?.visaEligibility?.breakdown?.age?.max ?? 30}</span>
                         </div>
-                        <p className="text-[10px] text-slate-400 mt-0.5">Max points awarded for 21-50 bracket.</p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Calculated from candidate DOB / profile.</p>
                       </div>
 
                       <div className="bg-white/5 rounded-xl p-3 border border-white/5">
                         <span className="text-[10px] text-slate-400 font-bold block uppercase">Education Level</span>
                         <div className="flex items-center justify-between mt-1">
-                          <span className="font-bold text-white truncate max-w-[130px]">{profileForm.qualification || "Bachelor's"}</span>
-                          <span className="text-gold-400 font-mono font-bold">25 / 25</span>
+                          <span className="font-bold text-white truncate max-w-[130px]">{verificationSummary?.visaEligibility?.breakdown?.education?.label || profileForm.qualification || "Bachelor's"}</span>
+                          <span className="text-gold-400 font-mono font-bold">{verificationSummary?.visaEligibility?.breakdown?.education?.score ?? '—'} / {verificationSummary?.visaEligibility?.breakdown?.education?.max ?? 25}</span>
                         </div>
-                        <p className="text-[10px] text-slate-400 mt-0.5">MOHRE Tier-1 accredited degree.</p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Qualification benchmark for target visa.</p>
                       </div>
 
                       <div className="bg-white/5 rounded-xl p-3 border border-white/5">
                         <span className="text-[10px] text-slate-400 font-bold block uppercase">Verified Experience</span>
                         <div className="flex items-center justify-between mt-1">
-                          <span className="font-bold text-white">{profileForm.experience || '5-8 Years'}</span>
-                          <span className="text-gold-400 font-mono font-bold">20 / 25</span>
+                          <span className="font-bold text-white">{verificationSummary?.visaEligibility?.breakdown?.experience?.label || profileForm.experience || '3-5 Years'}</span>
+                          <span className="text-gold-400 font-mono font-bold">{verificationSummary?.visaEligibility?.breakdown?.experience?.score ?? '—'} / {verificationSummary?.visaEligibility?.breakdown?.experience?.max ?? 25}</span>
                         </div>
                         <p className="text-[10px] text-slate-400 mt-0.5">Backed by service letters & contracts.</p>
                       </div>
@@ -3068,10 +3249,10 @@ export const CandidatePortal = () => {
                       <div className="bg-white/5 rounded-xl p-3 border border-white/5">
                         <span className="text-[10px] text-slate-400 font-bold block uppercase">Language & Compliance</span>
                         <div className="flex items-center justify-between mt-1">
-                          <span className="font-bold text-white">English (Fluent)</span>
-                          <span className="text-gold-400 font-mono font-bold">18 / 20</span>
+                          <span className="font-bold text-white">{verificationSummary?.visaEligibility?.breakdown?.language?.label || 'English'}</span>
+                          <span className="text-gold-400 font-mono font-bold">{verificationSummary?.visaEligibility?.breakdown?.language?.score ?? '—'} / {verificationSummary?.visaEligibility?.breakdown?.language?.max ?? 20}</span>
                         </div>
-                        <p className="text-[10px] text-slate-400 mt-0.5">PCC and medical clearances clear.</p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Language & compliance assessment.</p>
                       </div>
                     </div>
                   </div>

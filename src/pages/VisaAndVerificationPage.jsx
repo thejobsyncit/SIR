@@ -70,44 +70,7 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
   // SECTION D: DOCUMENT VAULT STATE
   // ==========================================
   const [vaultCategory, setVaultCategory] = useState('All');
-  const [vaultDocs, setVaultDocs] = useState([
-    {
-      id: 'doc-vault-1',
-      name: 'Passport_Biodata_Page.pdf',
-      category: 'Passports & ID',
-      size: '2.4 MB',
-      uploadDate: '2026-11-20',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-2',
-      name: 'Degree_Certificate_Apostilled.pdf',
-      category: 'Degrees & Diplomas',
-      size: '4.8 MB',
-      uploadDate: '2026-11-21',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-3',
-      name: 'Experience_Letter_Senior_Specialist.pdf',
-      category: 'Experience Letters',
-      size: '1.2 MB',
-      uploadDate: '2026-11-22',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-4',
-      name: 'Police_Clearance_Certificate_PCC.pdf',
-      category: 'Police Clearance',
-      size: '1.7 MB',
-      uploadDate: '2026-11-23',
-      status: 'Under Review',
-      fileUrl: '#'
-    }
-  ]);
+  const [vaultDocs, setVaultDocs] = useState([]);
   const [previewDoc, setPreviewDoc] = useState(null);
   const [uploadVaultModal, setUploadVaultModal] = useState(false);
   const [newVaultDoc, setNewVaultDoc] = useState({ name: '', category: 'Degrees & Diplomas', file: null });
@@ -123,45 +86,75 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
     }
   }, [user]);
 
-  // Load candidate saved summary if authenticated
+  // Load candidate saved summary if authenticated (with real-time focus/polling sync)
   useEffect(() => {
-    const fetchSummary = async () => {
+    let active = true;
+    const fetchSummary = async (silent = false) => {
       try {
-        setSummaryLoading(true);
+        if (!silent) setSummaryLoading(true);
         const headers = {};
         if (user?.id) headers['x-candidate-id'] = user.id;
         if (user?.email) headers['x-candidate-email'] = user.email;
 
-        const res = await fetch('/api/verification/candidate-summary', { headers });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.success && data.summary) {
-            setSummaryData(data.summary);
-            // If candidate has a saved visa assessment, populate it
-            if (data.summary.visaEligibility && !calcResult) {
-              setCalcResult({
-                score: data.summary.visaEligibility.score,
-                status: data.summary.visaEligibility.status,
-                readiness: data.summary.visaEligibility.readiness,
-                targetCountry: data.summary.visaEligibility.targetCountry,
-                checklist: ['State HRD Attestation', 'MEA Apostille', 'Consular Stamping', 'Entry Permit']
-              });
-            }
-            // If candidate has active verification case, populate tracking
-            if (data.summary.verification && data.summary.verification.caseId) {
-              setTrackingCaseId(data.summary.verification.caseId);
-              fetchCaseStatus(data.summary.verification.caseId);
-            }
+        const res = await fetch('/api/verification/candidate-summary', { cache: 'no-store', headers });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          console.error('[VisaAndVerification Summary Failed]', res.status, data);
+          return;
+        }
+        if (active && data.summary) {
+          setSummaryData(data.summary);
+          const serverDocs = (data.summary.verification?.documents || []).map((d) => ({
+            id: d.id,
+            name: d.docName || 'Document',
+            category: d.docType || 'Supporting Document',
+            size: 'Verified Store',
+            uploadDate: String(d.submittedAt || '').slice(0, 10) || '—',
+            status: d.verificationStatus || 'Pending',
+            fileUrl: d.fileUrl || '#'
+          }));
+          setVaultDocs(serverDocs);
+          // If candidate has a saved visa assessment, populate it
+          if (data.summary.visaEligibility && !calcResult) {
+            setCalcResult({
+              score: data.summary.visaEligibility.score,
+              status: data.summary.visaEligibility.status,
+              readiness: data.summary.visaEligibility.readiness,
+              targetCountry: data.summary.visaEligibility.targetCountry,
+              checklist: data.summary.visaEligibility.checklist || ['State HRD Attestation', 'MEA Apostille', 'Consular Stamping', 'Entry Permit']
+            });
+          }
+          // If candidate has active verification case, populate tracking
+          if (data.summary.verification && data.summary.verification.caseId) {
+            setTrackingCaseId(data.summary.verification.caseId);
+            fetchCaseStatus(data.summary.verification.caseId);
           }
         }
       } catch (err) {
-        console.warn('Could not load summary:', err);
+        console.error('[VisaAndVerification Summary Error]', err);
       } finally {
-        setSummaryLoading(false);
+        if (active && !silent) setSummaryLoading(false);
       }
     };
 
-    fetchSummary();
+    fetchSummary(false);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') fetchSummary(true);
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_interview_queue_updated_at') fetchSummary(true);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('storage', onStorage);
+    const pollTimer = setInterval(() => fetchSummary(true), 12000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('storage', onStorage);
+      clearInterval(pollTimer);
+    };
   }, [user]);
 
   // Handle Calculate Visa Eligibility
