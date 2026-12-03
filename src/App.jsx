@@ -38,11 +38,12 @@ import { NotFound } from './pages/NotFound';
 import { UnifiedAuthModal } from './components/UnifiedAuthModal';
 import { UnifiedAuth } from './components/UnifiedAuth';
 import { CandidateOnboardingWizard } from './components/CandidateOnboardingWizard';
+import { EducationEnquiryModal } from './components/EducationEnquiryModal';
 import { CrmApp } from './crm/CrmApp';
 import { ErpApp } from './erp/ErpApp';
 
 export function App() {
-  const { activeTab, user, profileLoading, profileResolved, profileError, onboardingRequired, fetchCandidateProfile, logout } = useApp();
+  const { activeTab, user, profileLoading, profileResolved, profileError, onboardingRequired, fetchCandidateProfile, logout, activeModal, setActiveModal, selectedServiceId, openAuthModal } = useApp();
 
   const isCrmRoute = activeTab === 'crm' || 
     (typeof window !== 'undefined' && (window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('crm') || window.location.hash === '#crm'));
