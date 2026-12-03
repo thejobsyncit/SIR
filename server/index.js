@@ -6271,6 +6271,48 @@ app.post('/api/candidates/:id/respond-offer', async (req, res) => {
       [isAccepted ? 'Offer Accepted' : 'Offer Declined', newStatus, updatedJson, id]
     ).catch(() => { });
 
+    // Also sync latest placement_offers and recruitment_pipeline_records for CRM Placement & Offers
+    const nowIso = new Date().toISOString();
+    const placementStatus = isAccepted ? 'Accepted' : 'Declined';
+    const pipelineStage = isAccepted ? 'Offer Accepted' : 'Offer Declined';
+    const latestOffer = await db.get(
+      `SELECT * FROM placement_offers WHERE candidateId = ? ORDER BY createdAt DESC LIMIT 1`,
+      [id]
+    ).catch(() => null);
+    if (latestOffer) {
+      await db.run(
+        `UPDATE placement_offers SET
+          candidateAcceptance = ?,
+          offerStatus = ?,
+          finalPlacementStatus = ?,
+          accepted_at = COALESCE(?, accepted_at),
+          declined_at = COALESCE(?, declined_at),
+          remarks = CASE WHEN ? != '' THEN ? ELSE remarks END,
+          updatedAt = ?
+         WHERE id = ?`,
+        [
+          placementStatus,
+          placementStatus,
+          pipelineStage,
+          isAccepted ? nowIso : null,
+          !isAccepted ? nowIso : null,
+          String(reason || '').trim(),
+          String(reason || '').trim(),
+          nowIso,
+          latestOffer.id
+        ]
+      ).catch(() => { });
+    }
+    await db.run(
+      `UPDATE recruitment_pipeline_records SET
+        placement_status = ?,
+        pipelineStage = ?,
+        finalPlacementStatus = ?,
+        updatedAt = ?
+       WHERE candidateId = ?`,
+      [placementStatus, pipelineStage, pipelineStage, nowIso, id]
+    ).catch(() => { });
+
     res.json({
       success: true,
       message: isAccepted ? 'Offer accepted successfully! Welcome to the team.' : 'Offer declined.',
@@ -9918,6 +9960,12 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
     const candId = String(req.headers['x-candidate-id'] || '').trim();
     const candEmail = String(req.headers['x-candidate-email'] || '').toLowerCase().trim();
     const reqCountry = String(req.query.country || '').trim();
+    if (!candId && !candEmail) {
+      return res.json({
+        success: true,
+        summary: { verification: null, pipeline: null, sharedStatus: null, interviews: [], offers: [], visaEligibility: null }
+      });
+    }
     const [rows, docs, bgvs, cands, profs, candDocs, pipeRows, intRows] = await Promise.all([
       db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
       db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, verificationStatus, submittedAt FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
@@ -9929,14 +9977,22 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
       db.all('SELECT * FROM interviews ORDER BY createdAt DESC').catch(() => [])
     ]);
 
-    const candMatch = (cands || []).find(
+    const candMatches = (cands || []).filter(
       (c) => (candId && c.id === candId) || (candEmail && String(c.email || '').toLowerCase().trim() === candEmail)
-    ) || null;
-    const profMatch = (profs || []).find(
+    );
+    const profMatches = (profs || []).filter(
       (p) => (candId && (p.id === candId || p.userId === candId)) || (candEmail && String(p.email || '').toLowerCase().trim() === candEmail)
-    ) || null;
+    );
+    const candMatch = candMatches[0] || null;
+    const profMatch = profMatches[0] || null;
 
-    const candIds = new Set([candId, candMatch?.id, profMatch?.id, profMatch?.userId].filter(Boolean));
+    const candIds = new Set(
+      [
+        candId,
+        ...candMatches.map((c) => c.id),
+        ...profMatches.flatMap((p) => [p.id, p.userId])
+      ].filter(Boolean)
+    );
     const matched = (rows || []).find(
       (r) =>
         (r.candidateId && candIds.has(r.candidateId)) ||
@@ -10069,10 +10125,12 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
       }
     };
 
-    const [matchedActivities, matchedNotifications] = await Promise.all([
+    const [matchedActivities, matchedNotifications, allPlacementOffers] = await Promise.all([
       db.all('SELECT id, caseId, candidateKey, enquiryId, action, details, actorName, actorRole, createdAt FROM visa_case_activities ORDER BY createdAt DESC LIMIT 100').catch(() => []),
-      db.all('SELECT id, candidateId, title, message, type, createdAt FROM recruitment_notifications ORDER BY createdAt DESC LIMIT 50').catch(() => [])
+      db.all('SELECT id, candidateId, title, message, type, createdAt FROM recruitment_notifications ORDER BY createdAt DESC LIMIT 50').catch(() => []),
+      db.all('SELECT id, candidateId, offeredJobRole, companyName, salary, currency, benefits, offerReleaseDate, joiningDate, offerLetterRef, candidateAcceptance, offerStatus, finalPlacementStatus, offer_letter_url, offer_letter_name, accepted_at, declined_at, remarks, createdAt FROM placement_offers ORDER BY createdAt DESC LIMIT 100').catch(() => [])
     ]);
+    const matchedOffers = (allPlacementOffers || []).filter((o) => o.candidateId && candIds.has(o.candidateId));
     const candActivities = (matchedActivities || []).filter(
       (a) =>
         (matched?.id && a.caseId === matched.id) ||
@@ -10108,12 +10166,167 @@ app.get('/api/verification/candidate-summary', async (req, res) => {
         pipeline: normalizedPipeline,
         sharedStatus,
         interviews: matchedInterviews,
+        offers: matchedOffers,
         visaEligibility
       }
     });
   } catch (err) {
     console.error('Verification summary error:', err);
     res.status(500).json({ success: false, message: 'Failed to load verification summary.' });
+  }
+});
+
+// Candidate-scoped Job Offers endpoints (strictly filtered to logged-in candidate)
+const resolveLoggedInCandidateIds = async (db, req) => {
+  const candId = String(req.headers['x-candidate-id'] || '').trim();
+  const candEmail = String(req.headers['x-candidate-email'] || '').toLowerCase().trim();
+  if (!candId && !candEmail) return { candId: '', candEmail: '', candIds: new Set(), candName: '' };
+  const [cands, profs] = await Promise.all([
+    db.all('SELECT id, name, email FROM candidates').catch(() => []),
+    db.all('SELECT id, userId, name, email FROM candidate_profiles').catch(() => [])
+  ]);
+  const candMatches = (cands || []).filter(
+    (c) => (candId && c.id === candId) || (candEmail && String(c.email || '').toLowerCase().trim() === candEmail)
+  );
+  const profMatches = (profs || []).filter(
+    (p) => (candId && (p.id === candId || p.userId === candId)) || (candEmail && String(p.email || '').toLowerCase().trim() === candEmail)
+  );
+  const candIds = new Set(
+    [
+      candId,
+      ...candMatches.map((c) => c.id),
+      ...profMatches.flatMap((p) => [p.id, p.userId])
+    ].filter(Boolean)
+  );
+  const candName = candMatches[0]?.name || profMatches[0]?.name || '';
+  return { candId, candEmail, candIds, candName };
+};
+
+app.get('/api/candidate/offers', async (req, res) => {
+  try {
+    const db = await getDb();
+    const { candId, candEmail, candIds } = await resolveLoggedInCandidateIds(db, req);
+    if (!candId && !candEmail) {
+      return res.status(401).json({ success: false, message: 'Candidate authentication is required.' });
+    }
+    const allOffers = await db.all(
+      'SELECT id, candidateId, offeredJobRole, companyName, salary, currency, benefits, offerReleaseDate, joiningDate, offerLetterRef, candidateAcceptance, offerStatus, finalPlacementStatus, offer_letter_url, offer_letter_name, accepted_at, declined_at, remarks, createdAt, updatedAt FROM placement_offers ORDER BY createdAt DESC LIMIT 100'
+    ).catch(() => []);
+    const offers = (allOffers || []).filter((o) => o.candidateId && candIds.has(o.candidateId));
+    res.json({ success: true, offers });
+  } catch (err) {
+    console.error('Candidate offers load error:', err);
+    res.status(500).json({ success: false, message: 'Failed to load candidate offers.' });
+  }
+});
+
+app.post('/api/candidate/offers/:offerId/respond', async (req, res) => {
+  try {
+    const db = await getDb();
+    const { candId, candEmail, candIds, candName } = await resolveLoggedInCandidateIds(db, req);
+    if (!candId && !candEmail) {
+      return res.status(401).json({ success: false, message: 'Candidate authentication is required.' });
+    }
+    const { offerId } = req.params;
+    const { action, reason = '' } = req.body || {};
+    if (!['accept', 'decline'].includes(action)) {
+      return res.status(400).json({ success: false, message: 'Action must be accept or decline.' });
+    }
+
+    const offer = await db.get('SELECT * FROM placement_offers WHERE id = ?', [offerId]);
+    if (!offer) {
+      return res.status(404).json({ success: false, message: 'Offer not found.' });
+    }
+    if (!candIds.has(offer.candidateId)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: You can only respond to your own offers.' });
+    }
+    if (offer.offerStatus === 'Joined') {
+      return res.status(400).json({ success: false, message: 'Joined placement cannot be modified.' });
+    }
+
+    const now = new Date().toISOString();
+    const isAccepted = action === 'accept';
+    const nextStatus = isAccepted ? 'Accepted' : 'Declined';
+    const nextPipelineStage = isAccepted ? 'Offer Accepted' : 'Offer Declined';
+    const cleanReason = String(reason || '').trim();
+
+    await db.run(
+      `UPDATE placement_offers SET
+        candidateAcceptance = ?,
+        offerStatus = ?,
+        finalPlacementStatus = ?,
+        accepted_at = COALESCE(?, accepted_at),
+        declined_at = COALESCE(?, declined_at),
+        remarks = CASE WHEN ? != '' THEN ? ELSE remarks END,
+        updatedAt = ?
+       WHERE id = ?`,
+      [
+        nextStatus,
+        nextStatus,
+        nextPipelineStage,
+        isAccepted ? now : null,
+        !isAccepted ? now : null,
+        cleanReason,
+        cleanReason,
+        now,
+        offer.id
+      ]
+    );
+
+    await db.run(
+      `UPDATE recruitment_pipeline_records SET
+        placement_status = ?,
+        pipelineStage = ?,
+        finalPlacementStatus = ?,
+        updatedAt = ?
+       WHERE candidateId = ?`,
+      [nextStatus, nextPipelineStage, nextPipelineStage, now, offer.candidateId]
+    ).catch(() => { });
+
+    const logId = `PSL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO placement_stage_logs (id, candidateId, stage, status, remarks, actorId, actorName, actorRole, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        logId,
+        offer.candidateId,
+        'Placement & Offers',
+        nextStatus,
+        cleanReason || `Candidate ${nextStatus.toLowerCase()} the offer via Candidate Portal.`,
+        candId || offer.candidateId,
+        candName || 'Candidate',
+        'Candidate',
+        now
+      ]
+    ).catch(() => { });
+
+    const notifId = `NOTIF-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO recruitment_notifications (id, candidateId, targetRole, title, message, type, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        notifId,
+        offer.candidateId,
+        'Placement Coordinator',
+        `Offer ${nextStatus} by Candidate`,
+        `${candName || offer.candidateId} ${nextStatus.toLowerCase()} the offer from ${offer.companyName} (${offer.offeredJobRole}).`,
+        isAccepted ? 'success' : 'warning',
+        now
+      ]
+    ).catch(() => { });
+
+    const updatedOffer = await db.get(
+      'SELECT id, candidateId, offeredJobRole, companyName, salary, currency, benefits, offerReleaseDate, joiningDate, offerLetterRef, candidateAcceptance, offerStatus, finalPlacementStatus, offer_letter_url, offer_letter_name, accepted_at, declined_at, remarks, createdAt, updatedAt FROM placement_offers WHERE id = ?',
+      [offer.id]
+    );
+    res.json({
+      success: true,
+      message: isAccepted ? 'Offer accepted successfully! Our placement team will coordinate onboarding.' : 'Offer declined.',
+      offer: updatedOffer
+    });
+  } catch (err) {
+    console.error('Candidate offer respond error:', err);
+    res.status(500).json({ success: false, message: 'Failed to process offer response.' });
   }
 });
 

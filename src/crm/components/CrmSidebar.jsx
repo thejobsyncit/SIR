@@ -232,7 +232,7 @@ export const CrmSidebar = ({ collapsed, setCollapsed }) => {
   const placementMenuItems = [
     { id: 'plc-overview', label: 'Placement Dashboard', icon: LayoutDashboard },
     { id: 'plc-review', label: 'Candidate Coordination', icon: Users },
-    { id: 'plc-interviews', label: 'Interview Scheduling', icon: Calendar },
+    { id: 'plc-interviews', label: 'Company Interview', icon: Calendar },
     { id: 'plc-submissions', label: 'Results & Follow-up', icon: FileCheck },
     { id: 'plc-offers', label: 'Placement & Offers', icon: Award },
     { id: 'plc-notifications', label: 'Alerts & Activity', icon: Bell },

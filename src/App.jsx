@@ -8,6 +8,7 @@ import { ResumeBuilderModal } from './components/ResumeBuilderModal';
 import { AIChatbotDrawer } from './components/AIChatbotDrawer';
 import { FloatingWhatsApp } from './components/FloatingWhatsApp';
 import { CookieConsent } from './components/CookieConsent';
+import { EducationEnquiryModal } from './components/EducationEnquiryModal';
 
 import { Home } from './pages/Home';
 import { AboutUs } from './pages/AboutUs';

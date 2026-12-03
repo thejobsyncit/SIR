@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { UnifiedAuth } from '../components/UnifiedAuth';
 import { JOBS_LIST } from '../data/mockData';
@@ -115,7 +115,19 @@ export const CandidatePortal = () => {
   const { user, updateUserProfile, applications, savedJobs, toggleSaveJob, applyForJob, postedJobs, deleteApplication, withdrawApplication, respondToOffer, setActiveModal, navigateTo, logout, darkMode, toggleDarkMode } = useApp();
 
   // Navigation tab state: 'dashboard' | 'profile' | 'resume' | 'saved-jobs' | 'applications' | 'application-status' | 'interviews' | 'offers' | 'visa-verification' | 'documents' | 'settings'
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTabState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('sir_candidate_portal_tab');
+      if (saved) return saved;
+    } catch (_) {}
+    return 'dashboard';
+  });
+  const setActiveTab = useCallback((tab) => {
+    setActiveTabState(tab);
+    try {
+      sessionStorage.setItem('sir_candidate_portal_tab', tab);
+    } catch (_) {}
+  }, []);
   const [visaVerificationSubTab, setVisaVerificationSubTab] = useState('visa'); // 'visa' | 'verification'
   const [selectedVisaDestCountry, setSelectedVisaDestCountry] = useState('UAE');
   const [verificationSummary, setVerificationSummary] = useState(null);
@@ -138,7 +150,17 @@ export const CandidatePortal = () => {
           return;
         }
         if (active) {
-          setVerificationSummary(data.summary || null);
+          const nextSummary = data.summary || null;
+          setVerificationSummary((prev) => {
+            const prevIds = new Set((prev?.offers || []).map((o) => o.id));
+            const newlyReleased = (nextSummary?.offers || []).find(
+              (o) => !prevIds.has(o.id) && (o.offerStatus === 'Offer Released' || o.candidateAcceptance === 'Pending')
+            );
+            if (prev && newlyReleased) {
+              setOfferSuccessNotice(`🎉 New Job Offer Released: ${newlyReleased.offeredJobRole} at ${newlyReleased.companyName}!`);
+            }
+            return nextSummary;
+          });
         }
       } catch (err) {
         console.error('[Portal Verification Fetch Error]', err);
@@ -151,17 +173,20 @@ export const CandidatePortal = () => {
       if (document.visibilityState === 'visible') loadVerification(true);
     };
     const onStorage = (e) => {
-      if (e.key === 'sir_interview_queue_updated_at') loadVerification(true);
+      if (e.key === 'sir_interview_queue_updated_at' || e.key === 'sir_offer_sync_ping') loadVerification(true);
     };
+    const onSyncEvent = () => loadVerification(true);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('sir-verification-sync', onSyncEvent);
     const pollTimer = setInterval(() => loadVerification(true), 12000);
     return () => {
       active = false;
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('sir-verification-sync', onSyncEvent);
       clearInterval(pollTimer);
     };
   }, [user?.id, user?.email, activeTab, selectedVisaDestCountry]);
@@ -513,8 +538,36 @@ export const CandidatePortal = () => {
         }
       ] : []);
 
-  // Active Offer / Admission Letter resolution
+  const mapPlacementOffer = (o) => {
+    const oStatus = o.offerStatus || 'Offer Released';
+    return {
+      rawId: o.id,
+      offerId: o.offerLetterRef || o.id,
+      offerType: 'job_offer',
+      targetEntity: o.companyName || 'Revival Partner Corporation',
+      targetRole: o.offeredJobRole || 'Appointed Specialist',
+      targetComp: `${o.currency || 'AED'} ${o.salary || 'Market Standard'}`,
+      targetDate: o.joiningDate || 'Immediate / 30 Days Notice',
+      targetLocation: 'UAE / International',
+      termsAndConditions: o.remarks || o.benefits || 'Standard executive placement & visa processing terms apply.',
+      issuedAt: o.offerReleaseDate || o.createdAt || new Date().toISOString(),
+      respondedAt: o.accepted_at || o.declined_at || '',
+      status: oStatus,
+      acceptanceStatus:
+        oStatus === 'Joined' ? 'Joined' :
+        (oStatus === 'Accepted' || o.candidateAcceptance === 'Accepted') ? 'Accepted by Candidate' :
+        (oStatus === 'Declined' || o.candidateAcceptance === 'Declined') ? 'Declined by Candidate' :
+        'Pending Candidate Review',
+      letterUrl: o.offer_letter_url || '',
+      letterName: o.offer_letter_name || ''
+    };
+  };
+
+  const candidateOffers = (verificationSummary?.offers || []).map(mapPlacementOffer);
+
+  // Active Offer Letter resolution
   const candidateOffer = (() => {
+    if (candidateOffers.length > 0) return candidateOffers[0];
     if (user?.offerDetails) {
       try {
         const parsed = typeof user.offerDetails === 'string' ? JSON.parse(user.offerDetails) : user.offerDetails;
@@ -548,20 +601,61 @@ export const CandidatePortal = () => {
     return null;
   })();
 
-  const handleCandidateOfferAction = async (action, reason = '') => {
+  const handleCandidateOfferAction = async (action, reason = '', offerObj = candidateOffer) => {
     setIsRespondingOffer(true);
-    const targetId = user?.candidateId || user?.id || (candidateApplications[0]?.candidateId);
-    if (respondToOffer) {
-      const res = await respondToOffer(targetId, action, reason);
-      if (res.success) {
-        setOfferSuccessNotice(action === 'accept' ? '🎉 Congratulations! You have formally accepted the offer. Our placement advisor will coordinate the next onboarding steps.' : 'Offer declined.');
-        setTimeout(() => setOfferSuccessNotice(''), 7000);
-        setViewOfferModalOpen(false);
-      } else {
-        alert(res.message);
+    try {
+      if (offerObj?.rawId) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (user?.id) headers['x-candidate-id'] = user.id;
+        if (user?.email) headers['x-candidate-email'] = user.email;
+        const res = await fetch(`/api/candidate/offers/${encodeURIComponent(offerObj.rawId)}/respond`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action, reason })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          if (data.offer) {
+            setVerificationSummary((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    offers: (prev.offers || []).map((o) => (o.id === data.offer.id ? data.offer : o))
+                  }
+                : prev
+            );
+          }
+          setOfferSuccessNotice(
+            action === 'accept'
+              ? '🎉 Congratulations! You have formally accepted the offer. Our placement advisor will coordinate the next onboarding steps.'
+              : 'Offer declined.'
+          );
+          setTimeout(() => setOfferSuccessNotice(''), 7000);
+          setViewOfferModalOpen(false);
+          try {
+            localStorage.setItem('sir_offer_sync_ping', String(Date.now()));
+          } catch (_) {}
+          window.dispatchEvent(new Event('sir-verification-sync'));
+          return;
+        }
+        alert(data.message || 'Failed to update offer status.');
+        return;
       }
+
+      const targetId = user?.candidateId || user?.id || (candidateApplications[0]?.candidateId);
+      if (respondToOffer) {
+        const res = await respondToOffer(targetId, action, reason);
+        if (res.success) {
+          setOfferSuccessNotice(action === 'accept' ? '🎉 Congratulations! You have formally accepted the offer. Our placement advisor will coordinate the next onboarding steps.' : 'Offer declined.');
+          setTimeout(() => setOfferSuccessNotice(''), 7000);
+          setViewOfferModalOpen(false);
+        } else {
+          alert(res.message);
+        }
+      }
+    } finally {
+      setIsRespondingOffer(false);
     }
-    setIsRespondingOffer(false);
   };
 
   // Selected application for Application Status tab
@@ -1100,7 +1194,7 @@ export const CandidatePortal = () => {
     { id: 'applications', label: 'My Applications', icon: Send, badge: candidateApplications.length },
     { id: 'application-status', label: 'Application Status', icon: Clock },
     { id: 'interviews', label: 'Interview Schedule', icon: Calendar, badge: candidateApplications.filter(a => a.status === 'Interview Scheduled').length },
-    { id: 'offers', label: 'Offers & Admissions', icon: Award, badge: candidateOffer ? 1 : 0 },
+    { id: 'offers', label: 'Job Offers', icon: Award, badge: candidateOffers.length || (candidateOffer ? 1 : 0) },
     { id: 'visa-verification', label: 'Visa & Verification', icon: ShieldCheck, badge: documents.filter(d => d.verificationStatus === 'Verified').length > 0 ? `${documents.filter(d => d.verificationStatus === 'Verified').length} Verified` : null },
     { id: 'settings', label: 'Account Settings', icon: Settings }
   ];
@@ -1501,7 +1595,7 @@ export const CandidatePortal = () => {
                 </div>
               )}
 
-              {/* CELEBRATORY OFFICIAL OFFER / ADMISSION LETTER HERO CARD */}
+              {/* CELEBRATORY OFFICIAL OFFER LETTER HERO CARD */}
               {candidateOffer && (
                 <div className="bg-gradient-to-r from-amber-500/15 via-gold-500/10 to-emerald-500/10 border-2 border-gold-500/60 rounded-3xl p-6 sm:p-7 shadow-luxury space-y-4 animate-in fade-in">
                   <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 pb-3 border-b border-gold-500/30">
@@ -1512,7 +1606,7 @@ export const CandidatePortal = () => {
                       <div>
                         <span className="text-[10px] uppercase tracking-widest font-extrabold text-gold-600 dark:text-gold-400 flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5" />
-                          {candidateOffer.offerType === 'college_admission' ? 'University Admission Letter Approved' : 'Formal Employment Offer Released'}
+                          Formal Employment Offer Released
                         </span>
                         <h3 className="font-serif text-xl sm:text-2xl font-bold text-navy-950 dark:text-white">
                           Congratulations, {user?.name || 'Candidate'}!
@@ -1534,19 +1628,19 @@ export const CandidatePortal = () => {
                   {/* Key Details Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div className="p-3 bg-white/70 dark:bg-navy-900/70 rounded-xl border border-gold-500/20">
-                      <span className="text-[10px] text-slate-500 font-bold uppercase">{candidateOffer.offerType === 'college_admission' ? 'Institution' : 'Organization'}</span>
+                      <span className="text-[10px] text-slate-500 font-bold uppercase">Organization</span>
                       <p className="font-bold text-navy-950 dark:text-white mt-0.5">{candidateOffer.targetEntity}</p>
                     </div>
                     <div className="p-3 bg-white/70 dark:bg-navy-900/70 rounded-xl border border-gold-500/20">
-                      <span className="text-[10px] text-slate-500 font-bold uppercase">{candidateOffer.offerType === 'college_admission' ? 'Program' : 'Appointed Role'}</span>
+                      <span className="text-[10px] text-slate-500 font-bold uppercase">Appointed Role</span>
                       <p className="font-bold text-navy-950 dark:text-white mt-0.5">{candidateOffer.targetRole}</p>
                     </div>
                     <div className="p-3 bg-white/70 dark:bg-navy-900/70 rounded-xl border border-gold-500/20">
-                      <span className="text-[10px] text-slate-500 font-bold uppercase">{candidateOffer.offerType === 'college_admission' ? 'Fee Structure' : 'Compensation Package'}</span>
+                      <span className="text-[10px] text-slate-500 font-bold uppercase">Compensation Package</span>
                       <p className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">{candidateOffer.targetComp}</p>
                     </div>
                     <div className="p-3 bg-white/70 dark:bg-navy-900/70 rounded-xl border border-gold-500/20">
-                      <span className="text-[10px] text-slate-500 font-bold uppercase">{candidateOffer.offerType === 'college_admission' ? 'Commencement' : 'Joining Date'}</span>
+                      <span className="text-[10px] text-slate-500 font-bold uppercase">Joining Date</span>
                       <p className="font-bold text-navy-950 dark:text-white mt-0.5">{candidateOffer.targetDate}</p>
                     </div>
                   </div>
@@ -2633,7 +2727,7 @@ export const CandidatePortal = () => {
                         </div>
                         <div>
                           <h5 className="font-serif font-bold text-sm text-navy-950 dark:text-white flex items-center gap-2">
-                            <span>🎉 Official {candidateOffer.offerType === 'college_admission' ? 'Admission' : 'Offer'} Letter Released!</span>
+                            <span>🎉 Official Offer Letter Released!</span>
                             <span className="text-[10px] bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-extrabold px-2 py-0.5 rounded-full border border-emerald-500/30">
                               {candidateOffer.acceptanceStatus || 'Action Required'}
                             </span>
@@ -2850,7 +2944,7 @@ export const CandidatePortal = () => {
           )}
 
           {/* ========================================================== */}
-          {/* TAB: OFFERS & ADMISSIONS PAGE */}
+          {/* TAB: JOB OFFERS PAGE */}
           {/* ========================================================== */}
           {activeTab === 'offers' && (
             <div className="space-y-6 text-left animate-in fade-in">
@@ -2859,10 +2953,10 @@ export const CandidatePortal = () => {
                   <div>
                     <h2 className="font-serif text-2xl font-bold text-navy-950 dark:text-white flex items-center gap-2">
                       <Award className="w-6 h-6 text-gold-500" />
-                      Offers & University Admissions
+                      Job Offers
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Official letters of employment, executive appointment contracts, and higher-education admission notifications.
+                      Official letters of employment and executive appointment contracts.
                     </p>
                   </div>
                   {candidateOffer && (
@@ -2884,10 +2978,10 @@ export const CandidatePortal = () => {
                     <Award className="w-8 h-8" />
                   </div>
                   <h3 className="font-serif text-xl font-bold text-navy-950 dark:text-white">
-                    No Active Offers or Admissions Yet
+                    No Active Job Offers Yet
                   </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                    Once your verification and panel interviews are completed, the hiring committee or admissions board will release your formal letter and financial terms directly into this portal.
+                    Once your verification and panel interviews are completed, the hiring committee will release your formal employment offer and compensation terms directly into this portal.
                   </p>
                   <button
                     onClick={() => setActiveTab('interviews')}
@@ -2928,7 +3022,7 @@ export const CandidatePortal = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
                       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1">
                         <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
-                          {candidateOffer.offerType === 'college_admission' ? 'Annual Tuition Fee' : 'Total Compensation (CTC)'}
+                          Total Compensation (CTC)
                         </span>
                         <p className="font-serif text-lg font-bold text-emerald-600 dark:text-emerald-400">
                           {candidateOffer.targetComp}
@@ -2938,7 +3032,7 @@ export const CandidatePortal = () => {
 
                       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1">
                         <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
-                          {candidateOffer.offerType === 'college_admission' ? 'Intake Term' : 'Joining / Start Date'}
+                          Joining / Start Date
                         </span>
                         <p className="font-serif text-lg font-bold text-navy-950 dark:text-white">
                           {candidateOffer.targetDate}
@@ -2979,19 +3073,46 @@ export const CandidatePortal = () => {
                     </div>
 
                     {/* Action Confirmation Banner */}
+                    {offerSuccessNotice && (
+                      <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between gap-3">
+                        <span>{offerSuccessNotice}</span>
+                        <button type="button" onClick={() => setOfferSuccessNotice('')} className="underline cursor-pointer shrink-0">Dismiss</button>
+                      </div>
+                    )}
                     <div className="pt-2 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                       <div className="text-xs text-slate-500">
-                        {candidateOffer.acceptanceStatus?.includes('Accepted') || candidateOffer.status === 'Accepted' ? (
+                        {candidateOffer.status === 'Joined' ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4" />
+                            Placement Joined &amp; Completed. Welcome aboard!
+                          </span>
+                        ) : candidateOffer.acceptanceStatus?.includes('Accepted') || candidateOffer.status === 'Accepted' ? (
                           <span className="text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4" />
                             Offer Accepted on {new Date(candidateOffer.respondedAt || Date.now()).toLocaleDateString('en-GB')}. Your placement officer is processing onboarding.
+                          </span>
+                        ) : candidateOffer.acceptanceStatus?.includes('Declined') || candidateOffer.status === 'Declined' ? (
+                          <span className="text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1.5">
+                            Offer Declined{candidateOffer.respondedAt ? ` on ${new Date(candidateOffer.respondedAt).toLocaleDateString('en-GB')}` : ''}.
                           </span>
                         ) : (
                           <span>Please review the terms above and confirm your decision. An onboarding advisor will reach out upon acceptance.</span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-3 w-full sm:w-auto">
+                      <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                        {candidateOffer.letterUrl && (
+                          <a
+                            href={candidateOffer.letterUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={candidateOffer.letterName || 'offer-letter.pdf'}
+                            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl border border-gold-400/60 bg-gold-500/10 hover:bg-gold-500/20 text-gold-700 dark:text-gold-300 font-bold text-xs transition flex items-center justify-center gap-1.5"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>{candidateOffer.letterName || 'Download Offer Letter'}</span>
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() => setViewOfferModalOpen(true)}
@@ -3001,12 +3122,12 @@ export const CandidatePortal = () => {
                           <span>View Full Document</span>
                         </button>
 
-                        {!(candidateOffer.acceptanceStatus?.includes('Accepted') || candidateOffer.status === 'Accepted') && (
+                        {!['Accepted', 'Declined', 'Joined'].includes(candidateOffer.status) && !candidateOffer.acceptanceStatus?.includes('Accepted') && !candidateOffer.acceptanceStatus?.includes('Declined') && (
                           <>
                             <button
                               type="button"
                               disabled={isRespondingOffer}
-                              onClick={() => handleCandidateOfferAction('accept')}
+                              onClick={() => handleCandidateOfferAction('accept', '', candidateOffer)}
                               className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
                               <Check className="w-4 h-4" />
@@ -3017,7 +3138,7 @@ export const CandidatePortal = () => {
                               disabled={isRespondingOffer}
                               onClick={() => {
                                 const reason = prompt('Please share the reason for declining this offer (optional):');
-                                if (reason !== null) handleCandidateOfferAction('decline', reason);
+                                if (reason !== null) handleCandidateOfferAction('decline', reason, candidateOffer);
                               }}
                               className="px-4 py-2.5 rounded-xl border border-rose-300 dark:border-rose-900 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-bold text-xs transition cursor-pointer"
                             >
@@ -3028,6 +3149,74 @@ export const CandidatePortal = () => {
                       </div>
                     </div>
                   </div>
+
+                  {candidateOffers.length > 1 && (
+                    <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-6 space-y-4">
+                      <h4 className="font-serif text-lg font-bold text-navy-950 dark:text-white">
+                        All Job Offers ({candidateOffers.length})
+                      </h4>
+                      <div className="space-y-3">
+                        {candidateOffers.map((o) => (
+                          <div key={o.rawId || o.offerId} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-1 text-xs">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-sm text-navy-950 dark:text-white">{o.targetRole}</span>
+                                <span className="text-slate-500">at <strong className="text-slate-800 dark:text-slate-200">{o.targetEntity}</strong></span>
+                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  o.status === 'Joined' || o.status === 'Accepted'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                    : o.status === 'Declined'
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                      : 'bg-gold-500/15 text-gold-700 dark:text-gold-300 border-gold-500/30'
+                                }`}>
+                                  {o.status}
+                                </span>
+                              </div>
+                              <p className="text-slate-500">
+                                Salary: <strong className="text-emerald-600 dark:text-emerald-400">{o.targetComp}</strong> • Joining: <strong>{o.targetDate}</strong>
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {o.letterUrl && (
+                                <a
+                                  href={o.letterUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  download={o.letterName || 'offer-letter.pdf'}
+                                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-navy-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-navy-800 inline-flex items-center gap-1"
+                                >
+                                  <Download className="w-3.5 h-3.5" /> Letter
+                                </a>
+                              )}
+                              {!['Accepted', 'Declined', 'Joined'].includes(o.status) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isRespondingOffer}
+                                    onClick={() => handleCandidateOfferAction('accept', '', o)}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Accept
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isRespondingOffer}
+                                    onClick={() => {
+                                      const reason = prompt('Please share the reason for declining this offer (optional):');
+                                      if (reason !== null) handleCandidateOfferAction('decline', reason, o);
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl border border-rose-300 text-rose-600 text-xs font-bold cursor-pointer"
+                                  >
+                                    Decline
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -4211,9 +4400,7 @@ export const CandidatePortal = () => {
               {/* Document Subject Banner */}
               <div className="p-3 bg-gradient-to-r from-amber-500/15 to-emerald-500/15 rounded-xl border border-gold-500/30 text-center">
                 <span className="font-serif font-black text-xs sm:text-sm tracking-wide text-navy-950 dark:text-white uppercase">
-                  {candidateOffer.offerType === 'college_admission'
-                    ? 'Official Letter of Academic Admission'
-                    : 'Formal Letter of Employment Offer & Appointment'}
+                  Formal Letter of Employment Offer & Appointment
                 </span>
               </div>
 
@@ -4238,19 +4425,19 @@ export const CandidatePortal = () => {
                 <table className="w-full border-collapse">
                   <tbody>
                     <tr className="border-b border-slate-100 dark:border-navy-800 bg-slate-50/70 dark:bg-navy-950/70">
-                      <td className="p-3 font-bold text-slate-500 w-1/3">{candidateOffer.offerType === 'college_admission' ? 'University / Institution:' : 'Hiring Organization:'}</td>
+                      <td className="p-3 font-bold text-slate-500 w-1/3">Hiring Organization:</td>
                       <td className="p-3 font-extrabold text-slate-950 dark:text-white">{candidateOffer.targetEntity}</td>
                     </tr>
                     <tr className="border-b border-slate-100 dark:border-navy-800">
-                      <td className="p-3 font-bold text-slate-500">{candidateOffer.offerType === 'college_admission' ? 'Admitted Degree Program:' : 'Position / Title:'}</td>
+                      <td className="p-3 font-bold text-slate-500">Position / Title:</td>
                       <td className="p-3 font-extrabold text-navy-950 dark:text-white">{candidateOffer.targetRole}</td>
                     </tr>
                     <tr className="border-b border-slate-100 dark:border-navy-800 bg-slate-50/70 dark:bg-navy-950/70">
-                      <td className="p-3 font-bold text-slate-500">{candidateOffer.offerType === 'college_admission' ? 'Tuition Fee Structure:' : 'Total Remuneration (CTC):'}</td>
+                      <td className="p-3 font-bold text-slate-500">Total Remuneration (CTC):</td>
                       <td className="p-3 font-extrabold text-emerald-600 dark:text-emerald-400">{candidateOffer.targetComp}</td>
                     </tr>
                     <tr className="border-b border-slate-100 dark:border-navy-800">
-                      <td className="p-3 font-bold text-slate-500">{candidateOffer.offerType === 'college_admission' ? 'Academic Commencement:' : 'Target Joining Date:'}</td>
+                      <td className="p-3 font-bold text-slate-500">Target Joining Date:</td>
                       <td className="p-3 font-bold text-slate-900 dark:text-white">{candidateOffer.targetDate}</td>
                     </tr>
                     <tr>

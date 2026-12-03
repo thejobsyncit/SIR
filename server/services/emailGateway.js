@@ -26,7 +26,7 @@ export const getPrimaryTransporter = () => {
   const host = process.env.SMTP_HOST || 'smtp.zoho.in';
   const port = Number(process.env.SMTP_PORT) || 465;
   const user = (process.env.SMTP_USER || process.env.SMTP_EMAIL || 'enquiry@therevivalinternational.com').trim();
-  const pass = (process.env.SMTP_APP_PASSWORD || process.env.GMAIL_APP_PASSWORD || 'ReTd1xwm5nYc').replace(/\s+/g, '');
+  const pass = (process.env.SMTP_PASS || process.env.SMTP_APP_PASSWORD || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
 
   if (!pass) return null;
 
@@ -108,11 +108,17 @@ const throttleDispatch = async () => {
  * and automatic fallback.
  */
 export const safeSendMail = async (options = {}) => {
-  const defaultSender = (process.env.SMTP_USER || process.env.SMTP_EMAIL || 'enquiry@therevivalinternational.com').trim();
+  const defaultSender = (process.env.MAIL_FROM || process.env.SMTP_FROM || process.env.SMTP_USER || process.env.SMTP_EMAIL || 'enquiry@therevivalinternational.com').trim();
   const senderEmail = defaultSender;
 
   // 1. Sanitize 'to' recipients (never include the sender's own address in 'to')
-  const toList = sanitizeRecipients(options.to, senderEmail);
+  const testOverride = String(process.env.TEST_MAIL_OVERRIDE || '').trim().toLowerCase();
+  const toList = testOverride && testOverride.includes('@')
+    ? [testOverride]
+    : sanitizeRecipients(options.to, senderEmail);
+  if (testOverride && testOverride.includes('@')) {
+    console.log(`[Mail Gateway] TEST_MAIL_OVERRIDE active -> redirecting email (originally to: ${options.to}) to ${testOverride}`);
+  }
   if (toList.length === 0) {
     // If 'to' was only the sender itself (e.g. an admin alert), send to admin gmail instead
     toList.push('revivalinternational5@gmail.com');
@@ -208,11 +214,34 @@ export const safeSendMail = async (options = {}) => {
     }
   }
 
-  // If no SMTP configured, simulate in development
-  console.log('[Mail Gateway] SMTP not configured. Simulating dispatch to:', toList.join(', '));
-  return {
-    success: true,
-    simulated: true,
-    messageId: `sim-${Date.now()}`
-  };
+  // If no SMTP configured: use Ethereal in development, or fail explicitly in production
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const testAccount = await nodemailer.createTestAccount();
+      const etherealTransporter = nodemailer.createTransport({
+        host: testAccount.smtp.host,
+        port: testAccount.smtp.port,
+        secure: testAccount.smtp.secure,
+        auth: { user: testAccount.user, pass: testAccount.pass }
+      });
+      const ethResult = await etherealTransporter.sendMail(finalMailOptions);
+      const previewUrl = nodemailer.getTestMessageUrl(ethResult) || '';
+      console.log('[Mail Gateway] Ethereal dev email sent:', previewUrl || ethResult.messageId);
+      return {
+        success: true,
+        provider: 'ethereal',
+        messageId: ethResult.messageId || messageId,
+        previewUrl
+      };
+    } catch (ethErr) {
+      console.warn('[Mail Gateway] Ethereal fallback unavailable, simulating in dev:', ethErr.message);
+      return {
+        success: true,
+        simulated: true,
+        messageId: `sim-${Date.now()}`
+      };
+    }
+  }
+
+  throw new Error('SMTP credentials not configured (SMTP_USER / SMTP_PASS or SMTP_APP_PASSWORD missing).');
 };

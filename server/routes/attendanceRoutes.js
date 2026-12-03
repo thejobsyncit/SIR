@@ -1027,25 +1027,35 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       ];
 
       let targetEmp = null;
+      const normalizedTargetRole = String(targetRole || '').trim();
+      const hasValidTargetRole = normalizedTargetRole && allowedRoles.some((r) => r.toLowerCase() === normalizedTargetRole.toLowerCase());
+
       if (targetEmail) {
-        targetEmp = await db.get(
+        const byEmail = await db.get(
           `SELECT * FROM employees WHERE LOWER(email) = ? AND LOWER(COALESCE(status, 'Active')) != 'inactive' LIMIT 1`,
           [String(targetEmail).toLowerCase().trim()]
         );
+        if (byEmail && (!hasValidTargetRole || String(byEmail.role || '').trim().toLowerCase() === normalizedTargetRole.toLowerCase())) {
+          targetEmp = byEmail;
+        }
       }
       if (!targetEmp && employeeId) {
-        targetEmp = await db.get(
+        const byId = await db.get(
           `SELECT * FROM employees WHERE (employeeId = ? OR id = ?) AND LOWER(COALESCE(status, 'Active')) != 'inactive' LIMIT 1`,
           [employeeId, employeeId]
         );
+        if (byId && (!hasValidTargetRole || String(byId.role || '').trim().toLowerCase() === normalizedTargetRole.toLowerCase())) {
+          targetEmp = byId;
+        }
       }
-      if (!targetEmp && targetRole && allowedRoles.includes(targetRole)) {
+      if (!targetEmp && hasValidTargetRole) {
+        const canonicalRole = allowedRoles.find((r) => r.toLowerCase() === normalizedTargetRole.toLowerCase()) || normalizedTargetRole;
         targetEmp = await db.get(
           `SELECT * FROM employees
-           WHERE role = ? AND LOWER(COALESCE(status, 'Active')) != 'inactive'
+           WHERE LOWER(TRIM(role)) = LOWER(TRIM(?)) AND LOWER(COALESCE(status, 'Active')) != 'inactive'
            ORDER BY CASE WHEN employeeId = 'REV-EMP-003' THEN 0 WHEN employeeId = 'REV-EMP-006' THEN 1 ELSE 2 END, id ASC
            LIMIT 1`,
-          [targetRole]
+          [canonicalRole]
         );
       }
 

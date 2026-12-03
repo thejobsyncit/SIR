@@ -230,6 +230,38 @@ const ensureTables = async (db) => {
       actorRole TEXT,
       createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS placement_email_logs (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      candidateName TEXT,
+      companyName TEXT,
+      to_email TEXT NOT NULL,
+      subject TEXT,
+      status TEXT NOT NULL,
+      error TEXT,
+      sent_at TEXT,
+      sent_by TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS company_interviews (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      companyName TEXT,
+      jobTitle TEXT,
+      interviewDate TEXT,
+      interviewTime TEXT,
+      interviewMode TEXT DEFAULT 'Online',
+      meetingLink TEXT,
+      venue TEXT,
+      companyContact TEXT,
+      notes TEXT,
+      status TEXT DEFAULT 'Scheduled',
+      createdBy TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   const pipelineAlterCols = [
@@ -295,6 +327,102 @@ const ensureTables = async (db) => {
     } catch (_) {
       // Column already exists
     }
+  }
+
+  // Idempotent migration: map existing sent-candidate interview_rounds into single-stage company_interviews without touching interview_rounds
+  try {
+    const [existingCompInts, sentPipes, existingRounds] = await Promise.all([
+      db.all('SELECT candidateId FROM company_interviews').catch(() => []),
+      db.all("SELECT candidateId, sent_company_name, companyName, jobTitle, interviewStatus, placement_status FROM recruitment_pipeline_records WHERE (sent_date IS NOT NULL AND sent_date != '') OR (sent_company_name IS NOT NULL AND sent_company_name != '') OR pipelineStage = 'Submitted to Employer'").catch(() => []),
+      db.all('SELECT * FROM interview_rounds ORDER BY roundNumber DESC, updatedAt DESC, createdAt DESC').catch(() => [])
+    ]);
+    const hasCompInt = new Set((existingCompInts || []).map((r) => r.candidateId));
+    const mapOldStatus = (s) => {
+      const raw = String(s || '').trim().toLowerCase();
+      if (raw === 'completed' || raw === 'feedback pending') return 'Completed';
+      if (raw === 'cancelled') return 'Cancelled';
+      if (raw === 'no show' || raw === 'candidate no-show') return 'No Show';
+      return 'Scheduled';
+    };
+    for (const p of sentPipes || []) {
+      if (!p.candidateId || hasCompInt.has(p.candidateId)) continue;
+      const latestRound = (existingRounds || []).find((r) => r.candidateId === p.candidateId && !r.finalRecommendation)
+        || (existingRounds || []).find((r) => r.candidateId === p.candidateId);
+      if (!latestRound) continue;
+      const nowIso = new Date().toISOString();
+      const mappedStatus = mapOldStatus(latestRound.status || p.interviewStatus);
+      const mappedMode = latestRound.interviewMode === 'Offline' ? 'Onsite' : (latestRound.interviewMode || 'Online');
+      await db.run(
+        `INSERT INTO company_interviews (
+          id, candidateId, companyName, jobTitle, interviewDate, interviewTime, interviewMode,
+          meetingLink, venue, companyContact, notes, status, createdBy, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `CI-${p.candidateId}`,
+          p.candidateId,
+          p.sent_company_name || latestRound.companyName || p.companyName || '',
+          latestRound.jobTitle || p.jobTitle || '',
+          latestRound.interviewDate || '',
+          latestRound.interviewTime || '',
+          mappedMode,
+          latestRound.meetingLink || '',
+          latestRound.officeLocation || '',
+          '',
+          latestRound.instructions || '',
+          mappedStatus,
+          'Migration',
+          latestRound.createdAt || nowIso,
+          latestRound.updatedAt || nowIso
+        ]
+      ).catch(() => {});
+      hasCompInt.add(p.candidateId);
+    }
+
+    // One-time idempotent data-consistency migration:
+    // If a candidate already has Result/Offer/Joined status, ensure Company Interview status is 'Completed' (never 'Scheduled')
+    const [allCompInts, allPipeForSync, allOffersForSync] = await Promise.all([
+      db.all('SELECT * FROM company_interviews').catch(() => []),
+      db.all('SELECT candidateId, placement_status, pipelineStage, company_response, interviewStatus FROM recruitment_pipeline_records').catch(() => []),
+      db.all('SELECT candidateId, offerStatus FROM placement_offers').catch(() => [])
+    ]);
+    const offerByCandSync = new Map();
+    for (const o of allOffersForSync || []) {
+      if (o.candidateId && !offerByCandSync.has(o.candidateId)) offerByCandSync.set(o.candidateId, o);
+    }
+    const compIntByCandSync = new Map();
+    for (const ci of allCompInts || []) {
+      if (ci.candidateId && !compIntByCandSync.has(ci.candidateId)) compIntByCandSync.set(ci.candidateId, ci);
+    }
+    const postInterviewStages = new Set(['Selected', 'Rejected', 'On Hold', 'Employer Selected', 'Employer Rejected', 'Employer On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined']);
+    for (const pr of allPipeForSync || []) {
+      const hasOffer = offerByCandSync.has(pr.candidateId);
+      const isPostInterview =
+        hasOffer ||
+        postInterviewStages.has(pr.placement_status) ||
+        postInterviewStages.has(pr.pipelineStage) ||
+        ['Selected', 'Rejected', 'On Hold'].includes(pr.company_response);
+      if (!isPostInterview) continue;
+      const ci = compIntByCandSync.get(pr.candidateId);
+      const ciNeedsSync = ci && ci.status !== 'Completed';
+      const pipeNeedsSync = pr.interviewStatus && pr.interviewStatus !== 'Completed';
+      if (ciNeedsSync || pipeNeedsSync) {
+        const nowIso = new Date().toISOString();
+        const prevStatus = ci?.status || pr.interviewStatus || 'Scheduled';
+        if (ciNeedsSync) {
+          await db.run('UPDATE company_interviews SET status = ?, updatedAt = ? WHERE id = ?', ['Completed', nowIso, ci.id]).catch(() => {});
+        }
+        if (pipeNeedsSync) {
+          await db.run('UPDATE recruitment_pipeline_records SET interviewStatus = ?, updatedAt = ? WHERE candidateId = ?', ['Completed', nowIso, pr.candidateId]).catch(() => {});
+        }
+        await db.run(
+          `INSERT INTO placement_stage_logs (id, candidateId, stage, status, remarks, actorId, actorName, actorRole, createdAt)
+           VALUES (?, ?, 'Company Interview', 'Completed', ?, 'SYSTEM', 'Data Migration', 'System', ?)`,
+          [`PSL-MIG-${pr.candidateId}-${Date.now()}`, pr.candidateId, `Synced inconsistent interview status from "${prevStatus}" to "Completed" to match placement status.`, nowIso]
+        ).catch(() => {});
+      }
+    }
+  } catch (_) {
+    // Non-fatal migration guard
   }
 };
 
@@ -413,6 +541,24 @@ const resolveDefaultPlacementCoordinator = async (db) => {
   return ranked[0];
 };
 
+const CANONICAL_CRM_ROLES = [
+  'Super Admin',
+  'Admin',
+  'HR Lead',
+  'HR Operations',
+  'Recruiter',
+  'Placement Coordinator',
+  'Interviewer'
+];
+
+const normalizeRoleName = (role) => {
+  const raw = String(role || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  const exact = CANONICAL_CRM_ROLES.find((r) => r.toLowerCase() === lower);
+  return exact || raw;
+};
+
 /**
  * Resolve authenticated CRM actor from Bearer token (preferred) or verified employee lookup.
  */
@@ -421,6 +567,7 @@ const resolveWorkflowActor = async (req, db) => {
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const decoded = token ? verifyCrmSessionToken(token) : null;
   const allEmps = await db.all('SELECT * FROM employees').catch(() => []);
+  const headerRole = normalizeRoleName(req.headers['x-crm-role'] || req.query?.role || '');
 
   if (decoded && (decoded.employeeId || decoded.id || decoded.email)) {
     const matched = (allEmps || []).find(
@@ -429,13 +576,20 @@ const resolveWorkflowActor = async (req, db) => {
         (decoded.id && e.id === decoded.id) ||
         (decoded.email && normalizeMatchStr(e.email) === normalizeMatchStr(decoded.email))
     );
+    const tokenRole = normalizeRoleName(decoded.role);
+    const dbRole = normalizeRoleName(matched?.role);
+    const baseRole = tokenRole || dbRole;
+    const isAdminActor = baseRole === 'Super Admin' || baseRole === 'Admin';
+    const effectiveRole = isAdminActor && headerRole && CANONICAL_CRM_ROLES.includes(headerRole)
+      ? headerRole
+      : baseRole;
     if (matched) {
       return {
         id: matched.id,
         employeeId: matched.employeeId || matched.id,
         name: matched.name,
         email: matched.email,
-        role: matched.role,
+        role: effectiveRole,
         verified: true
       };
     }
@@ -444,12 +598,11 @@ const resolveWorkflowActor = async (req, db) => {
       employeeId: decoded.employeeId || decoded.id || '',
       name: decoded.name || decoded.email || 'CRM User',
       email: decoded.email || '',
-      role: decoded.role || '',
+      role: effectiveRole,
       verified: true
     };
   }
 
-  const headerRole = String(req.headers['x-crm-role'] || req.query?.role || '').trim();
   const headerEmpId = String(req.headers['x-crm-employee-id'] || req.query?.employeeId || '').trim();
   const headerUser = String(req.headers['x-crm-user'] || req.query?.employeeName || '').trim();
   const headerEmail = String(req.headers['x-crm-email'] || req.query?.employeeEmail || '').trim();
@@ -461,13 +614,14 @@ const resolveWorkflowActor = async (req, db) => {
         (headerEmail && normalizeMatchStr(e.email) === normalizeMatchStr(headerEmail)) ||
         (headerUser && normalizeMatchStr(e.name) === normalizeMatchStr(headerUser))
     );
-    if (matched && (!headerRole || matched.role === headerRole)) {
+    const matchedRole = normalizeRoleName(matched?.role);
+    if (matched && (!headerRole || matchedRole === headerRole)) {
       return {
         id: matched.id,
         employeeId: matched.employeeId || matched.id,
         name: matched.name,
         email: matched.email,
-        role: matched.role,
+        role: matchedRole,
         verified: false
       };
     }
@@ -661,7 +815,9 @@ const buildEnrichedCandidates = async (db) => {
     stageLogs,
     placementStageLogs,
     interviewerResumeDocs,
-    directInterviews
+    directInterviews,
+    placementEmailLogs,
+    companyInterviewRows
   ] = await Promise.all([
     db.all('SELECT * FROM recruitment_pipeline_records ORDER BY updatedAt DESC').catch(() => []),
     db.all('SELECT * FROM candidates').catch(() => []),
@@ -681,8 +837,17 @@ const buildEnrichedCandidates = async (db) => {
     db.all('SELECT * FROM interviewer_stage_logs ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM placement_stage_logs ORDER BY createdAt DESC').catch(() => []),
     db.all("SELECT id, candidateId, docName, createdAt FROM interviewer_documents WHERE stage = 'Resume' ORDER BY createdAt DESC").catch(() => []),
-    db.all('SELECT * FROM interviews ORDER BY createdAt DESC').catch(() => [])
+    db.all('SELECT * FROM interviews ORDER BY createdAt DESC').catch(() => []),
+    db.all('SELECT id, candidateId, companyName, to_email, status, error, sent_at, sent_by, createdAt FROM placement_email_logs ORDER BY createdAt DESC').catch(() => []),
+    db.all('SELECT * FROM company_interviews ORDER BY updatedAt DESC, createdAt DESC').catch(() => [])
   ]);
+
+  const compIntByCand = new Map();
+  for (const ci of companyInterviewRows || []) {
+    if (ci.candidateId && !compIntByCand.has(ci.candidateId)) {
+      compIntByCand.set(ci.candidateId, ci);
+    }
+  }
 
   const candById = new Map();
   const candByEmail = new Map();
@@ -1066,10 +1231,29 @@ const buildEnrichedCandidates = async (db) => {
           ? 'Selected'
           : '';
 
+    const resolvedEmail =
+      c.email ||
+      p.email ||
+      latestApp.applicantEmail ||
+      candApps.find((a) => a.applicantEmail)?.applicantEmail ||
+      matchedVisaCase?.candidateEmail ||
+      '';
+    const resolvedName =
+      c.name ||
+      p.name ||
+      latestApp.applicantName ||
+      candApps.find((a) => a.applicantName)?.applicantName ||
+      matchedVisaCase?.candidateName ||
+      matchedInterview?.candidateName ||
+      pr.candidateName ||
+      (logsByCand.get(candidateId) || []).find((l) => l.candidateName && l.candidateName !== candidateId)?.candidateName ||
+      resolvedEmail ||
+      candidateId;
+
     enriched.push({
       candidateId,
-      name: c.name || p.name || 'Candidate',
-      email: c.email || p.email || '',
+      name: resolvedName,
+      email: resolvedEmail,
       phone: c.phone || p.phone || latestApp.applicantPhone || candApps.find((a) => a.applicantPhone)?.applicantPhone || matchedVisaCase?.candidatePhone || '',
       nationality: c.nationality || p.nationality || 'India',
       currentResidence: p.currentResidence || c.nationality || 'India',
@@ -1178,18 +1362,31 @@ const buildEnrichedCandidates = async (db) => {
       company_response: pr.company_response || '',
       response_date: pr.response_date || '',
       company_remarks: pr.company_remarks || '',
-      placement_status: pr.placement_status || (
-        (offersByCand.get(candidateId) || [])[0]?.offerStatus === 'Joined' || pr.pipelineStage === 'Joined'
-          ? 'Joined'
-          : (offersByCand.get(candidateId) || [])[0]?.offerStatus ||
-            (pr.company_response || (pr.sent_date ? 'Sent to Company' : 'New'))
-      ),
+      placement_status: (() => {
+        const latestOfferObj = (offersByCand.get(candidateId) || [])[0] || null;
+        const compIntObj = compIntByCand.get(candidateId) || null;
+        const latestRoundObj = (roundsByCand.get(candidateId) || []).slice(-1)[0] || null;
+        const hasSentToComp = Boolean(pr.sent_date || pr.sent_company_name || pr.pipelineStage === 'Submitted to Employer');
+        if (latestOfferObj?.offerStatus === 'Joined' || pr.pipelineStage === 'Joined' || pr.placement_status === 'Joined' || Boolean(latestOfferObj?.joiningConfirmedAt)) return 'Joined';
+        if (latestOfferObj?.offerStatus === 'Accepted' || pr.pipelineStage === 'Offer Accepted' || pr.placement_status === 'Accepted' || pr.placement_status === 'Offer Accepted') return 'Offer Accepted';
+        if (latestOfferObj?.offerStatus === 'Declined' || pr.pipelineStage === 'Offer Declined' || pr.placement_status === 'Declined' || pr.placement_status === 'Offer Declined') return 'Offer Declined';
+        if (Boolean(latestOfferObj) || pr.pipelineStage === 'Offer Released' || pr.placement_status === 'Offer Released') return 'Offer Released';
+        if (pr.company_response === 'Selected' || pr.pipelineStage === 'Employer Selected' || pr.placement_status === 'Selected') return 'Selected';
+        if (pr.company_response === 'Rejected' || pr.pipelineStage === 'Employer Rejected' || pr.placement_status === 'Rejected') return 'Rejected';
+        if (pr.company_response === 'On Hold' || pr.pipelineStage === 'Employer On Hold' || pr.placement_status === 'On Hold') return 'On Hold';
+        if (hasSentToComp && (compIntObj?.status === 'Completed' || latestRoundObj?.status === 'Completed' || pr.interviewStatus === 'Completed')) return 'Interview Completed';
+        if (hasSentToComp && (Boolean(compIntObj) || Boolean(latestRoundObj) || pr.interviewStatus === 'Scheduled')) return 'Interview Scheduled';
+        if (hasSentToComp) return 'Sent to Company';
+        return 'New';
+      })(),
+      companyInterview: compIntByCand.get(candidateId) || null,
       stageHistory: stageHistoryByCand.get(candidateId) || [],
       placementStageHistory: placementStageByCand.get(candidateId) || [],
       interviewRounds: roundsByCand.get(candidateId) || [],
       employerSubmissions: subsByCand.get(candidateId) || [],
       employerInterviews: empIntByCand.get(candidateId) || [],
       placementOffers: offersByCand.get(candidateId) || [],
+      latestCompanyEmailLog: (placementEmailLogs || []).find((el) => el.candidateId === candidateId) || null,
       communicationLogs: commByCand.get(candidateId) || [],
       activityLogs: logsByCand.get(candidateId) || [],
       updatedAt: pr.updatedAt || pr.createdAt
@@ -1201,6 +1398,7 @@ const buildEnrichedCandidates = async (db) => {
 
 export const registerInterviewPlacementRoutes = (app, { getDb }) => {
   const requireAllowedRoles = (allowedRoles, forbiddenMessage = 'Forbidden: Your role does not have permission for this action.') => {
+    const normalizedAllowed = (allowedRoles || []).map(normalizeRoleName);
     return async (req, res, next) => {
       try {
         const db = await getDb();
@@ -1208,10 +1406,11 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         const actor = await resolveWorkflowActor(req, db);
         req.db = db;
         req.workflowActor = actor;
-        if (!actor.role) {
+        const actorRole = normalizeRoleName(actor.role);
+        if (!actorRole) {
           return res.status(401).json({ success: false, message: 'CRM role authentication is required.' });
         }
-        if (!allowedRoles.includes(actor.role)) {
+        if (!normalizedAllowed.includes(actorRole)) {
           return res.status(403).json({ success: false, message: forbiddenMessage });
         }
         next();
@@ -1447,7 +1646,15 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
       }
 
-      res.json({ success: true, candidates: filtered, allCount: candidates.length });
+      const placementStats = {
+        newCount: filtered.filter((c) => c.placement_status === 'New').length,
+        sentCount: filtered.filter((c) => c.placement_status !== 'New').length,
+        selectedCount: filtered.filter((c) => ['Selected', 'Offer Released', 'Offer Accepted', 'Accepted', 'Offer Declined', 'Declined', 'Joined'].includes(c.placement_status)).length,
+        offersCount: filtered.filter((c) => ['Offer Released', 'Offer Accepted', 'Accepted', 'Offer Declined', 'Declined', 'Joined'].includes(c.placement_status)).length,
+        joinedCount: filtered.filter((c) => c.placement_status === 'Joined').length
+      };
+
+      res.json({ success: true, candidates: filtered, allCount: candidates.length, placementStats });
     } catch (err) {
       console.error('Error loading interview/placement candidates:', err);
       res.status(500).json({ success: false, message: 'Failed to load workflow candidates.' });
@@ -2042,6 +2249,106 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
         }
 
+        const isCompanyInterviewFlow = Boolean(req.body?.isCompanyInterview || actor.employeeRole === 'Placement Coordinator');
+        if (isCompanyInterviewFlow) {
+          const hasSent = Boolean(
+            existingPipeline?.sent_date ||
+            existingPipeline?.sent_company_name ||
+            existingPipeline?.pipelineStage === 'Submitted to Employer' ||
+            (existingPipeline?.placement_status && existingPipeline.placement_status !== 'New')
+          );
+          if (!hasSent) {
+            return res.status(400).json({
+              success: false,
+              message: 'Invalid transition: Candidate must be Sent to Company before scheduling a company interview.'
+            });
+          }
+
+          const resolvedMode = interviewMode === 'Offline' ? 'Onsite' : (interviewMode || 'Online');
+          if (!['Online', 'Onsite', 'Phone'].includes(resolvedMode)) {
+            return res.status(400).json({ success: false, message: 'Interview mode must be Online, Onsite, or Phone.' });
+          }
+          const allowedCompanyStatuses = ['Scheduled', 'Completed', 'Cancelled', 'No Show'];
+          const resolvedStatus = allowedCompanyStatuses.includes(status) ? status : 'Scheduled';
+          const todayIso = new Date().toISOString().slice(0, 10);
+          if (resolvedStatus === 'Scheduled' && String(interviewDate).slice(0, 10) < todayIso) {
+            return res.status(400).json({ success: false, message: 'Interview date cannot be in the past.' });
+          }
+          if (resolvedMode === 'Online' && !String(meetingLink || '').trim()) {
+            return res.status(400).json({ success: false, message: 'Meeting link is required for Online company interviews.' });
+          }
+
+          const resolvedCompany = String(companyName || existingPipeline?.sent_company_name || existingPipeline?.companyName || '').trim();
+          const resolvedPosition = String(jobTitle || existingPipeline?.jobTitle || '').trim();
+          const resolvedVenue = String(req.body?.venue || officeLocation || '').trim();
+          const resolvedContact = String(req.body?.companyContact || '').trim();
+          const resolvedNotes = String(req.body?.notes || instructions || '').trim();
+          const now = new Date().toISOString();
+
+          const existingCi = await db.get('SELECT * FROM company_interviews WHERE candidateId = ? ORDER BY createdAt DESC LIMIT 1', [candidateId]).catch(() => null);
+          const ciId = existingCi?.id || `CI-${candidateId}`;
+
+          if (existingCi) {
+            await db.run(
+              `UPDATE company_interviews SET
+                companyName = ?, jobTitle = ?, interviewDate = ?, interviewTime = ?, interviewMode = ?,
+                meetingLink = ?, venue = ?, companyContact = ?, notes = ?, status = ?, updatedAt = ?
+               WHERE id = ?`,
+              [resolvedCompany, resolvedPosition, interviewDate, interviewTime, resolvedMode, String(meetingLink || '').trim(), resolvedVenue, resolvedContact, resolvedNotes, resolvedStatus, now, ciId]
+            );
+          } else {
+            await db.run(
+              `INSERT INTO company_interviews (
+                id, candidateId, companyName, jobTitle, interviewDate, interviewTime, interviewMode,
+                meetingLink, venue, companyContact, notes, status, createdBy, createdAt, updatedAt
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [ciId, candidateId, resolvedCompany, resolvedPosition, interviewDate, interviewTime, resolvedMode, String(meetingLink || '').trim(), resolvedVenue, resolvedContact, resolvedNotes, resolvedStatus, actor.employeeName, now, now]
+            );
+          }
+
+          const currentPlacementStatus = existingPipeline?.placement_status || '';
+          const preserveLaterStage = ['Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(currentPlacementStatus);
+          if (preserveLaterStage && resolvedStatus !== 'Completed') {
+            return res.status(400).json({
+              success: false,
+              message: `Invalid transition: Cannot set interview status to "${resolvedStatus}" after placement has progressed to "${currentPlacementStatus}".`
+            });
+          }
+          const nextPlacementStatus = preserveLaterStage
+            ? currentPlacementStatus
+            : (resolvedStatus === 'Completed' ? 'Interview Completed' : 'Interview Scheduled');
+          const nextStage = preserveLaterStage
+            ? existingPipeline?.pipelineStage
+            : (resolvedStatus === 'Completed' ? 'Interview Completed' : 'Interview Scheduled');
+
+          await db.run(
+            `UPDATE recruitment_pipeline_records SET
+              interviewStatus = ?,
+              placement_status = ?,
+              pipelineStage = ?,
+              updatedAt = ?
+             WHERE candidateId = ?`,
+            [resolvedStatus, nextPlacementStatus, nextStage, now, candidateId]
+          );
+
+          await addActivityAndNotify(db, {
+            candidateId,
+            candidateName,
+            employeeName: actor.employeeName,
+            employeeRole: actor.employeeRole,
+            action: existingCi ? 'Company Interview Updated' : 'Company Interview Scheduled',
+            previousStatus: existingCi?.status || existingPipeline?.interviewStatus || 'Sent to Company',
+            newStatus: resolvedStatus,
+            remarks: `${resolvedCompany} • ${interviewDate} at ${interviewTime} (${resolvedMode})${meetingLink ? ` • ${meetingLink}` : ''}${resolvedVenue ? ` • ${resolvedVenue}` : ''}`,
+            notifyTitle: existingCi ? 'Company Interview Updated' : 'Company Interview Scheduled',
+            notifyMessage: `${candidateName || candidateId} — ${resolvedCompany} interview (${resolvedStatus}) on ${interviewDate} at ${interviewTime} (${resolvedMode}).`,
+            targetRole: 'Placement Coordinator'
+          });
+
+          const savedCi = await db.get('SELECT * FROM company_interviews WHERE id = ?', [ciId]);
+          return res.status(existingCi ? 200 : 201).json({ success: true, companyInterview: savedCi });
+        }
+
         // Resolve canonical interviewer ID & name from employees when provided
         let canonicalIntId = interviewerId;
         let canonicalIntName = interviewerName;
@@ -2260,6 +2567,49 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         const { status, candidateName, notes = '' } = req.body || {};
         const actor = getActor(req);
         const now = new Date().toISOString();
+
+        const compInt = await db.get('SELECT * FROM company_interviews WHERE id = ?', [roundId]).catch(() => null);
+        if (compInt) {
+          const pipeline = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [compInt.candidateId]);
+          if (actor.employeeRole === 'Placement Coordinator' && pipeline && !canCoordinatorManageCandidate(pipeline, actor)) {
+            return res.status(403).json({ success: false, message: 'Forbidden: Candidate is not assigned to you.' });
+          }
+          const allowedCompStatuses = ['Scheduled', 'Completed', 'Cancelled', 'No Show'];
+          if (!allowedCompStatuses.includes(status)) {
+            return res.status(400).json({ success: false, message: 'Company interview status must be Scheduled, Completed, Cancelled, or No Show.' });
+          }
+          await db.run('UPDATE company_interviews SET status = ?, updatedAt = ? WHERE id = ?', [status, now, roundId]);
+          const currentPlacementStatus = pipeline?.placement_status || '';
+          const preserveLaterStage = ['Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(currentPlacementStatus);
+          if (preserveLaterStage && status !== 'Completed') {
+            return res.status(400).json({
+              success: false,
+              message: `Invalid transition: Cannot set interview status to "${status}" after placement has progressed to "${currentPlacementStatus}".`
+            });
+          }
+          const nextPlacementStatus = preserveLaterStage
+            ? currentPlacementStatus
+            : (status === 'Completed' ? 'Interview Completed' : 'Interview Scheduled');
+          const nextStage = preserveLaterStage
+            ? pipeline?.pipelineStage
+            : (status === 'Completed' ? 'Interview Completed' : 'Interview Scheduled');
+          await db.run(
+            'UPDATE recruitment_pipeline_records SET interviewStatus = ?, placement_status = ?, pipelineStage = ?, updatedAt = ? WHERE candidateId = ?',
+            [status, nextPlacementStatus, nextStage, now, compInt.candidateId]
+          );
+          await addActivityAndNotify(db, {
+            candidateId: compInt.candidateId,
+            candidateName: candidateName || compInt.candidateId,
+            employeeName: actor.employeeName,
+            employeeRole: actor.employeeRole,
+            action: `Company Interview Status Changed to ${status}`,
+            previousStatus: compInt.status,
+            newStatus: status,
+            remarks: notes,
+            targetRole: 'Placement Coordinator'
+          });
+          return res.json({ success: true });
+        }
 
         const round = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
         if (!round) {
@@ -2539,6 +2889,43 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
 
         const now = new Date().toISOString();
+        const isEmailChannel = /email/i.test(String(channel || ''));
+        let deliveryStatus = isEmailChannel ? 'Pending' : 'Logged';
+        let deliveryError = '';
+
+        if (isEmailChannel) {
+          const [candRow, profRow, appRow, visaRow] = await Promise.all([
+            db.get('SELECT name, email FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null),
+            db.get('SELECT name, email FROM candidate_profiles WHERE id = ? OR userId = ? LIMIT 1', [candidateId, candidateId]).catch(() => null),
+            db.get('SELECT applicantName, applicantEmail FROM candidate_applications WHERE candidateId = ? ORDER BY appliedDate DESC LIMIT 1', [candidateId]).catch(() => null),
+            db.get('SELECT candidateName, candidateEmail FROM visa_verification_cases WHERE candidateId = ? OR candidateKey = ? LIMIT 1', [candidateId, candidateId]).catch(() => null)
+          ]);
+          const toEmail = candRow?.email || profRow?.email || appRow?.applicantEmail || visaRow?.candidateEmail || '';
+          const resolvedCandName = candidateName || candRow?.name || profRow?.name || appRow?.applicantName || visaRow?.candidateName || candidateId;
+          if (!toEmail) {
+            deliveryStatus = 'Failed';
+            deliveryError = 'No candidate email address found.';
+          } else {
+            const subject = `${communicationType} — The Revival International`;
+            const html = `
+              <div style="font-family:Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+                <h2 style="margin:0 0 8px;color:#0f172a;">${communicationType}</h2>
+                <p style="color:#475569;margin:0 0 16px;">Dear ${resolvedCandName},</p>
+                <p style="color:#0f172a;line-height:1.6;white-space:pre-line;">${String(notes || 'Please find your placement update below.').replace(/</g, '&lt;')}</p>
+                ${sendReminder ? `<p style="margin-top:14px;padding:10px 14px;background:#fef3c7;border-radius:8px;color:#92400e;font-weight:600;">Reminder: Please ensure your availability for your scheduled company interview.</p>` : ''}
+                <p style="margin-top:20px;font-size:12px;color:#64748b;">Sent by ${actor.employeeName} (${actor.employeeRole}) • The Revival International</p>
+              </div>
+            `;
+            const mailRes = await safeSendMail({ to: toEmail, subject, html });
+            if (mailRes?.ok) {
+              deliveryStatus = 'Sent';
+            } else {
+              deliveryStatus = 'Failed';
+              deliveryError = mailRes?.error || 'Email delivery failed';
+            }
+          }
+        }
+
         const actionLabel = sendReminder
           ? `Communication: Interview Reminder Sent (${channel})`
           : `Communication: ${communicationType} (${channel})`;
@@ -2550,6 +2937,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           );
         }
 
+        const deliveryTag = isEmailChannel ? ` [Delivery: ${deliveryStatus}${deliveryError ? ` — ${deliveryError}` : ''}]` : '';
         await addActivityAndNotify(db, {
           candidateId,
           candidateName: candidateName || candidateId,
@@ -2558,13 +2946,13 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           action: actionLabel,
           previousStatus: existing.interviewStatus || existing.pipelineStage,
           newStatus: nextStepStatus || existing.pipelineStage,
-          remarks: String(notes).trim() || 'Sent interview reminder notification with schedule details.',
+          remarks: `${String(notes).trim() || 'Sent interview reminder notification with schedule details.'}${deliveryTag}`,
           notifyTitle: sendReminder ? 'Interview Reminder Sent' : undefined,
           notifyMessage: sendReminder ? `Reminder sent for ${candidateName || candidateId} by ${actor.employeeName}.` : undefined,
-          targetRole: 'Interviewer'
+          targetRole: 'Placement Coordinator'
         });
 
-        res.status(201).json({ success: true, action: actionLabel });
+        res.status(201).json({ success: true, action: actionLabel, deliveryStatus, deliveryError });
       } catch (err) {
         console.error('Communication log error:', err);
         res.status(500).json({ success: false, message: 'Failed to log communication.' });
@@ -4566,19 +4954,32 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           ? await db.get('SELECT * FROM placement_companies WHERE id = ?', [resolvedCompanyId]).catch(() => null)
           : await db.get('SELECT * FROM placement_companies WHERE LOWER(name) = LOWER(?)', [resolvedCompanyName]).catch(() => null);
 
+        const resolvedCompanyEmail = String(companyEmail || existingComp?.email || '').trim();
+        if (!resolvedCompanyEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedCompanyEmail)) {
+          return res.status(400).json({
+            success: false,
+            message: 'A valid company email is required before sending. Please enter the company email.'
+          });
+        }
+
         if (existingComp) {
           resolvedCompanyId = existingComp.id;
+          if (!existingComp.email || (companyEmail && companyEmail.trim() !== existingComp.email)) {
+            await db.run('UPDATE placement_companies SET email = ? WHERE id = ?', [resolvedCompanyEmail, existingComp.id]).catch(() => {});
+          }
         } else {
           resolvedCompanyId = `CMP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
           await db.run(
             'INSERT INTO placement_companies (id, name, email, createdAt) VALUES (?, ?, ?, ?)',
-            [resolvedCompanyId, resolvedCompanyName, String(companyEmail || '').trim(), new Date().toISOString()]
+            [resolvedCompanyId, resolvedCompanyName, resolvedCompanyEmail, new Date().toISOString()]
           );
         }
 
         const now = new Date().toISOString();
         const sentDate = now.slice(0, 10);
         const processed = [];
+        const failedEmails = [];
+        const coverMsg = String(message || '').trim();
 
         for (const cid of targetIds) {
           const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [cid]);
@@ -4587,9 +4988,92 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             return res.status(403).json({ success: false, message: `Forbidden: Candidate ${cid} is not assigned to you.` });
           }
 
-          const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [cid]).catch(() => null);
-          const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [cid]).catch(() => null) : null;
+          const [candRow, profRow, candApps] = await Promise.all([
+            db.get('SELECT name, email, phone, skills, experience, resumeName, resumeUrl FROM candidates WHERE id = ? LIMIT 1', [cid]).catch(() => null),
+            db.get('SELECT name, email, phone, skills, experience, resumeName, resumeUrl FROM candidate_profiles WHERE id = ? LIMIT 1', [cid]).catch(() => null),
+            db.all('SELECT resumeName, resumeUrl FROM candidate_applications WHERE candidateId = ? ORDER BY appliedDate DESC LIMIT 5', [cid]).catch(() => [])
+          ]);
+
           const candName = candRow?.name || profRow?.name || cid;
+          const jobTitle = existing.jobTitle || 'Applied Position';
+          const candExp = candRow?.experience || profRow?.experience || 'Experienced Professional';
+          const rawSkills = candRow?.skills || profRow?.skills || '';
+          let parsedSkillsText = '—';
+          try {
+            const arr = typeof rawSkills === 'string' && rawSkills.trim().startsWith('[') ? JSON.parse(rawSkills) : String(rawSkills || '').split(',');
+            const cleanArr = (Array.isArray(arr) ? arr : []).map((s) => String(s || '').trim()).filter(Boolean);
+            if (cleanArr.length > 0) parsedSkillsText = cleanArr.join(', ');
+          } catch {
+            if (rawSkills) parsedSkillsText = String(rawSkills);
+          }
+
+          const bgvStat = existing.background_status || existing.docVerificationStatus || 'Verified';
+          const visaStat = existing.visa_status || 'Verified';
+          const appResume = (candApps || []).find((a) => String(a.resumeUrl || '').trim());
+          const resumeUrl = appResume?.resumeUrl || profRow?.resumeUrl || candRow?.resumeUrl || '';
+          const resumeName = (appResume?.resumeUrl ? appResume.resumeName : '') || profRow?.resumeName || candRow?.resumeName || 'Candidate-Resume.pdf';
+
+          const attachments = [];
+          let resumeLinkHtml = '<p style="color:#64748b;">No resume attached.</p>';
+          if (resumeUrl && String(resumeUrl).startsWith('data:')) {
+            const m = String(resumeUrl).match(/^data:([^;]+);base64,(.*)$/);
+            if (m) {
+              attachments.push({
+                filename: resumeName,
+                content: Buffer.from(m[2], 'base64'),
+                contentType: m[1] || 'application/pdf'
+              });
+              resumeLinkHtml = `<p><strong>Resume Attached:</strong> ${resumeName}</p>`;
+            }
+          } else if (resumeUrl) {
+            const baseOrigin = process.env.FRONTEND_URL || 'https://www.therevivalinternational.com';
+            const fullUrl = resumeUrl.startsWith('http') ? resumeUrl : `${baseOrigin}${resumeUrl}`;
+            resumeLinkHtml = `<p><strong>Resume / Profile Link:</strong> <a href="${fullUrl}" target="_blank" style="color:#2563eb;">View ${resumeName}</a></p>`;
+          }
+
+          const subject = `Candidate Profile: ${candName} - ${jobTitle}`;
+          const html = `
+            <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a;">
+              <h2 style="margin-top:0; color:#0f172a;">Candidate Profile Submission</h2>
+              <p>Dear <strong>${resolvedCompanyName}</strong> Hiring Team,</p>
+              <p>Please find below the candidate profile shared by <strong>${actor.employeeName || 'Placement Coordinator'}</strong> (${actor.employeeRole || 'Placement Coordinator'}) at <strong>The Revival International</strong>.</p>
+              ${coverMsg ? `<div style="background:#fefce8; border:1px solid #fef08a; border-radius:8px; padding:12px 16px; margin:14px 0;"><strong>Cover Message:</strong><br/>${coverMsg}</div>` : ''}
+              <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; margin:16px 0;">
+                <p style="margin:4px 0;"><strong>Candidate Name:</strong> ${candName}</p>
+                <p style="margin:4px 0;"><strong>Position:</strong> ${jobTitle}</p>
+                <p style="margin:4px 0;"><strong>Experience:</strong> ${candExp}</p>
+                <p style="margin:4px 0;"><strong>Skills:</strong> ${parsedSkillsText}</p>
+                <p style="margin:4px 0;"><strong>Verification Status:</strong> BGV: ${bgvStat} • Visa: ${visaStat}</p>
+              </div>
+              ${resumeLinkHtml}
+              <p style="font-size:12px; color:#64748b; margin-top:20px;">Reply directly to this email to schedule an interview or share feedback.</p>
+            </div>
+          `;
+
+          const emailLogId = `EML-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+          try {
+            await safeSendMail({
+              to: resolvedCompanyEmail,
+              subject,
+              html,
+              attachments
+            });
+            await db.run(
+              `INSERT INTO placement_email_logs (id, candidateId, candidateName, companyName, to_email, subject, status, error, sent_at, sent_by, createdAt)
+               VALUES (?, ?, ?, ?, ?, ?, 'sent', '', ?, ?, ?)`,
+              [emailLogId, cid, candName, resolvedCompanyName, resolvedCompanyEmail, subject, now, actor.employeeName || 'Placement Coordinator', now]
+            ).catch(() => {});
+          } catch (mailErr) {
+            console.error('[Send to Company Email Failed]', cid, resolvedCompanyEmail, mailErr);
+            const errText = mailErr?.message || 'SMTP dispatch failed';
+            await db.run(
+              `INSERT INTO placement_email_logs (id, candidateId, candidateName, companyName, to_email, subject, status, error, sent_at, sent_by, createdAt)
+               VALUES (?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?)`,
+              [emailLogId, cid, candName, resolvedCompanyName, resolvedCompanyEmail, subject, errText, now, actor.employeeName || 'Placement Coordinator', now]
+            ).catch(() => {});
+            failedEmails.push({ candidateId: cid, candidateName: candName, error: errText });
+            continue;
+          }
 
           await db.run(
             `UPDATE recruitment_pipeline_records SET
@@ -4606,7 +5090,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
               finalPlacementStatus = 'Submitted to Employer',
               updatedAt = ?
              WHERE candidateId = ?`,
-            [resolvedCompanyId, resolvedCompanyName, String(companyEmail || '').trim(), resolvedCompanyName, sentDate, String(message || '').trim(), now, cid]
+            [resolvedCompanyId, resolvedCompanyName, resolvedCompanyEmail, resolvedCompanyName, sentDate, coverMsg, now, cid]
           );
 
           const subId = `SUB-${cid}-${Date.now()}-${Math.floor(Math.random() * 100)}`;
@@ -4614,7 +5098,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             `INSERT INTO employer_submissions (
               id, candidateId, companyName, employerEmail, jobTitle, jobLocation, submissionDate, submissionRemarks, consentRecorded, status, submittedBy, createdAt, updatedAt
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'Submitted', ?, ?, ?)`,
-            [subId, cid, resolvedCompanyName, String(companyEmail || '').trim(), existing.jobTitle || 'Role', existing.jobLocation || '', sentDate, String(message || '').trim(), actor.employeeName, now, now]
+            [subId, cid, resolvedCompanyName, resolvedCompanyEmail, existing.jobTitle || 'Role', existing.jobLocation || '', sentDate, coverMsg, actor.employeeName, now, now]
           );
 
           await logPlacementStage(db, {
@@ -4622,16 +5106,34 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             candidateName: candName,
             stage: 'Candidate Coordination',
             status: `Sent to Company (${resolvedCompanyName})`,
-            remarks: message || `Profile sent to ${resolvedCompanyName}`,
+            remarks: coverMsg || `Profile emailed to ${resolvedCompanyName} (${resolvedCompanyEmail})`,
             actor,
             previousStatus: existing.placement_status || 'New',
             notifyTitle: 'Profile Sent to Company',
-            notifyMessage: `${candName} sent to ${resolvedCompanyName} (${companyEmail || 'no email'}).`
+            notifyMessage: `${candName} emailed to ${resolvedCompanyName} (${resolvedCompanyEmail}).`
           });
           processed.push(cid);
         }
 
-        res.json({ success: true, sentCount: processed.length, candidateIds: processed, companyId: resolvedCompanyId, companyName: resolvedCompanyName });
+        if (failedEmails.length > 0 && processed.length === 0) {
+          return res.status(502).json({
+            success: false,
+            emailFailed: true,
+            message: `Failed to send email to ${resolvedCompanyEmail}: ${failedEmails[0].error}`,
+            errors: failedEmails
+          });
+        }
+
+        res.json({
+          success: true,
+          sentCount: processed.length,
+          failedCount: failedEmails.length,
+          errors: failedEmails,
+          candidateIds: processed,
+          companyId: resolvedCompanyId,
+          companyName: resolvedCompanyName,
+          companyEmail: resolvedCompanyEmail
+        });
       } catch (err) {
         console.error('Send to company error:', err);
         res.status(500).json({ success: false, message: 'Failed to send candidate(s) to company.' });
@@ -4657,11 +5159,56 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         }
 
         const { company_response, response_date, remarks = '' } = req.body || {};
+        const hasSent = Boolean(
+          existing.sent_date ||
+          existing.sent_company_name ||
+          existing.pipelineStage === 'Submitted to Employer' ||
+          (existing.placement_status && existing.placement_status !== 'New')
+        );
+        if (!hasSent) {
+          return res.status(400).json({ success: false, message: 'Invalid transition: Candidate must be Sent to Company before recording a company result.' });
+        }
+        const compIntRow = await db.get('SELECT status FROM company_interviews WHERE candidateId = ? ORDER BY updatedAt DESC LIMIT 1', [candidateId]).catch(() => null);
+        const alreadyHasResult = ['Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(existing.placement_status);
+        const isInterviewCompleted =
+          compIntRow?.status === 'Completed' ||
+          existing.placement_status === 'Interview Completed' ||
+          existing.interviewStatus === 'Completed' ||
+          alreadyHasResult;
+        if (!isInterviewCompleted) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid transition: Company Interview must be marked Completed before recording a company result.'
+          });
+        }
         if (!['Selected', 'Rejected', 'On Hold'].includes(company_response)) {
           return res.status(400).json({ success: false, message: 'company_response must be Selected, Rejected, or On Hold.' });
         }
         if (!String(response_date || '').trim()) {
           return res.status(400).json({ success: false, message: 'Response date is required.' });
+        }
+
+        const cleanRemarks = String(remarks || '').trim();
+        const contactParts = [
+          String(req.body?.employerContactName || '').trim(),
+          String(req.body?.employerContactEmail || '').trim(),
+          String(req.body?.employerContactPhone || '').trim()
+        ].filter(Boolean);
+        const contactSummary = contactParts.join(' • ');
+
+        // Idempotency: do not create duplicate history/stage logs if result and date are unchanged
+        if (
+          existing.company_response === company_response &&
+          existing.response_date === response_date &&
+          String(existing.company_remarks || '').trim() === cleanRemarks
+        ) {
+          if (contactSummary) {
+            await db.run(
+              'UPDATE company_interviews SET companyContact = ?, updatedAt = ? WHERE candidateId = ?',
+              [contactSummary, new Date().toISOString(), candidateId]
+            ).catch(() => {});
+          }
+          return res.json({ success: true, company_response, placement_status: existing.placement_status || company_response, deduplicated: true });
         }
 
         const now = new Date().toISOString();
@@ -4679,8 +5226,14 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
             finalPlacementStatus = ?,
             updatedAt = ?
            WHERE candidateId = ?`,
-          [company_response, response_date, String(remarks || '').trim(), company_response, nextPipelineStage, nextPipelineStage, now, candidateId]
+          [company_response, response_date, cleanRemarks, company_response, nextPipelineStage, nextPipelineStage, now, candidateId]
         );
+        if (contactSummary) {
+          await db.run(
+            'UPDATE company_interviews SET companyContact = ?, updatedAt = ? WHERE candidateId = ?',
+            [contactSummary, now, candidateId]
+          ).catch(() => {});
+        }
 
         const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
         const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null) : null;
@@ -4691,9 +5244,9 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           candidateName: candName,
           stage: 'Results & Follow-up',
           status: company_response,
-          remarks: `${response_date}${remarks ? ` • ${remarks}` : ''}`,
+          remarks: `${response_date}${cleanRemarks ? ` • ${cleanRemarks}` : ''}${contactSummary ? ` • Contact: ${contactSummary}` : ''}`,
           actor,
-          previousStatus: existing.placement_status || 'Sent to Company',
+          previousStatus: existing.placement_status || 'Interview Completed',
           notifyTitle: `Company Response: ${company_response}`,
           notifyMessage: `${candName} marked ${company_response} by ${existing.sent_company_name || existing.companyName || 'Company'} on ${response_date}.`
         });
@@ -4727,6 +5280,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         if (!isSelected) {
           return res.status(400).json({ success: false, message: 'Offer can only be released for Selected candidates.' });
         }
+        const gateCheck = await requireVerifiedForPlacement(db, res, candidateId, existing);
+        if (!gateCheck.ok) return;
 
         const {
           company = existing.sent_company_name || existing.companyName || '',
@@ -4812,6 +5367,13 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
         const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [offer.candidateId]);
         if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
           return res.status(403).json({ success: false, message: 'Forbidden: You can only update offers for your assigned candidates.' });
+        }
+        const curOfferStatus = String(offer.offerStatus || '').trim();
+        if (status === 'Joined' && !['Accepted', 'Offer Accepted'].includes(curOfferStatus)) {
+          return res.status(400).json({ success: false, message: 'Invalid transition: Offer must be Accepted before marking Joined.' });
+        }
+        if (['Accepted', 'Declined'].includes(status) && !['Offer Released', 'Released', 'Pending'].includes(curOfferStatus)) {
+          return res.status(400).json({ success: false, message: `Invalid transition: Cannot mark offer as ${status} from status "${curOfferStatus || 'Unknown'}".` });
         }
 
         const now = new Date().toISOString();

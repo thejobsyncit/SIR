@@ -24,18 +24,19 @@ import {
   UserCheck,
   History,
   Upload,
-  Plus
+  Plus,
+  MoreVertical,
+  Loader2,
+  Mail,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 
 const INTERVIEW_STATUS_OPTIONS = [
-  'Scheduling Pending',
-  'Confirmation Pending',
-  'Confirmed',
   'Scheduled',
-  'Rescheduled',
   'Completed',
-  'Candidate No-Show',
-  'Feedback Pending'
+  'Cancelled',
+  'No Show'
 ];
 
 const PLACEMENT_STATUS_OPTIONS = [
@@ -53,14 +54,19 @@ const OFFER_LETTER_STATUSES = ['Processing', 'Released', 'Accepted', 'Declined',
 const ACCEPTANCE_STATUSES = ['Pending', 'Accepted', 'Declined'];
 
 const STATUS_BADGE_MAP = {
+  'Not Scheduled': 'bg-slate-100 dark:bg-navy-800 text-slate-600 dark:text-slate-300 border-slate-300',
   'Scheduling Pending': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
   'Confirmation Pending': 'bg-yellow-100 dark:bg-yellow-500/20 text-yellow-800 dark:text-yellow-300 border-yellow-300',
   Confirmed: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
   Scheduled: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300',
   Rescheduled: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300 border-cyan-300',
   Completed: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
+  Cancelled: 'bg-slate-100 dark:bg-navy-800 text-slate-600 dark:text-slate-400 border-slate-300',
+  'No Show': 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
   'Candidate No-Show': 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border-rose-300',
   'Feedback Pending': 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 border-orange-300',
+  'Interview Scheduled': 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300',
+  'Interview Completed': 'bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 border-teal-300',
   'Visa & Verification Pending': 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300',
   'Selection Confirmed': 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300',
   'Offer Processing': 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300',
@@ -98,9 +104,73 @@ const isPlacementCompletedState = (c) => {
   return stages.includes(c.finalPlacementStatus) || stages.includes(c.pipelineStage) || stages.includes(offer?.finalPlacementStatus);
 };
 
+const parseSkillsList = (raw) => {
+  if (!raw) return [];
+  let arr = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '[]') return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        arr = Array.isArray(parsed) ? parsed : [trimmed];
+      } catch {
+        arr = trimmed.split(/[,;/|\n]+/);
+      }
+    } else {
+      arr = trimmed.split(/[,;/|\n]+/);
+    }
+  }
+  return arr
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .map((s) => s.charAt(0).toUpperCase() + s.slice(1));
+};
+
+const formatInterviewDateTime = (dateStr, timeStr) => {
+  if (!dateStr) return 'Not Scheduled';
+  const d = new Date(`${dateStr}T${timeStr || '00:00'}`);
+  if (Number.isNaN(d.getTime())) {
+    return [dateStr, timeStr].filter(Boolean).join(' ') || 'Not Scheduled';
+  }
+  const dateFormatted = d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  if (!timeStr) return dateFormatted;
+  const timeFormatted = d.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  return `${dateFormatted}, ${timeFormatted}`;
+};
+
+const formatTimestamp = (ts) => {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  const dateFormatted = d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  const timeFormatted = d.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  return `${dateFormatted}, ${timeFormatted}`;
+};
+
 export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
   const { crmToken, setCrmToken, currentRole, currentEmployee, user, employees } = useCrm();
   const [allCandidates, setAllCandidates] = useState([]);
+  const [backendStats, setBackendStats] = useState(null);
+  const [confirmUnverifiedSend, setConfirmUnverifiedSend] = useState(false);
   const [interviewersList, setInterviewersList] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
@@ -150,25 +220,33 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
   const [offerLetterFile, setOfferLetterFile] = useState(null);
   const [submittingAction, setSubmittingAction] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [openActionMenuId, setOpenActionMenuId] = useState(null);
+  const [resultModalTab, setResultModalTab] = useState('result');
+  const [showEvalDetails, setShowEvalDetails] = useState(false);
+  const [companyResultForm, setCompanyResultForm] = useState({
+    company_response: 'Selected',
+    response_date: new Date().toISOString().slice(0, 10),
+    remarks: '',
+    employerContactName: '',
+    employerContactEmail: '',
+    employerContactPhone: ''
+  });
 
   const isExecutiveOverride = currentRole === 'Super Admin' || currentRole === 'Admin';
   const isCoordinatorOnly = currentRole === 'Placement Coordinator';
 
   const [scheduleForm, setScheduleForm] = useState({
     id: '',
-    roundNumber: 1,
-    roundName: 'Round 1 — Technical & Competency',
-    interviewerId: '',
-    interviewerName: '',
+    companyName: '',
+    jobTitle: '',
     interviewDate: new Date().toISOString().slice(0, 10),
     interviewTime: '11:00',
     interviewMode: 'Online',
     meetingLink: '',
-    officeLocation: 'Revival International Hub',
-    instructions: '',
-    status: 'Scheduled',
-    availabilityConfirmed: true,
-    sendDetailsToCandidate: true
+    venue: '',
+    companyContact: '',
+    notes: '',
+    status: 'Scheduled'
   });
 
   const [commForm, setCommForm] = useState({
@@ -209,7 +287,18 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
   });
 
   const ensureToken = useCallback(async () => {
-    if (crmToken) return crmToken;
+    const normalizedCurrent = String(currentRole || '').trim().toLowerCase();
+    if (crmToken) {
+      try {
+        const payload = JSON.parse(atob(crmToken.split('.')[1] || ''));
+        const tokenRole = String(payload?.role || '').trim().toLowerCase();
+        if (!normalizedCurrent || tokenRole === normalizedCurrent || ['super admin', 'admin'].includes(tokenRole)) {
+          return crmToken;
+        }
+      } catch (_) {
+        return crmToken;
+      }
+    }
     try {
       const res = await fetch('/api/crm/auth/preview-token', {
         method: 'POST',
@@ -273,13 +362,21 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
       if (candRes.ok && candData.success) {
         const list = candData.candidates || [];
         setAllCandidates(list);
+        if (candData.placementStats) setBackendStats(candData.placementStats);
         // Refresh open modal candidate object cleanly
         setResultCommsCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
         setPlacementCandidate((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
         setReadOnlyProfile((prev) => (prev ? list.find((x) => x.candidateId === prev.candidateId) || prev : null));
+        if (compRes.ok && compData.success) {
+          setFeedbackBanner((prev) => (prev?.type === 'error' ? null : prev));
+        }
+      } else if (!candRes.ok) {
+        setFeedbackBanner({ type: 'error', text: candData.message || `Failed to load placement candidates (${candRes.status}).` });
       }
       if (compRes.ok && compData.success) {
         setCompaniesList(compData.companies || []);
+      } else if (!compRes.ok && compRes.status === 403) {
+        setFeedbackBanner({ type: 'error', text: compData.message || 'Forbidden: Placement Coordinator access required.' });
       }
       if (intRes.ok && intData.success) {
         setInterviewersList(intData.interviewers || []);
@@ -308,32 +405,35 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     const handleSync = () => loadData(true);
     window.addEventListener('focus', handleSync);
     window.addEventListener('sir-interview-queue-updated', handleSync);
+    window.addEventListener('sir-verification-sync', handleSync);
+    const handleStorage = (e) => {
+      if (e?.key === 'sir_offer_sync_ping') handleSync();
+    };
+    window.addEventListener('storage', handleStorage);
     const timer = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') handleSync();
-    }, 45000);
+    }, 15000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', handleSync);
       window.removeEventListener('sir-interview-queue-updated', handleSync);
+      window.removeEventListener('sir-verification-sync', handleSync);
+      window.removeEventListener('storage', handleStorage);
     };
   }, [loadData]);
 
   const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const kpis = useMemo(() => {
-    const newProfilesCount = allCandidates.filter((c) => !c.sent_date && (c.placement_status === 'New' || !c.placement_status)).length;
-    const sentToCompanyCount = allCandidates.filter((c) => Boolean(c.sent_date || c.sent_company_name)).length;
-    const selectedByCompanyCount = allCandidates.filter(
-      (c) => c.company_response === 'Selected' || c.placement_status === 'Selected' || ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status)
+    const newProfilesCount = backendStats?.newCount ?? allCandidates.filter((c) => c.placement_status === 'New').length;
+    const sentToCompanyCount = backendStats?.sentCount ?? allCandidates.filter((c) => c.placement_status !== 'New').length;
+    const selectedByCompanyCount = backendStats?.selectedCount ?? allCandidates.filter(
+      (c) => c.company_response === 'Selected' || ['Selected', 'Offer Released', 'Offer Accepted', 'Accepted', 'Offer Declined', 'Declined', 'Joined'].includes(c.placement_status)
     ).length;
-    const offersCount = allCandidates.filter((c) => {
-      const o = getLatestOffer(c);
-      return Boolean(o) || ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status);
-    }).length;
-    const joinedCount = allCandidates.filter((c) => {
-      const o = getLatestOffer(c);
-      return c.placement_status === 'Joined' || c.pipelineStage === 'Joined' || c.finalPlacementStatus === 'Joined' || o?.offerStatus === 'Joined' || Boolean(o?.joiningConfirmedAt);
-    }).length;
+    const offersCount = backendStats?.offersCount ?? allCandidates.filter(
+      (c) => ['Offer Released', 'Offer Accepted', 'Accepted', 'Offer Declined', 'Declined', 'Joined'].includes(c.placement_status)
+    ).length;
+    const joinedCount = backendStats?.joinedCount ?? allCandidates.filter((c) => c.placement_status === 'Joined').length;
 
     return {
       newProfilesCount,
@@ -346,23 +446,22 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
       offersReleased: offersCount,
       candidatesJoined: joinedCount
     };
-  }, [allCandidates]);
+  }, [allCandidates, backendStats]);
 
   const coordNewProfiles = useMemo(
-    () => allCandidates.filter((c) => !c.sent_date && (c.placement_status === 'New' || !c.placement_status)),
+    () => allCandidates.filter((c) => c.placement_status === 'New'),
     [allCandidates]
   );
 
   const coordSentProfiles = useMemo(
-    () => allCandidates.filter((c) => Boolean(c.sent_date || c.sent_company_name)),
+    () => allCandidates.filter((c) => c.placement_status !== 'New'),
     [allCandidates]
   );
 
   const offerEligibleCandidates = useMemo(
     () => allCandidates.filter((c) =>
       c.company_response === 'Selected' ||
-      c.placement_status === 'Selected' ||
-      ['Offer Released', 'Accepted', 'Declined', 'Joined'].includes(c.placement_status)
+      ['Selected', 'Offer Released', 'Offer Accepted', 'Accepted', 'Offer Declined', 'Declined', 'Joined'].includes(c.placement_status)
     ),
     [allCandidates]
   );
@@ -377,6 +476,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
 
   const openSendToCompanyModal = (candidateIds, label) => {
     setActionError('');
+    setConfirmUnverifiedSend(false);
     setSendCompanyModal({ candidateIds, label });
     const firstComp = companiesList[0];
     setSendCompanyForm({
@@ -395,11 +495,17 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     const compName = sendCompanyForm.mode === 'existing'
       ? (companiesList.find((c) => c.id === sendCompanyForm.companyId)?.name || sendCompanyForm.companyName)
       : sendCompanyForm.companyName;
-    const compEmail = sendCompanyForm.mode === 'existing'
-      ? (companiesList.find((c) => c.id === sendCompanyForm.companyId)?.email || sendCompanyForm.companyEmail)
-      : sendCompanyForm.companyEmail;
+    const compEmail = String(
+      sendCompanyForm.companyEmail ||
+      (sendCompanyForm.mode === 'existing' ? companiesList.find((c) => c.id === sendCompanyForm.companyId)?.email : '') ||
+      ''
+    ).trim();
     if (!String(compName || '').trim()) {
       setActionError('Please select or enter a company name.');
+      return;
+    }
+    if (!compEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(compEmail)) {
+      setActionError('A valid company email is required before sending.');
       return;
     }
     setSubmittingAction(true);
@@ -418,15 +524,20 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setActionError(data.message || 'Failed to send to company.');
+        const errMsg = data.message || 'Failed to send email to company.';
+        setActionError(errMsg);
+        setFeedbackBanner({ type: 'error', text: errMsg });
+        await loadData(true);
         return;
       }
-      setFeedbackBanner({ type: 'success', text: `Sent ${data.sentCount || sendCompanyModal.candidateIds.length} profile(s) to ${data.companyName}.` });
+      setFeedbackBanner({ type: 'success', text: `Emailed ${data.sentCount || sendCompanyModal.candidateIds.length} profile(s) to ${data.companyName} (${data.companyEmail || compEmail}).` });
       setSendCompanyModal(null);
       setSelectedIds([]);
       await loadData(true);
     } catch (_) {
-      setActionError('Network error while sending to company.');
+      const errMsg = 'Network error while sending to company.';
+      setActionError(errMsg);
+      setFeedbackBanner({ type: 'error', text: errMsg });
     } finally {
       setSubmittingAction(false);
     }
@@ -524,7 +635,19 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     }
   };
 
+  useEffect(() => {
+    if (!feedbackBanner) return undefined;
+    const timer = setTimeout(() => setFeedbackBanner(null), 6000);
+    return () => clearTimeout(timer);
+  }, [feedbackBanner]);
+
   const handleQuickOfferStatusUpdate = async (offerId, candName, status) => {
+    if (status === 'Accepted' || status === 'Declined') {
+      const ok = window.confirm(
+        `Manual Override: Candidate response is normally submitted by the candidate in the Candidate Portal.\n\nAre you sure you want to manually set ${candName}'s offer status to "${status}"?`
+      );
+      if (!ok) return;
+    }
     const headers = await buildHeaders();
     const res = await fetch(`/api/interview-placement/placement/offers/${encodeURIComponent(offerId)}/status`, {
       method: 'POST',
@@ -549,10 +672,8 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
           // Still show if statusFilter explicitly asks, else focus on coordination candidates or all
         }
       } else if (activeTab === 'interviews') {
-        const lr = getLatestRound(c);
-        if (!lr && !['Scheduling Pending', 'Confirmation Pending', 'Scheduled', 'Confirmed', 'Rescheduled', 'Candidate No-Show', 'Feedback Pending'].includes(c.interviewStatus)) {
-          return false;
-        }
+        const hasSent = Boolean(c.sent_date || c.sent_company_name || (c.placement_status && c.placement_status !== 'New'));
+        if (!hasSent) return false;
       } else if (activeTab === 'submissions') {
         if (!c.latestInterviewResult && (c.employerSubmissions || []).length === 0) return false;
       } else if (activeTab === 'offers') {
@@ -605,60 +726,76 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     }
   };
 
-  const openScheduleModal = (cand, isNextRound = false) => {
-    const latest = getLatestRound(cand);
-    const useExisting = !isNextRound && latest && !latest.finalRecommendation;
-    const roundNum = useExisting ? latest.roundNumber || 1 : (cand.interviewRounds?.length || 0) + 1;
+  const openScheduleModal = (cand) => {
+    const ci = cand.companyInterview || null;
+    setActionError('');
     setScheduleCandidate(cand);
+    const defaultMode = ci?.interviewMode === 'Offline' ? 'Onsite' : (ci?.interviewMode || 'Online');
     setScheduleForm({
-      id: useExisting ? latest.id : '',
-      roundNumber: roundNum,
-      roundName: useExisting ? latest.roundName : `Round ${roundNum} — ${roundNum > 1 ? 'Next Interview Round' : 'Technical & Competency'}`,
-      interviewerId: useExisting ? latest.interviewerId : (cand.assignedInterviewerId || ''),
-      interviewerName: useExisting ? latest.interviewerName : (cand.assignedInterviewerName || ''),
-      interviewDate: (useExisting && latest.interviewDate) || new Date().toISOString().slice(0, 10),
-      interviewTime: (useExisting && latest.interviewTime) || '11:00',
-      interviewMode: (useExisting && latest.interviewMode) || 'Online',
-      meetingLink: (useExisting && latest.meetingLink) || '',
-      officeLocation: (useExisting && latest.officeLocation) || 'Revival International Hub',
-      instructions: (useExisting && latest.instructions) || '',
-      status: useExisting ? 'Rescheduled' : 'Scheduled',
-      availabilityConfirmed: true,
-      sendDetailsToCandidate: true
+      id: ci?.id || '',
+      companyName: cand.sent_company_name || ci?.companyName || cand.companyName || '',
+      jobTitle: ci?.jobTitle || cand.jobTitle || '',
+      interviewDate: ci?.interviewDate || new Date().toISOString().slice(0, 10),
+      interviewTime: ci?.interviewTime || '11:00',
+      interviewMode: ['Online', 'Onsite', 'Phone'].includes(defaultMode) ? defaultMode : 'Online',
+      meetingLink: ci?.meetingLink || '',
+      venue: ci?.venue || '',
+      companyContact: ci?.companyContact || '',
+      notes: ci?.notes || '',
+      status: ['Scheduled', 'Completed', 'Cancelled', 'No Show'].includes(ci?.status) ? ci.status : 'Scheduled'
     });
   };
 
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
     if (!scheduleCandidate) return;
+    setActionError('');
+    if (!scheduleForm.interviewDate || !scheduleForm.interviewTime || !scheduleForm.interviewMode) {
+      setActionError('Interview date, time, and mode are required.');
+      return;
+    }
+    if (scheduleForm.status === 'Scheduled' && scheduleForm.interviewDate < todayISO) {
+      setActionError('Interview date cannot be in the past.');
+      return;
+    }
+    if (scheduleForm.interviewMode === 'Online' && !String(scheduleForm.meetingLink || '').trim()) {
+      setActionError('Meeting link is required for Online company interviews.');
+      return;
+    }
+
     const headers = await buildHeaders();
-    const selectedInt = interviewersList.find(
-      (i) => (i.employeeId || i.id) === scheduleForm.interviewerId || i.name === scheduleForm.interviewerName
-    );
     const res = await fetch('/api/interview-placement/interviews/schedule', {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        ...scheduleForm,
-        interviewerId: selectedInt?.employeeId || selectedInt?.id || scheduleForm.interviewerId,
-        interviewerName: selectedInt?.name || scheduleForm.interviewerName,
+        isCompanyInterview: true,
+        id: scheduleForm.id,
         candidateId: scheduleCandidate.candidateId,
         candidateName: scheduleCandidate.name,
         jobId: scheduleCandidate.jobId,
-        jobTitle: scheduleCandidate.jobTitle,
-        companyName: scheduleCandidate.companyName
+        jobTitle: scheduleForm.jobTitle || scheduleCandidate.jobTitle,
+        companyName: scheduleForm.companyName || scheduleCandidate.sent_company_name || scheduleCandidate.companyName,
+        interviewDate: scheduleForm.interviewDate,
+        interviewTime: scheduleForm.interviewTime,
+        interviewMode: scheduleForm.interviewMode,
+        meetingLink: scheduleForm.meetingLink,
+        venue: scheduleForm.venue,
+        companyContact: scheduleForm.companyContact,
+        notes: scheduleForm.notes,
+        status: scheduleForm.status
       })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to schedule interview.' });
+      setActionError(data.message || 'Failed to schedule company interview.');
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to schedule company interview.' });
       return;
     }
     setScheduleCandidate(null);
     window.dispatchEvent(new Event('sir-interview-queue-updated'));
     setFeedbackBanner({
       type: 'success',
-      text: `Interview ${scheduleForm.id ? 'rescheduled' : 'scheduled'} for ${scheduleCandidate.name} with ${selectedInt?.name || scheduleForm.interviewerName}.`
+      text: `Company interview ${scheduleForm.id ? 'updated' : 'scheduled'} for ${scheduleCandidate.name} (${scheduleForm.companyName || scheduleCandidate.companyName}).`
     });
     await loadData();
   };
@@ -686,36 +823,62 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
   };
 
   const handleQuickInterviewStatus = async (cand, nextStatus) => {
+    const ci = cand.companyInterview || null;
     const lr = getLatestRound(cand);
-    if (!lr?.id) {
-      setFeedbackBanner({ type: 'error', text: 'Schedule an interview first before updating status.' });
+    const targetId = ci?.id || lr?.id;
+    if (!targetId) {
+      setFeedbackBanner({ type: 'error', text: 'Schedule a company interview first before updating status.' });
       return;
     }
     const headers = await buildHeaders();
-    const res = await fetch(`/api/interview-placement/interviews/${encodeURIComponent(lr.id)}/status`, {
+    const res = await fetch(`/api/interview-placement/interviews/${encodeURIComponent(targetId)}/status`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ status: nextStatus, candidateName: cand.name })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to update interview status.' });
+      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to update company interview status.' });
       return;
     }
-    setFeedbackBanner({ type: 'success', text: `Interview status updated to "${nextStatus}" for ${cand.name}.` });
-    await loadData(true);
+    setFeedbackBanner({ type: 'success', text: `Company interview status updated to "${nextStatus}" for ${cand.name}.` });
+    await loadData();
   };
 
-  const openResultCommsModal = (cand) => {
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setOpenActionMenuId(null);
+        if (resultCommsCandidate) setResultCommsCandidate(null);
+        if (scheduleCandidate) setScheduleCandidate(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resultCommsCandidate, scheduleCandidate]);
+
+  const openResultCommsModal = (cand, initialTab = 'result') => {
+    setActionError('');
+    setResultModalTab(initialTab);
+    setShowEvalDetails(false);
     setResultCommsCandidate(cand);
+    const contactParts = String(cand.companyInterview?.companyContact || '').split('•').map((s) => s.trim());
+    setCompanyResultForm({
+      company_response: ['Selected', 'Rejected', 'On Hold'].includes(cand.company_response) ? cand.company_response : 'Selected',
+      response_date: cand.response_date || new Date().toISOString().slice(0, 10),
+      remarks: cand.company_remarks || '',
+      employerContactName: contactParts[0] || '',
+      employerContactEmail: contactParts[1] || '',
+      employerContactPhone: contactParts[2] || ''
+    });
     setCommForm({
       communicationType: cand.latestInterviewResult ? 'Inform Candidate About Interview Result' : 'Candidate Availability & Schedule Confirmation',
-      channel: 'Phone & Email',
+      channel: 'Email',
       notes: '',
       sendReminder: false
     });
     setSubForm({
-      companyName: cand.companyName || '',
+      companyName: cand.sent_company_name || cand.companyName || '',
       employerContactName: '',
       employerEmail: '',
       jobTitle: cand.jobTitle || '',
@@ -728,26 +891,87 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
     });
   };
 
-  const handleLogCommunication = async (e) => {
+  const handleSaveModalCompanyResult = async (e) => {
     e.preventDefault();
-    if (!resultCommsCandidate) return;
-    const headers = await buildHeaders();
-    const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(resultCommsCandidate.candidateId)}/communication`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        candidateName: resultCommsCandidate.name,
-        ...commForm
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success) {
-      setFeedbackBanner({ type: 'error', text: data.message || 'Failed to save communication record.' });
+    if (!resultCommsCandidate || submittingAction) return;
+    setActionError('');
+    if (!companyResultForm.response_date) {
+      setActionError('Result date is required.');
       return;
     }
-    setCommForm((p) => ({ ...p, notes: '', sendReminder: false }));
-    setFeedbackBanner({ type: 'success', text: `Communication history updated for ${resultCommsCandidate.name}.` });
-    await loadData(true);
+    setSubmittingAction(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(resultCommsCandidate.candidateId)}/company-response`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(companyResultForm)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const msg = data.message || 'Failed to save company result.';
+        setActionError(msg);
+        setFeedbackBanner({ type: 'error', text: msg });
+        return;
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: data.deduplicated
+          ? `Company result already up to date (${companyResultForm.company_response}).`
+          : `${resultCommsCandidate.name} marked ${companyResultForm.company_response}.${companyResultForm.company_response === 'Selected' ? ' Moved to Placement & Offers.' : ''}`
+      });
+      await loadData();
+    } catch (_) {
+      setActionError('Network error while saving company result.');
+      setFeedbackBanner({ type: 'error', text: 'Network error while saving company result.' });
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const handleLogCommunication = async (e) => {
+    e.preventDefault();
+    if (!resultCommsCandidate || submittingAction) return;
+    setActionError('');
+    if (!String(commForm.notes || '').trim()) {
+      setActionError('Communication notes are required.');
+      return;
+    }
+    setSubmittingAction(true);
+    try {
+      const headers = await buildHeaders();
+      const res = await fetch(`/api/interview-placement/placement/${encodeURIComponent(resultCommsCandidate.candidateId)}/communication`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          candidateName: resultCommsCandidate.name,
+          ...commForm
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const msg = data.message || 'Failed to save communication record.';
+        setActionError(msg);
+        setFeedbackBanner({ type: 'error', text: msg });
+        return;
+      }
+      setCommForm((p) => ({ ...p, notes: '', sendReminder: false }));
+      const emailInfo = data.deliveryStatus === 'Failed'
+        ? ` (Email Failed: ${data.deliveryError || 'Check SMTP'})`
+        : data.deliveryStatus === 'Sent'
+          ? ' (Email Sent)'
+          : '';
+      setFeedbackBanner({
+        type: data.deliveryStatus === 'Failed' ? 'error' : 'success',
+        text: `Communication logged for ${resultCommsCandidate.name}${emailInfo}.`
+      });
+      await loadData();
+    } catch (_) {
+      setActionError('Network error while saving communication.');
+      setFeedbackBanner({ type: 'error', text: 'Network error while saving communication.' });
+    } finally {
+      setSubmittingAction(false);
+    }
   };
 
   const handleSubmitToCompany = async (e) => {
@@ -887,13 +1111,16 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
         </div>
 
         {feedbackBanner && (
-          <div className={`p-3.5 rounded-2xl border font-bold flex items-center justify-between ${
-            feedbackBanner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-              : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
-          }`}>
-            <span>{feedbackBanner.text}</span>
-            <button type="button" onClick={() => setFeedbackBanner(null)} className="underline cursor-pointer">Dismiss</button>
+          <div
+            role="alert"
+            className={`fixed bottom-5 right-5 z-50 max-w-md p-3.5 rounded-2xl border shadow-xl font-bold flex items-center justify-between gap-4 animate-in fade-in ${
+              feedbackBanner.type === 'success'
+                ? 'bg-emerald-50 dark:bg-navy-900 border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-navy-900 border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-300'
+            }`}
+          >
+            <span className="text-xs">{feedbackBanner.text}</span>
+            <button type="button" onClick={() => setFeedbackBanner(null)} className="text-xs underline cursor-pointer shrink-0">Dismiss</button>
           </div>
         )}
 
@@ -935,7 +1162,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 <div key={n.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
                   <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
                   <p className="text-slate-600 dark:text-slate-400 mt-0.5">{n.message}</p>
-                  <p className="text-[10px] text-slate-400 mt-1">{new Date(n.createdAt).toLocaleString()}</p>
+                  <p className="text-[10px] text-slate-400 mt-1">{formatTimestamp(n.createdAt)}</p>
                 </div>
               ))}
             </div>
@@ -947,7 +1174,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 <div key={a.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">{a.action}</span>
-                    <span className="text-[10px] text-slate-400">{new Date(a.createdAt).toLocaleString()}</span>
+                    <span className="text-[10px] text-slate-400">{formatTimestamp(a.createdAt)}</span>
                   </div>
                   <p className="text-slate-600 dark:text-slate-400">{a.candidateName} • By {a.employeeName} ({a.employeeRole})</p>
                   {a.remarks && <p className="text-[11px] text-slate-500 mt-0.5">{a.remarks}</p>}
@@ -1046,10 +1273,32 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                               <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
                               <p className="text-[10px] text-slate-500">{c.email} • {c.phone}</p>
                             </td>
-                            <td className="p-3 max-w-[200px] truncate text-slate-600 dark:text-slate-300">{c.skills || '—'}</td>
+                            <td className="p-3 max-w-[220px]">
+                              {(() => {
+                                const skillsArr = parseSkillsList(c.skills);
+                                if (skillsArr.length === 0) return <span className="text-slate-400">—</span>;
+                                return (
+                                  <div className="flex flex-wrap gap-1">
+                                    {skillsArr.slice(0, 4).map((sk, idx) => (
+                                      <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-200 text-[10px] font-bold">
+                                        {sk}
+                                      </span>
+                                    ))}
+                                    {skillsArr.length > 4 && <span className="text-[10px] text-slate-400">+{skillsArr.length - 4}</span>}
+                                  </div>
+                                );
+                              })()}
+                            </td>
                             <td className="p-3 whitespace-nowrap">{c.totalExperience || '—'}</td>
                             <td className="p-3 whitespace-nowrap font-semibold text-slate-900 dark:text-white">{c.jobTitle}</td>
-                            <td className="p-3 whitespace-nowrap">{c.assignedInterviewerName || 'Interviewer'}</td>
+                            <td className="p-3 whitespace-nowrap">
+                              <p className="font-semibold text-slate-900 dark:text-white">{c.assignedInterviewerName || 'Interviewer'}</p>
+                              {(c.latestInterviewResult || c.latestInterviewScore) && (
+                                <p className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">
+                                  Interviewer rating: {c.latestInterviewResult || 'Evaluated'}{c.latestInterviewScore ? ` (${c.latestInterviewScore}/5)` : ''}
+                                </p>
+                              )}
+                            </td>
                             <td className="p-3 whitespace-nowrap text-[10px]">
                               <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
                                 BGV: {c.background_status || c.verificationGate?.bgvStatus || 'Verified'} • Visa: {c.visa_status || c.verificationGate?.visaStatus || 'Verified'}
@@ -1086,26 +1335,46 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                       <th className="p-3">Sent Date</th>
                       <th className="p-3">Message</th>
                       <th className="p-3">Status</th>
+                      <th className="p-3">Email Delivery</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
-                    {coordSentProfiles.map((c) => (
-                      <tr key={c.candidateId} onClick={() => setReadOnlyProfile(c)} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 cursor-pointer">
-                        <td className="p-3 font-bold text-slate-900 dark:text-white">{c.name}</td>
-                        <td className="p-3">{c.jobTitle}</td>
-                        <td className="p-3">
-                          <p className="font-bold text-slate-900 dark:text-white">{c.sent_company_name || c.companyName}</p>
-                          <p className="text-[10px] text-slate-500">{c.sent_company_email || '—'}</p>
-                        </td>
-                        <td className="p-3 font-mono">{c.sent_date || '—'}</td>
-                        <td className="p-3 max-w-xs truncate text-slate-500">{c.sent_message || '—'}</td>
-                        <td className="p-3">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[c.placement_status || 'Sent to Company'] || STATUS_BADGE_MAP['Sent to Company']}`}>
-                            {c.placement_status || 'Sent to Company'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {coordSentProfiles.map((c) => {
+                      const emailStatus = c.latestCompanyEmailLog?.status || (c.sent_company_email ? 'sent' : '');
+                      return (
+                        <tr key={c.candidateId} onClick={() => setReadOnlyProfile(c)} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 cursor-pointer">
+                          <td className="p-3 font-bold text-slate-900 dark:text-white">{c.name}</td>
+                          <td className="p-3">{c.jobTitle}</td>
+                          <td className="p-3">
+                            <p className="font-bold text-slate-900 dark:text-white">{c.sent_company_name || c.companyName}</p>
+                            <p className="text-[10px] text-slate-500">{c.sent_company_email || '—'}</p>
+                          </td>
+                          <td className="p-3 font-mono">{c.sent_date || '—'}</td>
+                          <td className="p-3 max-w-xs truncate text-slate-500">{c.sent_message || '—'}</td>
+                          <td className="p-3">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[c.placement_status || 'Sent to Company'] || STATUS_BADGE_MAP['Sent to Company']}`}>
+                              {c.placement_status || 'Sent to Company'}
+                            </span>
+                          </td>
+                          <td className="p-3 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            {emailStatus === 'failed' ? (
+                              <button
+                                type="button"
+                                onClick={() => openSendToCompanyModal([c.candidateId], c.name)}
+                                title={c.latestCompanyEmailLog?.error || 'Email delivery failed — click to retry'}
+                                className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 cursor-pointer"
+                              >
+                                Email failed - Retry
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                Email sent
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1291,8 +1560,16 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
             </div>
           </div>
         ) : (
-          /* CANDIDATE COORDINATION TABLE */
+          /* COMPANY INTERVIEW TABLE */
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-3xl p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-serif text-lg font-bold text-slate-900 dark:text-white">Company Interview</h3>
+                <p className="text-slate-500 dark:text-slate-400">
+                  Schedule and track single-stage employer interviews for candidates sent to partner companies.
+                </p>
+              </div>
+            </div>
             <div className="flex flex-col sm:flex-row gap-3 justify-between">
               <div className="relative flex-1 max-w-md">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -1300,7 +1577,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search candidate name, phone, email, company, job position..."
+                  placeholder="Search candidate name, email, company, position..."
                   className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl pl-9 pr-3 py-2 text-xs font-semibold focus:outline-none focus:border-gold-500"
                 />
               </div>
@@ -1310,7 +1587,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 className="bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl px-3 py-2 font-semibold"
               >
                 <option value="all">All Placement &amp; Interview Statuses</option>
-                {['New', 'Sent to Company', 'Selected', 'Rejected', 'On Hold', 'Offer Released', 'Accepted', 'Declined', 'Joined'].map((s) => (
+                {['Sent to Company', 'Interview Scheduled', 'Interview Completed', 'Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].map((s) => (
                   <option key={`st-${s}`} value={s}>Status: {s}</option>
                 ))}
                 {INTERVIEW_STATUS_OPTIONS.map((s) => (
@@ -1320,14 +1597,14 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
             </div>
 
             {loading ? (
-              <div className="py-10 text-center text-slate-500 font-bold">Loading assigned candidates from database...</div>
+              <div className="py-10 text-center text-slate-500 font-bold">Loading company interviews from database...</div>
             ) : filteredCandidates.length === 0 ? (
               <div className="py-12 text-center bg-slate-50 dark:bg-navy-950 rounded-2xl border border-dashed border-slate-300 dark:border-navy-800 space-y-1">
                 <p className="font-serif text-base font-bold text-slate-700 dark:text-slate-200">
-                  No Assigned Candidates in This View
+                  No Sent Candidates Ready for Company Interview
                 </p>
                 <p className="text-slate-500 dark:text-slate-400">
-                  Candidates assigned to you by HR Operations (or Super Admin) appear here automatically for scheduling, result follow-up, and placement tracking.
+                  Send a candidate to a partner company from Candidate Coordination first. Sent candidates appear here for company interview scheduling.
                 </p>
               </div>
             ) : (
@@ -1335,76 +1612,72 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-100 dark:bg-navy-950 text-slate-700 dark:text-gold-400 uppercase text-[10px] font-extrabold border-b border-slate-200 dark:border-navy-800">
-                      <th className="p-3 whitespace-nowrap">Candidate Name</th>
-                      <th className="p-3 whitespace-nowrap">Contact Number</th>
-                      <th className="p-3 whitespace-nowrap">Email</th>
-                      <th className="p-3 whitespace-nowrap">Company Name</th>
-                      <th className="p-3 whitespace-nowrap">Job Position</th>
-                      <th className="p-3 whitespace-nowrap">Interviewer Name</th>
-                      <th className="p-3 whitespace-nowrap">Interview Date</th>
-                      <th className="p-3 whitespace-nowrap">Interview Status</th>
-                      <th className="p-3 whitespace-nowrap">Visa &amp; Verification</th>
-                      <th className="p-3 whitespace-nowrap">Placement Status</th>
-                      {isExecutiveOverride && <th className="p-3 whitespace-nowrap">Coordinator</th>}
-                      <th className="p-3 text-right whitespace-nowrap">Action</th>
+                      <th className="p-3 whitespace-nowrap sticky left-0 z-10 min-w-[200px] max-w-[220px] bg-slate-100 dark:bg-navy-950 border-r border-slate-200 dark:border-navy-800">Candidate</th>
+                      <th className="p-3 whitespace-nowrap min-w-[210px] max-w-[260px]">Company &amp; Position</th>
+                      <th className="p-3 whitespace-nowrap min-w-[175px]">Interview Date</th>
+                      <th className="p-3 whitespace-nowrap min-w-[130px]">Interview Status</th>
+                      <th className="p-3 whitespace-nowrap min-w-[165px]">Visa &amp; Verification</th>
+                      <th className="p-3 whitespace-nowrap min-w-[140px]">Placement Status</th>
+                      {isExecutiveOverride && <th className="p-3 whitespace-nowrap min-w-[140px]">Coordinator</th>}
+                      <th className="p-3 text-right whitespace-nowrap min-w-[235px]">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-navy-800">
                     {filteredCandidates.map((c) => {
+                      const ci = c.companyInterview || null;
                       const lr = getLatestRound(c);
                       const lo = getLatestOffer(c);
-                      const effIntStatus = lr?.status || c.interviewStatus || 'Scheduling Pending';
-                      const effPlaceStatus =
-                        lo?.finalPlacementStatus ||
-                        (c.latestInterviewResult === 'Selected'
-                          ? (c.verificationGate?.clearedForPlacement
-                              ? (c.pipelineStage === 'Visa & Verification Pending' ? 'Selection Confirmed' : (c.pipelineStage || 'Selection Confirmed'))
-                              : 'Visa & Verification Pending')
-                          : c.finalPlacementStatus || c.pipelineStage);
+                      const intDate = ci?.interviewDate || lr?.interviewDate || '';
+                      const intTime = ci?.interviewTime || lr?.interviewTime || '';
+                      const effIntStatus = ci?.status || (lr?.status === 'Confirmed' ? 'Scheduled' : lr?.status) || (intDate ? 'Scheduled' : 'Not Scheduled');
+                      const effPlaceStatus = lo?.finalPlacementStatus || c.placement_status || c.finalPlacementStatus || 'Sent to Company';
+                      const compDisplay = c.sent_company_name || ci?.companyName || lo?.companyName || c.companyName || '—';
+                      const posDisplay = lo?.offeredJobRole || ci?.jobTitle || c.jobTitle || '—';
                       const isSelectedCand =
-                        c.latestInterviewResult === 'Selected' ||
-                        (c.placementOffers || []).length > 0 ||
-                        PLACEMENT_STATUS_OPTIONS.includes(c.pipelineStage) ||
-                        c.pipelineStage === 'Successfully Placed';
-                      const isVerificationCleared = Boolean(c.verificationGate?.clearedForPlacement);
+                        c.company_response === 'Selected' ||
+                        ['Selected', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(c.placement_status);
+                      const isDocsVerified = Boolean(c.verificationGate?.docCleared || c.docVerificationStatus === 'Verified' || c.docVerificationStatus === 'All Verified');
+                      const isBgvVerified = Boolean(c.verificationGate?.bgvCleared || c.background_status === 'Verified');
+                      const isVisaVerified = Boolean(c.verificationGate?.visaCleared || ['Verified', 'Not Required'].includes(c.visa_status));
+                      const isVerificationCleared = isDocsVerified && isBgvVerified && isVisaVerified;
                       const canOpenOfferModal = isSelectedCand && isVerificationCleared;
+                      const missingOfferChecks = [
+                        !isSelectedCand ? 'Company Result = Selected' : '',
+                        !isDocsVerified ? 'Docs Verified' : '',
+                        !isBgvVerified ? 'BGV Verified' : '',
+                        !isVisaVerified ? 'Visa Verified' : ''
+                      ].filter(Boolean);
+                      const hasAlreadyResult = ['Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(c.placement_status);
+                      const canOpenResultComms = effIntStatus === 'Completed' || hasAlreadyResult;
+                      const menuOpen = openActionMenuId === c.candidateId;
                       return (
-                        <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition">
-                          <td className="p-3 whitespace-nowrap">
-                            <p className="font-bold text-slate-900 dark:text-white">{c.name}</p>
-                            <p className="text-[10px] font-mono text-gold-700 dark:text-gold-400">{c.candidateId}</p>
+                        <tr key={c.candidateId} className="hover:bg-slate-50 dark:hover:bg-navy-950/60 transition h-[68px]">
+                          <td className="p-3 whitespace-nowrap sticky left-0 z-10 min-w-[200px] max-w-[220px] bg-white dark:bg-navy-900 border-r border-slate-200 dark:border-navy-800">
+                            <p className="font-bold text-slate-900 dark:text-white truncate" title={c.name}>{c.name}</p>
+                            <p className="text-[10px] text-slate-500 truncate" title={c.email || c.phone || c.candidateId}>{c.email || c.phone || c.candidateId}</p>
                           </td>
-                          <td className="p-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.phone || '—'}</td>
-                          <td className="p-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{c.email || '—'}</td>
-                          <td className="p-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">{lo?.companyName || c.companyName || '—'}</td>
-                          <td className="p-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">{lo?.offeredJobRole || c.jobTitle || '—'}</td>
-                          <td className="p-3 whitespace-nowrap">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200">
-                              {lr?.interviewerName || c.assignedInterviewerName || 'Unassigned'}
-                            </span>
+                          <td className="p-3 min-w-[210px] max-w-[260px]">
+                            <p className="font-bold text-slate-900 dark:text-white truncate" title={compDisplay}>{compDisplay}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate" title={posDisplay}>{posDisplay}</p>
                           </td>
-                          <td className="p-3 font-mono whitespace-nowrap">
-                            {lr?.interviewDate ? (
-                              <span>{lr.interviewDate} <span className="text-slate-500">{lr.interviewTime}</span></span>
+                          <td className="p-3 font-mono whitespace-nowrap min-w-[175px]">
+                            {intDate ? (
+                              <div>
+                                <span className="text-[11px]">{formatInterviewDateTime(intDate, intTime)}</span>
+                                {ci?.interviewMode && <p className="text-[10px] text-slate-500 font-sans">{ci.interviewMode}</p>}
+                              </div>
                             ) : (
                               <span className="text-slate-400">Not Scheduled</span>
                             )}
                           </td>
-                          <td className="p-3 whitespace-nowrap">
-                            <div className="space-y-1">
-                              <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effIntStatus] || STATUS_BADGE_MAP['Scheduling Pending']}`}>
-                                {effIntStatus}
-                              </span>
-                              {c.latestInterviewResult && (
-                                <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                                  Result: {c.latestInterviewResult}{c.latestInterviewScore ? ` (${c.latestInterviewScore}/5)` : ''}
-                                </p>
-                              )}
-                            </div>
+                          <td className="p-3 whitespace-nowrap min-w-[130px]">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effIntStatus] || STATUS_BADGE_MAP['Not Scheduled']}`}>
+                              {effIntStatus}
+                            </span>
                           </td>
-                          <td className="p-3 whitespace-nowrap">
+                          <td className="p-3 whitespace-nowrap min-w-[165px]">
                             {c.verificationGate ? (
-                              <div className="space-y-1">
+                              <div className="space-y-0.5">
                                 <span
                                   className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
                                     isVerificationCleared
@@ -1423,13 +1696,13 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                               <span className="text-[11px] text-slate-400">Not Initiated</span>
                             )}
                           </td>
-                          <td className="p-3 whitespace-nowrap">
+                          <td className="p-3 whitespace-nowrap min-w-[140px]">
                             <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${STATUS_BADGE_MAP[effPlaceStatus] || 'bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-300 border-slate-300'}`}>
-                              {effPlaceStatus || 'Coordination Pending'}
+                              {effPlaceStatus}
                             </span>
                           </td>
                           {isExecutiveOverride && (
-                            <td className="p-3 whitespace-nowrap">
+                            <td className="p-3 whitespace-nowrap min-w-[140px]">
                               <select
                                 value={c.assignedCoordinatorName || ''}
                                 onChange={(e) => handleAssignCoordinator(c.candidateId, e.target.value)}
@@ -1442,51 +1715,120 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                               </select>
                             </td>
                           )}
-                          <td className="p-3 text-right whitespace-nowrap">
-                            <div className="inline-flex flex-wrap justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openScheduleModal(c)}
-                                className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="Coordinate & Schedule / Reschedule Interview"
-                              >
-                                <CalendarPlus className="w-3.5 h-3.5" /> {lr ? 'Schedule / Edit' : 'Schedule'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSendQuickReminder(c)}
-                                className="px-2 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="Send Interview Reminder to Candidate"
-                              >
-                                <Bell className="w-3.5 h-3.5" /> Remind
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openResultCommsModal(c)}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                                title="View Read-Only Evaluation & Log Communication"
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Result &amp; Comms
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canOpenOfferModal}
-                                onClick={() => openPlacementModal(c)}
-                                className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 ${
-                                  canOpenOfferModal
-                                    ? 'bg-gold-500 text-navy-950 cursor-pointer hover:opacity-90'
-                                    : 'bg-slate-100 dark:bg-navy-800 text-slate-400 cursor-not-allowed'
-                                }`}
-                                title={
-                                  canOpenOfferModal
-                                    ? 'Manage Offer Letter & Joining Confirmation'
-                                    : !isSelectedCand
-                                    ? 'Available once candidate is Selected'
-                                    : `Blocked until Visa & Verification clears: ${(c.verificationGate?.blockers || ['Pending check']).join(', ')}`
-                                }
-                              >
-                                <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
-                              </button>
+                          <td className="p-3 text-right whitespace-nowrap min-w-[235px]">
+                            <div className="inline-flex items-center justify-end gap-1.5 relative">
+                              {effIntStatus === 'Not Scheduled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openScheduleModal(c)}
+                                  className="px-3 py-1.5 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                                >
+                                  <CalendarPlus className="w-3.5 h-3.5" /> Schedule
+                                </button>
+                              )}
+
+                              {effIntStatus === 'Scheduled' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickInterviewStatus(c, 'Completed')}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Mark Completed
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openScheduleModal(c)}
+                                    className="px-2.5 py-1.5 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 cursor-pointer hover:bg-blue-100"
+                                  >
+                                    Reschedule
+                                  </button>
+                                </>
+                              )}
+
+                              {effIntStatus !== 'Not Scheduled' && effIntStatus !== 'Scheduled' && (
+                                <>
+                                  {canOpenOfferModal ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openPlacementModal(c)}
+                                      className="px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] inline-flex items-center gap-1 bg-gold-500 text-navy-950 cursor-pointer hover:opacity-90"
+                                    >
+                                      <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
+                                    </button>
+                                  ) : isSelectedCand ? (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      title={`Locked — Required: ${missingOfferChecks.join(', ')}`}
+                                      className="px-2.5 py-1.5 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 bg-slate-100 dark:bg-navy-800 text-slate-400 cursor-not-allowed"
+                                    >
+                                      <Award className="w-3.5 h-3.5" /> Offer &amp; Joining
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    disabled={!canOpenResultComms}
+                                    onClick={() => openResultCommsModal(c)}
+                                    className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 ${
+                                      canOpenResultComms
+                                        ? 'bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 text-slate-800 dark:text-slate-200 cursor-pointer'
+                                        : 'bg-slate-100 dark:bg-navy-800 text-slate-400 cursor-not-allowed'
+                                    }`}
+                                    title={canOpenResultComms ? 'Record Company Result & Communication' : 'Available once interview is Completed'}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" /> Result &amp; Comms
+                                  </button>
+                                </>
+                              )}
+
+                              {effIntStatus !== 'Not Scheduled' && (
+                                <div className="relative">
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenActionMenuId(menuOpen ? null : c.candidateId)}
+                                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                    title="More actions"
+                                  >
+                                    <MoreVertical className="w-3.5 h-3.5" />
+                                  </button>
+                                  {menuOpen && (
+                                    <div className="absolute right-0 mt-1 w-40 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-30 py-1 text-left">
+                                      <button
+                                        type="button"
+                                        onClick={() => { setOpenActionMenuId(null); handleSendQuickReminder(c); }}
+                                        className="w-full px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-navy-800 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <Bell className="w-3.5 h-3.5 text-amber-500" /> Remind
+                                      </button>
+                                      {effIntStatus === 'Scheduled' ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => { setOpenActionMenuId(null); handleQuickInterviewStatus(c, 'Cancelled'); }}
+                                          className="w-full px-3 py-1.5 text-[11px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <X className="w-3.5 h-3.5" /> Cancel Interview
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => { setOpenActionMenuId(null); openScheduleModal(c); }}
+                                          className="w-full px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-navy-800 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <CalendarPlus className="w-3.5 h-3.5 text-blue-500" /> Schedule / Edit
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => { setOpenActionMenuId(null); openResultCommsModal(c, 'communication'); }}
+                                        className="w-full px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-navy-800 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <MessageSquare className="w-3.5 h-3.5 text-indigo-500" /> Communication
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1500,102 +1842,85 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
         )}
       </div>
 
-      {/* INTERVIEW SCHEDULING & COORDINATION MODAL */}
+      {/* SCHEDULE COMPANY INTERVIEW MODAL (Single Stage) */}
       {scheduleCandidate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
           <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center border-b border-slate-200 dark:border-navy-800 pb-3">
               <div>
                 <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
-                  Coordinate &amp; Schedule Interview — {scheduleCandidate.name}
+                  Schedule Company Interview — {scheduleCandidate.name}
                 </h3>
-                <p className="text-slate-500">{scheduleCandidate.companyName} • {scheduleCandidate.jobTitle} • {scheduleCandidate.phone}</p>
+                <p className="text-slate-500">Single-stage employer interview • {scheduleCandidate.email || scheduleCandidate.phone}</p>
               </div>
               <button type="button" onClick={() => setScheduleCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
 
-            {/* Quick Attendance / Progress Updater */}
-            {getLatestRound(scheduleCandidate) && (
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold">Track Current Attendance / Progress:</span>
-                <select
-                  value={getLatestRound(scheduleCandidate)?.status || 'Scheduled'}
-                  onChange={(e) => handleQuickInterviewStatus(scheduleCandidate, e.target.value)}
-                  className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-lg px-2.5 py-1 font-bold"
-                >
-                  {INTERVIEW_STATUS_OPTIONS.filter((s) => s !== 'Completed').map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             <form onSubmit={handleSaveSchedule} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-bold mb-1">Interview Round *</label>
-                <input required value={scheduleForm.roundName} onChange={(e) => setScheduleForm({ ...scheduleForm, roundName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+                <label className="block font-bold mb-1">Company</label>
+                <input readOnly value={scheduleForm.companyName} className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold text-slate-700 dark:text-slate-300" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Coordinate Available Interviewer *</label>
-                <select required value={scheduleForm.interviewerName} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewerName: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
-                  <option value="">Select Interviewer</option>
-                  {interviewersList.map((emp) => (
-                    <option key={emp.id} value={emp.name}>
-                      {emp.name} ({emp.activeAssignedCount || 0} active)
-                    </option>
-                  ))}
-                </select>
+                <label className="block font-bold mb-1">Position</label>
+                <input readOnly value={scheduleForm.jobTitle} className="w-full bg-slate-100 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold text-slate-700 dark:text-slate-300" />
               </div>
               <div>
                 <label className="block font-bold mb-1">Interview Date *</label>
-                <input required type="date" value={scheduleForm.interviewDate} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewDate: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
+                <input
+                  required
+                  type="date"
+                  min={scheduleForm.status === 'Scheduled' ? todayISO : undefined}
+                  value={scheduleForm.interviewDate}
+                  onChange={(e) => setScheduleForm({ ...scheduleForm, interviewDate: e.target.value })}
+                  className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                />
               </div>
               <div>
                 <label className="block font-bold mb-1">Interview Time *</label>
                 <input required type="time" value={scheduleForm.interviewTime} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewTime: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold" />
               </div>
               <div>
-                <label className="block font-bold mb-1">Interview Mode</label>
+                <label className="block font-bold mb-1">Mode *</label>
                 <select value={scheduleForm.interviewMode} onChange={(e) => setScheduleForm({ ...scheduleForm, interviewMode: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
                   <option value="Online">Online</option>
-                  <option value="Offline">Offline</option>
+                  <option value="Onsite">Onsite</option>
                   <option value="Phone">Phone</option>
                 </select>
               </div>
               <div>
-                <label className="block font-bold mb-1">Interview Status</label>
+                <label className="block font-bold mb-1">Status *</label>
                 <select value={scheduleForm.status} onChange={(e) => setScheduleForm({ ...scheduleForm, status: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold">
-                  {INTERVIEW_STATUS_OPTIONS.filter((s) => s !== 'Completed').map((s) => (
+                  {INTERVIEW_STATUS_OPTIONS.map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block font-bold mb-1">Share Meeting Link</label>
-                <input type="url" placeholder="https://meet.google.com/..." value={scheduleForm.meetingLink} onChange={(e) => setScheduleForm({ ...scheduleForm, meetingLink: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Share Venue / Office Information</label>
-                <input value={scheduleForm.officeLocation} onChange={(e) => setScheduleForm({ ...scheduleForm, officeLocation: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+              {scheduleForm.interviewMode === 'Online' && (
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Meeting Link *</label>
+                  <input required type="url" placeholder="https://meet.google.com/..." value={scheduleForm.meetingLink} onChange={(e) => setScheduleForm({ ...scheduleForm, meetingLink: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                </div>
+              )}
+              {scheduleForm.interviewMode === 'Onsite' && (
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Venue</label>
+                  <input placeholder="Office address / floor / room..." value={scheduleForm.venue} onChange={(e) => setScheduleForm({ ...scheduleForm, venue: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                </div>
+              )}
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">Company Contact / Panel</label>
+                <input placeholder="e.g. Sarah Ahmed (HR Manager) / +971..." value={scheduleForm.companyContact} onChange={(e) => setScheduleForm({ ...scheduleForm, companyContact: e.target.value })} className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-bold mb-1">Instructions &amp; Company Coordination Notes</label>
-                <textarea rows={2} value={scheduleForm.instructions} onChange={(e) => setScheduleForm({ ...scheduleForm, instructions: e.target.value })} placeholder="Candidate prep instructions & company coordinator notes..." className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
+                <label className="block font-bold mb-1">Notes</label>
+                <textarea rows={2} value={scheduleForm.notes} onChange={(e) => setScheduleForm({ ...scheduleForm, notes: e.target.value })} placeholder="Candidate prep instructions or company interview notes..." className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5" />
               </div>
-              <div className="sm:col-span-2 flex flex-wrap gap-4">
-                <label className="flex items-center gap-2 font-bold cursor-pointer">
-                  <input type="checkbox" checked={scheduleForm.availabilityConfirmed} onChange={(e) => setScheduleForm({ ...scheduleForm, availabilityConfirmed: e.target.checked })} />
-                  <span>Candidate availability confirmed</span>
-                </label>
-                <label className="flex items-center gap-2 font-bold cursor-pointer">
-                  <input type="checkbox" checked={scheduleForm.sendDetailsToCandidate} onChange={(e) => setScheduleForm({ ...scheduleForm, sendDetailsToCandidate: e.target.checked })} />
-                  <span>Send interview details &amp; link/venue to candidate</span>
-                </label>
-              </div>
+              {actionError && <p className="sm:col-span-2 text-rose-600 font-bold text-xs">{actionError}</p>}
               <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setScheduleCandidate(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer">
-                  {scheduleForm.id ? 'Update & Reschedule Interview' : 'Assign & Save Schedule'}
+                  {scheduleForm.id ? 'Update Company Interview' : 'Save Company Interview'}
                 </button>
               </div>
             </form>
@@ -1603,175 +1928,315 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
         </div>
       )}
 
-      {/* READ-ONLY EVALUATION VIEW + COMMUNICATION HISTORY + RESULT FOLLOW-UP MODAL */}
-      {resultCommsCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm">
-          <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
-            <div className="flex justify-between items-start border-b border-slate-200 dark:border-navy-800 pb-3">
-              <div>
-                <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
-                  Interview Result Tracking &amp; Communication — {resultCommsCandidate.name}
-                </h3>
-                <p className="text-slate-500">{resultCommsCandidate.jobTitle} • {resultCommsCandidate.companyName} • {resultCommsCandidate.phone}</p>
-              </div>
-              <button type="button" onClick={() => setResultCommsCandidate(null)} className="p-1 cursor-pointer"><X className="w-5 h-5" /></button>
-            </div>
-
-            {/* Read-Only Interviewer Evaluation */}
-            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="font-extrabold uppercase text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5" /> Interviewer Submitted Evaluation (Read-Only)
-                </h4>
-                {resultCommsCandidate.latestInterviewResult && (
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-white dark:bg-navy-900 border border-emerald-300">
-                    Result: {resultCommsCandidate.latestInterviewResult} ({resultCommsCandidate.latestInterviewScore || '—'}/5)
-                  </span>
-                )}
-              </div>
-
-              {(resultCommsCandidate.interviewRounds || []).filter((r) => r.finalRecommendation).length === 0 ? (
-                <p className="text-slate-600 dark:text-slate-400">
-                  No interview evaluation submitted yet by the assigned Interviewer.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {resultCommsCandidate.interviewRounds.filter((r) => r.finalRecommendation).map((r) => (
-                    <div key={r.id} className="p-3.5 rounded-xl bg-white dark:bg-navy-900 border border-emerald-200 dark:border-navy-700 space-y-2">
-                      <div className="flex flex-wrap justify-between items-center gap-2">
-                        <span className="font-bold">{r.roundName} • Evaluated by {r.evaluatedBy || r.interviewerName}</span>
-                        <span className="font-extrabold text-gold-700 dark:text-gold-400">Avg: {r.averageScore}/5 • {r.finalRecommendation}</span>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-                        <div><strong>Technical:</strong> {r.scoreTechnical}/5</div>
-                        <div><strong>Communication:</strong> {r.scoreCommunication}/5</div>
-                        <div><strong>Problem Solving:</strong> {r.scoreProblemSolving}/5</div>
-                        <div><strong>Job Knowledge:</strong> {r.scoreJobKnowledge}/5</div>
-                        <div><strong>Overall:</strong> {r.scoreOverall}/5</div>
-                      </div>
-                      <p><strong>Strengths:</strong> {r.strengths || '—'}</p>
-                      <p><strong>Areas of Improvement:</strong> {r.areasOfImprovement || '—'}</p>
-                      <p><strong>Interview Feedback:</strong> {r.interviewerRemarks || '—'}</p>
-                    </div>
-                  ))}
+      {/* CLEAN 3-TAB RESULT & COMMS MODAL */}
+      {resultCommsCandidate && (() => {
+        const ci = resultCommsCandidate.companyInterview || null;
+        const lr = getLatestRound(resultCommsCandidate);
+        const effIntStatus = ci?.status || (lr?.status === 'Confirmed' ? 'Scheduled' : lr?.status) || 'Not Scheduled';
+        const hasAlreadyResult = ['Selected', 'Rejected', 'On Hold', 'Offer Released', 'Offer Accepted', 'Offer Declined', 'Joined'].includes(resultCommsCandidate.placement_status);
+        const canEditResult = effIntStatus === 'Completed' || hasAlreadyResult;
+        const evalRounds = (resultCommsCandidate.interviewRounds || []).filter((r) => r.finalRecommendation);
+        const primaryEval = evalRounds[evalRounds.length - 1] || null;
+        const combinedHistory = (() => {
+          const items = [];
+          const seen = new Set();
+          for (const h of resultCommsCandidate.placementStageHistory || []) {
+            const key = `${h.stage}::${h.status}::${String(h.createdAt || '').slice(0, 16)}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              items.push({ id: h.id, title: `${h.stage}: ${h.status}`, remarks: h.remarks, actor: `${h.actorName} (${h.actorRole})`, createdAt: h.createdAt, kind: 'stage' });
+            }
+          }
+          for (const a of resultCommsCandidate.activityLogs || []) {
+            const key = `${a.action}::${a.newStatus}::${String(a.createdAt || '').slice(0, 16)}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              items.push({ id: a.id, title: a.action, remarks: a.remarks, actor: `${a.employeeName} (${a.employeeRole})`, createdAt: a.createdAt, kind: 'activity' });
+            }
+          }
+          return items.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        })();
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-950/75 backdrop-blur-sm" role="dialog" aria-modal="true">
+            <div className="bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 rounded-3xl max-w-[720px] w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+              {/* Sticky Header */}
+              <div className="px-6 pt-5 pb-3 border-b border-slate-200 dark:border-navy-800 shrink-0 bg-white dark:bg-navy-900 space-y-3">
+                <div className="flex justify-between items-start gap-3">
+                  <div className="min-w-0">
+                    <h3 className="font-serif text-xl font-bold text-slate-900 dark:text-white truncate">
+                      {resultCommsCandidate.name}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {resultCommsCandidate.sent_company_name || resultCommsCandidate.companyName || '—'} • {resultCommsCandidate.jobTitle || '—'}{resultCommsCandidate.phone ? ` • ${resultCommsCandidate.phone}` : ''}
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setResultCommsCandidate(null)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer shrink-0" aria-label="Close modal">
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
-              )}
 
-              {/* Next Round or Proceed to Placement actions */}
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = resultCommsCandidate;
-                    setResultCommsCandidate(null);
-                    openScheduleModal(target, true);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer inline-flex items-center gap-1"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" /> Coordinate Next Interview Round
-                </button>
-                {resultCommsCandidate.latestInterviewResult === 'Selected' && (
-                  resultCommsCandidate.verificationGate?.clearedForPlacement ? (
+                {/* Collapsed Read-Only Interviewer Rating Chip */}
+                {(resultCommsCandidate.latestInterviewResult || primaryEval) && (
+                  <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5" />
+                        Interviewer rating: {resultCommsCandidate.latestInterviewScore || primaryEval?.averageScore || '—'}/5 - {resultCommsCandidate.latestInterviewResult || primaryEval?.finalRecommendation} - by {primaryEval?.evaluatedBy || primaryEval?.interviewerName || resultCommsCandidate.assignedInterviewerName || 'Interviewer'}
+                      </span>
+                      {primaryEval && (
+                        <button
+                          type="button"
+                          onClick={() => setShowEvalDetails((v) => !v)}
+                          className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          {showEvalDetails ? <>Hide details <ChevronUp className="w-3.5 h-3.5" /></> : <>View details <ChevronDown className="w-3.5 h-3.5" /></>}
+                        </button>
+                      )}
+                    </div>
+                    {showEvalDetails && primaryEval && (
+                      <div className="mt-2 pt-2 border-t border-emerald-200 dark:border-emerald-500/20 space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                          <div><strong>Technical:</strong> {primaryEval.scoreTechnical}/5</div>
+                          <div><strong>Communication:</strong> {primaryEval.scoreCommunication}/5</div>
+                          <div><strong>Problem Solving:</strong> {primaryEval.scoreProblemSolving}/5</div>
+                          <div><strong>Job Knowledge:</strong> {primaryEval.scoreJobKnowledge}/5</div>
+                          <div><strong>Overall:</strong> {primaryEval.scoreOverall}/5</div>
+                        </div>
+                        <p><strong>Strengths:</strong> {primaryEval.strengths || '—'}</p>
+                        <p><strong>Feedback:</strong> {primaryEval.interviewerRemarks || '—'}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Sticky 3 Tabs */}
+                <div className="flex gap-1.5 pt-1">
+                  {[
+                    { id: 'result', label: 'Company Result' },
+                    { id: 'communication', label: `Communication (${(resultCommsCandidate.communicationLogs || []).length})` },
+                    { id: 'history', label: `History (${combinedHistory.length})` }
+                  ].map((t) => (
                     <button
+                      key={t.id}
                       type="button"
-                      onClick={() => {
-                        const target = resultCommsCandidate;
-                        setResultCommsCandidate(null);
-                        openPlacementModal(target);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-gold-500 text-navy-950 font-extrabold cursor-pointer inline-flex items-center gap-1"
+                      onClick={() => { setActionError(''); setResultModalTab(t.id); }}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                        resultModalTab === t.id
+                          ? 'bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950'
+                          : 'bg-slate-100 dark:bg-navy-950 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                      }`}
                     >
-                      <Award className="w-3.5 h-3.5" /> Open Placement &amp; Offer Tracking
+                      {t.label}
                     </button>
-                  ) : (
-                    <span className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 font-bold inline-flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      Placement Locked — {resultCommsCandidate.verificationGate?.statusLabel || 'Visa & Verification Pending'}
-                      {(resultCommsCandidate.verificationGate?.blockers || []).length > 0 && ` (${resultCommsCandidate.verificationGate.blockers.join('; ')})`}
-                    </span>
-                  )
-                )}
-              </div>
-            </div>
-
-            {/* Candidate & Company Communication Form */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <form onSubmit={handleLogCommunication} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
-                <h4 className="font-serif text-base font-bold flex items-center gap-1.5"><MessageSquare className="w-4 h-4 text-gold-500" /> Log Candidate / Company Communication</h4>
-                <div>
-                  <label className="block font-bold mb-1">Communication Purpose</label>
-                  <select value={commForm.communicationType} onChange={(e) => setCommForm({ ...commForm, communicationType: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold">
-                    <option value="Candidate Availability & Schedule Confirmation">Candidate Availability &amp; Schedule Confirmation</option>
-                    <option value="Inform Candidate About Interview Result">Inform Candidate About Interview Result</option>
-                    <option value="Follow Up with Company">Follow Up with Company</option>
-                    <option value="Coordinate Next Interview Round">Coordinate Next Interview Round</option>
-                    <option value="Track Pending Decision">Track Pending Decision</option>
-                    <option value="Offer & Joining Follow-up">Offer &amp; Joining Follow-up</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">Channel</label>
-                  <select value={commForm.channel} onChange={(e) => setCommForm({ ...commForm, channel: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold">
-                    <option value="Phone & Email">Phone &amp; Email</option>
-                    <option value="Phone Call">Phone Call</option>
-                    <option value="WhatsApp">WhatsApp</option>
-                    <option value="Email">Email</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">Communication Notes *</label>
-                  <textarea required rows={3} value={commForm.notes} onChange={(e) => setCommForm({ ...commForm, notes: e.target.value })} placeholder="Record candidate response, company feedback follow-up, or next steps..." className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
-                </div>
-                <label className="flex items-center gap-2 font-bold cursor-pointer">
-                  <input type="checkbox" checked={commForm.sendReminder} onChange={(e) => setCommForm({ ...commForm, sendReminder: e.target.checked })} />
-                  <span>Also send interview reminder alert</span>
-                </label>
-                <button type="submit" className="w-full py-2 rounded-xl bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 font-extrabold cursor-pointer">
-                  Save Communication Log
-                </button>
-              </form>
-
-              {/* Company Submission Mini-Form */}
-              <form onSubmit={handleSubmitToCompany} className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-3">
-                <h4 className="font-serif text-base font-bold flex items-center gap-1.5"><Building2 className="w-4 h-4 text-blue-500" /> Company Coordination / Submission</h4>
-                <div className="grid grid-cols-2 gap-2">
-                  <input required placeholder="Company Name *" value={subForm.companyName} onChange={(e) => setSubForm({ ...subForm, companyName: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold" />
-                  <input required placeholder="Job Position *" value={subForm.jobTitle} onChange={(e) => setSubForm({ ...subForm, jobTitle: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2 font-bold" />
-                  <input placeholder="Employer Contact" value={subForm.employerContactName} onChange={(e) => setSubForm({ ...subForm, employerContactName: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
-                  <input placeholder="Proposed Salary" value={subForm.proposedSalary} onChange={(e) => setSubForm({ ...subForm, proposedSalary: e.target.value })} className="bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
-                </div>
-                <textarea rows={2} placeholder="Company follow-up or submission notes..." value={subForm.submissionRemarks} onChange={(e) => setSubForm({ ...subForm, submissionRemarks: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2" />
-                <button type="submit" className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold cursor-pointer">
-                  Submit / Update Company Record
-                </button>
-              </form>
-            </div>
-
-            {/* Candidate Communication History List */}
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-2">
-              <h4 className="font-extrabold uppercase text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5" /> Candidate Communication &amp; Coordination History ({(resultCommsCandidate.communicationLogs || []).length})
-              </h4>
-              {(resultCommsCandidate.communicationLogs || []).length === 0 ? (
-                <p className="text-slate-500">No communication entries logged yet.</p>
-              ) : (
-                <div className="space-y-2 max-h-52 overflow-y-auto">
-                  {resultCommsCandidate.communicationLogs.map((log) => (
-                    <div key={log.id} className="p-2.5 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800">
-                      <div className="flex justify-between gap-2">
-                        <span className="font-bold text-slate-900 dark:text-white">{log.action}</span>
-                        <span className="text-[10px] text-slate-400">{new Date(log.createdAt).toLocaleString()}</span>
-                      </div>
-                      <p className="text-slate-600 dark:text-slate-400">{log.remarks}</p>
-                      <p className="text-[10px] text-slate-400">Logged by {log.employeeName} ({log.employeeRole})</p>
-                    </div>
                   ))}
                 </div>
-              )}
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="p-6 overflow-y-auto flex-1 space-y-4">
+                {actionError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold">
+                    {actionError}
+                  </div>
+                )}
+
+                {resultModalTab === 'result' && (
+                  <form id="modal-company-result-form" onSubmit={handleSaveModalCompanyResult} className="space-y-4">
+                    {!canEditResult && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Company Result is locked until Company Interview status is marked <strong>Completed</strong>.</span>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Result *</label>
+                        <select
+                          disabled={!canEditResult || submittingAction}
+                          value={companyResultForm.company_response}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, company_response: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs font-bold disabled:opacity-50"
+                        >
+                          <option value="Selected">Selected</option>
+                          <option value="Rejected">Rejected</option>
+                          <option value="On Hold">On Hold</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Result Date *</label>
+                        <input
+                          required
+                          disabled={!canEditResult || submittingAction}
+                          type="date"
+                          value={companyResultForm.response_date}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, response_date: e.target.value })}
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs font-bold disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold mb-1.5">Company Feedback</label>
+                        <textarea
+                          rows={3}
+                          disabled={!canEditResult || submittingAction}
+                          value={companyResultForm.remarks}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, remarks: e.target.value })}
+                          placeholder="Feedback from the hiring manager or panel..."
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs disabled:opacity-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Employer Contact Name</label>
+                        <input
+                          disabled={!canEditResult || submittingAction}
+                          value={companyResultForm.employerContactName}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, employerContactName: e.target.value })}
+                          placeholder="e.g. Sarah Ahmed"
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs disabled:opacity-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Employer Contact Email</label>
+                        <input
+                          type="email"
+                          disabled={!canEditResult || submittingAction}
+                          value={companyResultForm.employerContactEmail}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, employerContactEmail: e.target.value })}
+                          placeholder="hr@company.com"
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold mb-1.5">Employer Contact Phone</label>
+                        <input
+                          disabled={!canEditResult || submittingAction}
+                          value={companyResultForm.employerContactPhone}
+                          onChange={(e) => setCompanyResultForm({ ...companyResultForm, employerContactPhone: e.target.value })}
+                          placeholder="+971 50 ..."
+                          className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {resultModalTab === 'communication' && (
+                  <div className="space-y-4">
+                    <form id="modal-comm-form" onSubmit={handleLogCommunication} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Purpose</label>
+                        <select value={commForm.communicationType} onChange={(e) => setCommForm({ ...commForm, communicationType: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs font-bold">
+                          <option value="Candidate Availability & Schedule Confirmation">Candidate Availability &amp; Schedule Confirmation</option>
+                          <option value="Inform Candidate About Interview Result">Inform Candidate About Interview Result</option>
+                          <option value="Follow Up with Company">Follow Up with Company</option>
+                          <option value="Track Pending Decision">Track Pending Decision</option>
+                          <option value="Offer & Joining Follow-up">Offer &amp; Joining Follow-up</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1.5">Channel</label>
+                        <select value={commForm.channel} onChange={(e) => setCommForm({ ...commForm, channel: e.target.value })} className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs font-bold">
+                          <option value="Email">Email</option>
+                          <option value="Phone">Phone</option>
+                          <option value="WhatsApp">WhatsApp</option>
+                          <option value="SMS">SMS</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold mb-1.5">Notes *</label>
+                        <textarea required rows={3} value={commForm.notes} onChange={(e) => setCommForm({ ...commForm, notes: e.target.value })} placeholder="Record candidate response, email message, or follow-up notes..." className="w-full bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 text-xs" />
+                      </div>
+                      <label className="sm:col-span-2 flex items-center gap-2 text-xs font-bold cursor-pointer">
+                        <input type="checkbox" checked={commForm.sendReminder} onChange={(e) => setCommForm({ ...commForm, sendReminder: e.target.checked })} />
+                        <span>Send interview reminder</span>
+                      </label>
+                    </form>
+
+                    <div className="space-y-2">
+                      <h4 className="font-extrabold uppercase text-[11px] text-slate-600 dark:text-slate-300">Communication Timeline</h4>
+                      {(resultCommsCandidate.communicationLogs || []).length === 0 ? (
+                        <p className="text-xs text-slate-500">No communication entries logged yet.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {resultCommsCandidate.communicationLogs.map((log) => {
+                            const isSent = /\[Delivery:\s*Sent/i.test(log.remarks || '');
+                            const isFailed = /\[Delivery:\s*Failed/i.test(log.remarks || '');
+                            const isEmail = /email/i.test(log.action || '');
+                            return (
+                              <div key={log.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                                    {isEmail ? <Mail className="w-3.5 h-3.5 text-indigo-500" /> : <Phone className="w-3.5 h-3.5 text-emerald-500" />}
+                                    {log.action}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    {isSent && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">Sent</span>}
+                                    {isFailed && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">Failed</span>}
+                                    <span className="text-[10px] font-mono text-slate-400">{formatTimestamp(log.createdAt)}</span>
+                                  </div>
+                                </div>
+                                <p className="text-slate-600 dark:text-slate-400">{log.remarks}</p>
+                                <p className="text-[10px] text-slate-400">Logged by {log.employeeName} ({log.employeeRole})</p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {resultModalTab === 'history' && (
+                  <div className="space-y-2">
+                    {combinedHistory.length === 0 ? (
+                      <p className="text-xs text-slate-500">No audit history recorded yet.</p>
+                    ) : (
+                      combinedHistory.map((item) => (
+                        <div key={item.id} className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1 text-xs">
+                          <div className="flex flex-wrap justify-between items-center gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white">{item.title}</span>
+                            <span className="text-[10px] font-mono text-slate-400">{formatTimestamp(item.createdAt)}</span>
+                          </div>
+                          {item.remarks && <p className="text-slate-600 dark:text-slate-400">{item.remarks}</p>}
+                          <p className="text-[10px] text-slate-400">By {item.actor}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="px-6 py-3.5 border-t border-slate-200 dark:border-navy-800 bg-white dark:bg-navy-900 shrink-0 flex items-center justify-end gap-2">
+                <button type="button" onClick={() => setResultCommsCandidate(null)} className="px-4 py-2 rounded-xl border border-slate-300 dark:border-navy-700 text-xs font-bold cursor-pointer">
+                  Close
+                </button>
+                {resultModalTab === 'result' && (
+                  <button
+                    type="submit"
+                    form="modal-company-result-form"
+                    disabled={!canEditResult || submittingAction}
+                    className="px-5 py-2 rounded-xl bg-gold-500 text-navy-950 text-xs font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    {submittingAction && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Save Result</span>
+                  </button>
+                )}
+                {resultModalTab === 'communication' && (
+                  <button
+                    type="submit"
+                    form="modal-comm-form"
+                    disabled={submittingAction}
+                    className="px-5 py-2 rounded-xl bg-navy-950 dark:bg-gold-500 text-white dark:text-navy-950 text-xs font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    {submittingAction && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Save &amp; Send</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* PLACEMENT MANAGEMENT (OFFER & JOINING TRACKING) MODAL */}
       {placementCandidate && (
@@ -1919,7 +2384,18 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 space-y-1.5">
                 <h4 className="font-extrabold uppercase text-[10px] text-gold-700 dark:text-gold-400">Profile &amp; Skills</h4>
                 <p><strong>Experience:</strong> {readOnlyProfile.totalExperience || '—'}</p>
-                <p><strong>Skills:</strong> {readOnlyProfile.skills || '—'}</p>
+                <div className="flex flex-wrap items-center gap-1">
+                  <strong>Skills:</strong>
+                  {parseSkillsList(readOnlyProfile.skills).length === 0 ? (
+                    <span>—</span>
+                  ) : (
+                    parseSkillsList(readOnlyProfile.skills).map((sk, idx) => (
+                      <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-navy-800 text-slate-700 dark:text-slate-200 text-[10px] font-bold">
+                        {sk}
+                      </span>
+                    ))
+                  )}
+                </div>
                 <p><strong>Education:</strong> {readOnlyProfile.education || '—'}</p>
                 <p><strong>Interviewer:</strong> {readOnlyProfile.assignedInterviewerName || '—'}</p>
                 <p><strong>Interviewer Notes:</strong> {readOnlyProfile.interview_notes || readOnlyProfile.notes || '—'}</p>
@@ -1966,7 +2442,7 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                           {(h.remarks || h.notes) && <p className="text-[11px] text-slate-500">{h.remarks || h.notes}</p>}
                           <p className="text-[10px] text-slate-400">By {h.actorName} ({h.actorRole})</p>
                         </div>
-                        <span className="text-[10px] text-slate-400 whitespace-nowrap">{new Date(h.createdAt).toLocaleString()}</span>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">{formatTimestamp(h.createdAt)}</span>
                       </div>
                     ))}
                 </div>
@@ -2024,29 +2500,42 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
               </div>
 
               {sendCompanyForm.mode === 'existing' ? (
-                <div>
-                  <label className="block font-bold mb-1">Choose Company *</label>
-                  <select
-                    required
-                    value={sendCompanyForm.companyId}
-                    onChange={(e) => {
-                      const found = companiesList.find((c) => c.id === e.target.value);
-                      setSendCompanyForm({
-                        ...sendCompanyForm,
-                        companyId: e.target.value,
-                        companyName: found?.name || '',
-                        companyEmail: found?.email || ''
-                      });
-                    }}
-                    className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
-                  >
-                    <option value="">Select company...</option>
-                    {companiesList.map((comp) => (
-                      <option key={comp.id} value={comp.id}>
-                        {comp.name}{comp.email ? ` (${comp.email})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold mb-1">Choose Company *</label>
+                    <select
+                      required
+                      value={sendCompanyForm.companyId}
+                      onChange={(e) => {
+                        const found = companiesList.find((c) => c.id === e.target.value);
+                        setSendCompanyForm({
+                          ...sendCompanyForm,
+                          companyId: e.target.value,
+                          companyName: found?.name || '',
+                          companyEmail: found?.email || ''
+                        });
+                      }}
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5 font-bold"
+                    >
+                      <option value="">Select company...</option>
+                      {companiesList.map((comp) => (
+                        <option key={comp.id} value={comp.id}>
+                          {comp.name}{comp.email ? ` (${comp.email})` : ' (No email saved)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Company Email *</label>
+                    <input
+                      required
+                      type="email"
+                      value={sendCompanyForm.companyEmail}
+                      onChange={(e) => setSendCompanyForm({ ...sendCompanyForm, companyEmail: e.target.value })}
+                      placeholder="hr@company.com"
+                      className="w-full bg-slate-50 dark:bg-navy-950 border border-slate-300 dark:border-navy-700 rounded-xl p-2.5"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -2061,8 +2550,9 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                     />
                   </div>
                   <div>
-                    <label className="block font-bold mb-1">Company Email</label>
+                    <label className="block font-bold mb-1">Company Email *</label>
                     <input
+                      required
                       type="email"
                       value={sendCompanyForm.companyEmail}
                       onChange={(e) => setSendCompanyForm({ ...sendCompanyForm, companyEmail: e.target.value })}
@@ -2084,11 +2574,50 @@ export const CrmPlacementCoordinator = ({ initialTab = 'queue' }) => {
                 />
               </div>
 
+              {(() => {
+                const selectedCands = allCandidates.filter((c) => sendCompanyModal.candidateIds.includes(c.candidateId));
+                const unverifiedCands = selectedCands.filter((c) => {
+                  const bgv = c.background_status || c.verificationGate?.bgvStatus || 'Pending';
+                  const visa = c.visa_status || c.verificationGate?.visaStatus || 'Pending';
+                  return bgv !== 'Verified' || !['Verified', 'Not Required'].includes(visa);
+                });
+                if (unverifiedCands.length === 0) return null;
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs space-y-2">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Warning: BGV or Visa Verification is still Pending for {unverifiedCands.map((u) => u.name).join(', ')}.
+                    </p>
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={confirmUnverifiedSend}
+                        onChange={(e) => setConfirmUnverifiedSend(e.target.checked)}
+                      />
+                      <span>I confirm sending despite pending BGV/Visa verification</span>
+                    </label>
+                  </div>
+                );
+              })()}
+
               {actionError && <p className="text-rose-600 font-bold">{actionError}</p>}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setSendCompanyModal(null)} className="px-4 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer">Cancel</button>
-                <button type="submit" disabled={submittingAction} className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold cursor-pointer disabled:opacity-50">
+                <button
+                  type="submit"
+                  disabled={
+                    submittingAction ||
+                    (allCandidates
+                      .filter((c) => sendCompanyModal.candidateIds.includes(c.candidateId))
+                      .some((c) => {
+                        const bgv = c.background_status || c.verificationGate?.bgvStatus || 'Pending';
+                        const visa = c.visa_status || c.verificationGate?.visaStatus || 'Pending';
+                        return bgv !== 'Verified' || !['Verified', 'Not Required'].includes(visa);
+                      }) && !confirmUnverifiedSend)
+                  }
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
                   {submittingAction ? 'Sending...' : 'Send to Company'}
                 </button>
               </div>
