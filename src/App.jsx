@@ -39,7 +39,6 @@ import { NotFound } from './pages/NotFound';
 import { UnifiedAuthModal } from './components/UnifiedAuthModal';
 import { UnifiedAuth } from './components/UnifiedAuth';
 import { CandidateOnboardingWizard } from './components/CandidateOnboardingWizard';
-import { EducationEnquiryModal } from './components/EducationEnquiryModal';
 import { CrmApp } from './crm/CrmApp';
 import { ErpApp } from './erp/ErpApp';
 
