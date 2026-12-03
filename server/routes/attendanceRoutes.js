@@ -1082,14 +1082,47 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
   // =========================================================================
   // HR Operations Employee Attendance Endpoints (/api/hr-ops/attendance/*)
   // =========================================================================
+  const DASHBOARD_CACHE_TTL_MS = 15000;
+  const AUTO_MAINT_COOLDOWN_MS = 60000;
+  const dashboardResponseCache = new Map();
+  const dashboardInFlightMap = new Map();
+  const lastAutoMaintCheckMap = new Map();
+
+  const invalidateDashboardCacheFor = (employeeId = null) => {
+    if (!employeeId) {
+      dashboardResponseCache.clear();
+      lastAutoMaintCheckMap.clear();
+      return;
+    }
+    const prefix = `${employeeId}::`;
+    for (const key of dashboardResponseCache.keys()) {
+      if (key.startsWith(prefix)) dashboardResponseCache.delete(key);
+    }
+    lastAutoMaintCheckMap.delete(employeeId);
+  };
+
+  // Invalidate attendance dashboard cache immediately after any attendance/shift/leave mutation
+  app.use(['/api/hr-ops', '/api/hr/attendance', '/api/crm/shifts'], (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          const isGlobalMutation = /\/(admin\/record|shift-roster|shifts\/assign|leaves\/.+\/decision|regularizations\/.+\/review|late-approvals\/.+\/decision)/.test(req.path || '');
+          if (isGlobalMutation) {
+            invalidateDashboardCacheFor(null);
+          } else {
+            invalidateDashboardCacheFor(req.authEmployee?.employeeId || req.body?.employeeId || null);
+          }
+        }
+      });
+    }
+    next();
+  });
+
   app.get('/api/hr-ops/attendance/dashboard', requireCrmAuth, requireHrOpsRole, async (req, res) => {
     try {
       const db = await getDb();
       const employee = req.authEmployee;
       const ipAddress = getClientIp(req);
-      const shiftConfig = await getEmployeeShift(db, employee);
-
-      await autoFlagStaleMissingCheckouts(db, employee, shiftConfig, ipAddress);
 
       const now = new Date();
       const nowParts = getCompanyDateTimeParts(now);
@@ -1110,156 +1143,193 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
         ? req.query.endDate
         : monthEndStr;
 
-      const currentMonthStr = `${nowParts.year}-${String(nowParts.month).padStart(2, '0')}`;
-      const currLastDay = new Date(Date.UTC(nowParts.year, nowParts.month, 0)).getUTCDate();
-      const currMonthStart = `${currentMonthStr}-01`;
-      const currMonthEnd = `${currentMonthStr}-${String(currLastDay).padStart(2, '0')}`;
+      const cacheKey = `${employee.employeeId}::${requestedMonth}::${startDateStr}::${endDateStr}`;
+      const forceRefresh = req.query.refresh === '1' || req.query.force === '1';
 
-      // Query range covers both selected view range and current month cleanly
-      const queryMinDate = startDateStr < currMonthStart ? startDateStr : currMonthStart;
-      const queryMaxDate = endDateStr > currMonthEnd ? endDateStr : currMonthEnd;
-
-      const minQueryDate = addDaysToDateStr(queryMinDate, -1);
-      await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
-      const [allEmpRecords, allEmpBreaks, allHolidays, leaveRequests] = await Promise.all([
-        db.all(
-          `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
-          [employee.employeeId]
-        ),
-        db.all(
-          `SELECT * FROM attendance_breaks WHERE employeeId = ? ORDER BY breakStartAt ASC`,
-          [employee.employeeId]
-        ),
-        db.all(`SELECT * FROM company_holidays ORDER BY holidayDate ASC`),
-        db.all(
-          `SELECT * FROM employee_leave_requests WHERE employeeId = ? ORDER BY startDate DESC`,
-          [employee.employeeId]
-        )
-      ]);
-
-      const dbRecords = (allEmpRecords || []).filter(
-        (r) => r.workDate >= minQueryDate && r.workDate <= queryMaxDate
-      );
-      const recordIdSet = new Set(dbRecords.map((r) => r.id));
-      const breaksByAttendanceId = {};
-      for (const b of allEmpBreaks || []) {
-        if (!recordIdSet.has(b.attendanceId)) continue;
-        if (!breaksByAttendanceId[b.attendanceId]) breaksByAttendanceId[b.attendanceId] = [];
-        breaksByAttendanceId[b.attendanceId].push(b);
+      if (!forceRefresh) {
+        const cached = dashboardResponseCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          return res.json(cached.payload);
+        }
+        if (dashboardInFlightMap.has(cacheKey)) {
+          const payload = await dashboardInFlightMap.get(cacheKey);
+          return res.json(payload);
+        }
       }
 
-      const holidays = (allHolidays || []).filter(
-        (h) => h.holidayDate >= queryMinDate && h.holidayDate <= queryMaxDate
-      );
+      const buildDashboardPayload = async () => {
+        const shiftConfig = await getEmployeeShift(db, employee);
 
-      // Selected Month / Range dataset (for Calendar + History Table)
-      const rangeDataset = buildAttendanceDataset({
-        employee,
-        shiftConfig,
-        dbRecords,
-        breaksByAttendanceId,
-        holidays,
-        leaveRequests,
-        startDateStr,
-        endDateStr,
-        now
-      });
+        const lastMaintAt = lastAutoMaintCheckMap.get(employee.employeeId) || 0;
+        if (forceRefresh || Date.now() - lastMaintAt > AUTO_MAINT_COOLDOWN_MS) {
+          await autoFlagStaleMissingCheckouts(db, employee, shiftConfig, ipAddress);
+          await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig);
+          lastAutoMaintCheckMap.set(employee.employeeId, Date.now());
+        }
 
-      // Current Month KPIs (always up to date for dashboard summary cards)
-      const currentMonthDataset =
-        startDateStr === currMonthStart && endDateStr === currMonthEnd
-          ? rangeDataset
-          : buildAttendanceDataset({
-            employee,
-            shiftConfig,
-            dbRecords,
-            breaksByAttendanceId,
-            holidays,
-            leaveRequests,
-            startDateStr: currMonthStart,
-            endDateStr: currMonthEnd,
-            now
-          });
+        const currentMonthStr = `${nowParts.year}-${String(nowParts.month).padStart(2, '0')}`;
+        const currLastDay = new Date(Date.UTC(nowParts.year, nowParts.month, 0)).getUTCDate();
+        const currMonthStart = `${currentMonthStr}-01`;
+        const currMonthEnd = `${currentMonthStr}-${String(currLastDay).padStart(2, '0')}`;
 
-      // Determine today's active/latest attendance record & active open break
-      const activeOpenRecord =
-        (allEmpRecords || [])
-          .filter((r) => !r.checkOutAt && ['In Progress', 'Late', 'Present'].includes(r.status))
-          .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))[0] || null;
-      const todayWorkDate = resolveCheckInWorkDate(nowParts, shiftConfig);
-      const todayRecordRaw =
-        activeOpenRecord ||
-        dbRecords.find((r) => r.workDate === todayWorkDate) ||
-        dbRecords.find((r) => r.workDate === nowParts.dateStr) ||
-        null;
+        // Query range covers both selected view range and current month cleanly
+        const queryMinDate = startDateStr < currMonthStart ? startDateStr : currMonthStart;
+        const queryMaxDate = endDateStr > currMonthEnd ? endDateStr : currMonthEnd;
+        const minQueryDate = addDaysToDateStr(queryMinDate, -1);
 
-      const todayBreaks = todayRecordRaw ? breaksByAttendanceId[todayRecordRaw.id] || [] : [];
-      const activeOpenBreak = todayBreaks.find((b) => !b.breakEndAt) || null;
-      const todayDayObj =
-        currentMonthDataset.days.find((d) => d.date === (todayRecordRaw?.workDate || nowParts.dateStr)) ||
-        null;
+        const [allEmpRecords, allEmpBreaks, allHolidays, leaveRequests, regularizations, notifications] = await Promise.all([
+          db.all(
+            `SELECT * FROM attendance_records WHERE employeeId = ? ORDER BY workDate DESC`,
+            [employee.employeeId]
+          ),
+          db.all(
+            `SELECT * FROM attendance_breaks WHERE employeeId = ? ORDER BY breakStartAt ASC`,
+            [employee.employeeId]
+          ),
+          db.all(`SELECT * FROM company_holidays ORDER BY holidayDate ASC`),
+          db.all(
+            `SELECT * FROM employee_leave_requests WHERE employeeId = ? ORDER BY startDate DESC`,
+            [employee.employeeId]
+          ),
+          db.all(
+            `SELECT * FROM attendance_regularizations WHERE employeeId = ? ORDER BY createdAt DESC LIMIT 50`,
+            [employee.employeeId]
+          ),
+          db.all(
+            `SELECT * FROM employee_notifications WHERE employeeId = ? ORDER BY createdAt DESC LIMIT 30`,
+            [employee.employeeId]
+          )
+        ]);
 
-      const regularizations = await db.all(
-        `SELECT * FROM attendance_regularizations WHERE employeeId = ? ORDER BY createdAt DESC LIMIT 50`,
-        [employee.employeeId]
-      );
+        const dbRecords = (allEmpRecords || []).filter(
+          (r) => r.workDate >= minQueryDate && r.workDate <= queryMaxDate
+        );
+        const recordIdSet = new Set(dbRecords.map((r) => r.id));
+        const breaksByAttendanceId = {};
+        for (const b of allEmpBreaks || []) {
+          if (!recordIdSet.has(b.attendanceId)) continue;
+          if (!breaksByAttendanceId[b.attendanceId]) breaksByAttendanceId[b.attendanceId] = [];
+          breaksByAttendanceId[b.attendanceId].push(b);
+        }
 
-      const notifications = await db.all(
-        `SELECT * FROM employee_notifications WHERE employeeId = ? ORDER BY createdAt DESC LIMIT 30`,
-        [employee.employeeId]
-      );
+        const holidays = (allHolidays || []).filter(
+          (h) => h.holidayDate >= queryMinDate && h.holidayDate <= queryMaxDate
+        );
 
-      const unreadNotificationsCount = notifications.filter((n) => Number(n.isRead) === 0).length;
-      const missingCheckoutRecords = (allEmpRecords || [])
-        .filter((r) => r.status === 'Missing Checkout')
-        .sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')));
-      const autoLogoutNotice = getRecentAutoLogoutNotice(allEmpRecords, nowParts.dateStr);
-
-      res.json({
-        success: true,
-        data: {
+        // Selected Month / Range dataset (for Calendar + History Table)
+        const rangeDataset = buildAttendanceDataset({
           employee,
-          timezone: COMPANY_TIMEZONE,
-          serverNowIso: now.toISOString(),
-          todayDate: nowParts.dateStr,
-          activeShift: shiftConfig,
-          autoLogoutNotice,
-          today: {
-            record: todayRecordRaw
-              ? {
-                ...todayRecordRaw,
-                breaks: todayBreaks,
-                activeBreak: activeOpenBreak
-              }
-              : null,
-            daySummary: todayDayObj,
-            isCheckedIn: Boolean(todayRecordRaw && !todayRecordRaw.checkOutAt && ['In Progress', 'Late'].includes(todayRecordRaw.status)),
-            hasCheckedOut: Boolean(todayRecordRaw && todayRecordRaw.checkOutAt),
-            isOnBreak: Boolean(activeOpenBreak),
-            canCheckIn:
-              !activeOpenRecord &&
-              !(todayRecordRaw && todayRecordRaw.workDate === todayWorkDate),
-            canCheckOut: Boolean(
-              activeOpenRecord ||
-              (todayRecordRaw && !todayRecordRaw.checkOutAt && ['In Progress', 'Late'].includes(todayRecordRaw.status))
-            )
-          },
-          summary: currentMonthDataset.summary,
-          workingHours: currentMonthDataset.workingHours,
-          rangeSummary: rangeDataset.summary,
-          rangeWorkingHours: rangeDataset.workingHours,
-          selectedMonth: requestedMonth,
-          range: { startDate: startDateStr, endDate: endDateStr },
-          history: [...rangeDataset.days].reverse(),
-          calendarDays: rangeDataset.days,
+          shiftConfig,
+          dbRecords,
+          breaksByAttendanceId,
           holidays,
           leaveRequests,
-          regularizations,
-          missingCheckoutRecords,
-          notifications,
-          unreadNotificationsCount
+          startDateStr,
+          endDateStr,
+          now
+        });
+
+        // Current Month KPIs (always up to date for dashboard summary cards)
+        const currentMonthDataset =
+          startDateStr === currMonthStart && endDateStr === currMonthEnd
+            ? rangeDataset
+            : buildAttendanceDataset({
+              employee,
+              shiftConfig,
+              dbRecords,
+              breaksByAttendanceId,
+              holidays,
+              leaveRequests,
+              startDateStr: currMonthStart,
+              endDateStr: currMonthEnd,
+              now
+            });
+
+        // Determine today's active/latest attendance record & active open break
+        const activeOpenRecord =
+          (allEmpRecords || [])
+            .filter((r) => !r.checkOutAt && ['In Progress', 'Late', 'Present'].includes(r.status))
+            .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))[0] || null;
+        const todayWorkDate = resolveCheckInWorkDate(nowParts, shiftConfig);
+        const todayRecordRaw =
+          activeOpenRecord ||
+          dbRecords.find((r) => r.workDate === todayWorkDate) ||
+          dbRecords.find((r) => r.workDate === nowParts.dateStr) ||
+          null;
+
+        const todayBreaks = todayRecordRaw ? breaksByAttendanceId[todayRecordRaw.id] || [] : [];
+        const activeOpenBreak = todayBreaks.find((b) => !b.breakEndAt) || null;
+        const todayDayObj =
+          currentMonthDataset.days.find((d) => d.date === (todayRecordRaw?.workDate || nowParts.dateStr)) ||
+          null;
+
+        const unreadNotificationsCount = (notifications || []).filter((n) => Number(n.isRead) === 0).length;
+        const missingCheckoutRecords = (allEmpRecords || [])
+          .filter((r) => r.status === 'Missing Checkout')
+          .sort((a, b) => String(b.workDate || '').localeCompare(String(a.workDate || '')));
+        const autoLogoutNotice = getRecentAutoLogoutNotice(allEmpRecords, nowParts.dateStr);
+
+        return {
+          success: true,
+          data: {
+            employee,
+            timezone: COMPANY_TIMEZONE,
+            serverNowIso: now.toISOString(),
+            todayDate: nowParts.dateStr,
+            activeShift: shiftConfig,
+            autoLogoutNotice,
+            today: {
+              record: todayRecordRaw
+                ? {
+                  ...todayRecordRaw,
+                  breaks: todayBreaks,
+                  activeBreak: activeOpenBreak
+                }
+                : null,
+              daySummary: todayDayObj,
+              isCheckedIn: Boolean(todayRecordRaw && !todayRecordRaw.checkOutAt && ['In Progress', 'Late'].includes(todayRecordRaw.status)),
+              hasCheckedOut: Boolean(todayRecordRaw && todayRecordRaw.checkOutAt),
+              isOnBreak: Boolean(activeOpenBreak),
+              canCheckIn:
+                !activeOpenRecord &&
+                !(todayRecordRaw && todayRecordRaw.workDate === todayWorkDate),
+              canCheckOut: Boolean(
+                activeOpenRecord ||
+                (todayRecordRaw && !todayRecordRaw.checkOutAt && ['In Progress', 'Late'].includes(todayRecordRaw.status))
+              )
+            },
+            summary: currentMonthDataset.summary,
+            workingHours: currentMonthDataset.workingHours,
+            rangeSummary: rangeDataset.summary,
+            rangeWorkingHours: rangeDataset.workingHours,
+            selectedMonth: requestedMonth,
+            range: { startDate: startDateStr, endDate: endDateStr },
+            history: [...rangeDataset.days].reverse(),
+            calendarDays: rangeDataset.days,
+            holidays,
+            leaveRequests,
+            regularizations,
+            missingCheckoutRecords,
+            notifications,
+            unreadNotificationsCount
+          }
+        };
+      };
+
+      const inFlightPromise = buildDashboardPayload();
+      dashboardInFlightMap.set(cacheKey, inFlightPromise);
+      try {
+        const payload = await inFlightPromise;
+        dashboardResponseCache.set(cacheKey, {
+          expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS,
+          payload
+        });
+        res.json(payload);
+      } finally {
+        if (dashboardInFlightMap.get(cacheKey) === inFlightPromise) {
+          dashboardInFlightMap.delete(cacheKey);
         }
-      });
+      }
     } catch (error) {
       console.error('Attendance dashboard error:', error);
       res.status(500).json({ success: false, message: 'Failed to load attendance dashboard.' });
@@ -4809,6 +4879,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const nowParts = getCompanyDateTimeParts(now);
     await refreshAttendanceTables(db, ['attendance_records', 'attendance_breaks', 'daily_work_reports'], 0);
     const shiftConfig = await getEmployeeShift(db, employee);
+    await autoCloseMidnightSessionsForEmployee(db, employee.employeeId, now, shiftConfig).catch(() => {});
     const workDate = resolveCheckInWorkDate(nowParts, shiftConfig);
 
     const [allEmpRecords, allEmpBreaks, allEmpReports, allTasks] = await Promise.all([
@@ -4818,9 +4889,16 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       db.all(`SELECT id, serviceTitle AS title, taskStatus AS status, priority, dueDate FROM hr_task_assignments WHERE assignedEmployeeId = ?`, [employee.employeeId]).catch(() => [])
     ]);
 
+    const isSessionStillOpen = (r) =>
+      r &&
+      !r.checkOutAt &&
+      String(r.sessionStatus || '').toUpperCase() !== 'COMPLETED' &&
+      r.status !== 'Missing Checkout' &&
+      r.status !== 'Auto-Logged Out';
+
     const openRec =
       (allEmpRecords || [])
-        .filter((r) => !r.checkOutAt)
+        .filter((r) => isSessionStillOpen(r) && (r.workDate === workDate || Number(r.isOvernightShift) === 1))
         .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))[0] || null;
     const todayRec = openRec || (allEmpRecords || []).find((r) => r.workDate === workDate) || null;
     const targetDate = todayRec?.workDate || workDate;
@@ -4837,9 +4915,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const isShiftFinished = Number.isFinite(shiftEndMs) ? now.getTime() >= shiftEndMs : false;
 
     let workingMinutes = 0;
-    if (todayRec?.checkOutAt) {
+    if (todayRec?.checkOutAt || (todayRec && !isSessionStillOpen(todayRec))) {
       workingMinutes = Math.max(0, Number(todayRec.netWorkMinutes || 0));
-    } else if (todayRec?.checkInAt) {
+    } else if (todayRec?.checkInAt && isSessionStillOpen(todayRec)) {
       const checkInMs = new Date(todayRec.checkInAt).getTime();
       if (Number.isFinite(checkInMs)) {
         const grossMins = Math.max(0, Math.round((now.getTime() - checkInMs) / 60000));
@@ -4937,10 +5015,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
     const additionalRemarks = String(body?.additionalRemarks || '').trim();
 
     const errors = {};
-    if (!workCompleted) errors.workCompleted = 'Work completed today is required.';
-    if (!tasksCompleted) errors.tasksCompleted = 'Tasks completed is required.';
-    if (!workInProgress) errors.workInProgress = 'Work in progress is required.';
-    if (!plannedNextSteps) errors.plannedNextSteps = 'Planned next steps are required.';
+    if (!workCompleted) errors.workCompleted = 'Please describe the work completed today before logging out.';
 
     if (Object.keys(errors).length > 0) {
       return { validationErrors: errors };
@@ -5205,17 +5280,24 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
       const employee = req.authEmployee;
       const canViewAll = HR_LEADERSHIP_ROLES.includes(employee.role);
       const targetDate = req.query?.date ? String(req.query.date).trim() : '';
+      const targetMonth = req.query?.month ? String(req.query.month).trim() : '';
       const targetEmployeeId = req.query?.employeeId ? String(req.query.employeeId).trim() : '';
 
+      await refreshAttendanceTables(db, ['daily_work_reports'], 0);
       const allReports = await db.all(`SELECT * FROM daily_work_reports`).catch(() => []);
       const filtered = (allReports || [])
         .filter((r) => {
           if (!canViewAll && r.employeeId !== employee.employeeId) return false;
           if (targetEmployeeId && r.employeeId !== targetEmployeeId) return false;
           if (targetDate && r.reportDate !== targetDate) return false;
+          if (targetMonth && !String(r.reportDate || '').startsWith(targetMonth)) return false;
           return true;
         })
-        .sort((a, b) => String(b.submittedAt || b.reportDate || '').localeCompare(String(a.submittedAt || a.reportDate || '')));
+        .sort((a, b) => String(b.submittedAt || b.reportDate || '').localeCompare(String(a.submittedAt || a.reportDate || '')))
+        .map((r) => ({
+          ...r,
+          workingHoursFormatted: formatMinutesDuration(Number(r.workingMinutesAtReport || 0))
+        }));
 
       res.json({
         success: true,
@@ -5492,9 +5574,9 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
               `${actor.name} (${actor.role}) applied for ${cleanType} (${cleanStart}${cleanEnd !== cleanStart ? ` to ${cleanEnd}` : ''}).`,
               nowIso
             ]
-          ).catch(() => {});
+          ).catch(() => { });
         }
-      } catch (_) {}
+      } catch (_) { }
 
       await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
       const created = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [id]);
@@ -5594,7 +5676,7 @@ export const registerAttendanceRoutes = (app, { getDb, getClientIp }) => {
           nextStatus === 'Approved' ? 'success' : 'warning',
           reviewedAt
         ]
-      ).catch(() => {});
+      ).catch(() => { });
 
       await refreshAttendanceTables(db, ['employee_leave_requests'], 0);
       const updated = await db.get(`SELECT * FROM employee_leave_requests WHERE id = ?`, [existing.id]);

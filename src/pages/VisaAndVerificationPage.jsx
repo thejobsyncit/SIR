@@ -51,6 +51,13 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
   const [submitSuccess, setSubmitSuccess] = useState(null);
   const [submitError, setSubmitError] = useState('');
 
+  // Sync candidate name whenever user profile updates
+  useEffect(() => {
+    if (user?.name && !candidateName) {
+      setCandidateName(user.name);
+    }
+  }, [user?.name]);
+
   // ==========================================
   // SECTION C: TRACKING STATE
   // ==========================================
@@ -63,44 +70,7 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
   // SECTION D: DOCUMENT VAULT STATE
   // ==========================================
   const [vaultCategory, setVaultCategory] = useState('All');
-  const [vaultDocs, setVaultDocs] = useState([
-    {
-      id: 'doc-vault-1',
-      name: 'Passport_Biodata_Page.pdf',
-      category: 'Passports & ID',
-      size: '2.4 MB',
-      uploadDate: '2026-11-20',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-2',
-      name: 'Degree_Certificate_Apostilled.pdf',
-      category: 'Degrees & Diplomas',
-      size: '4.8 MB',
-      uploadDate: '2026-11-21',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-3',
-      name: 'Experience_Letter_Senior_Specialist.pdf',
-      category: 'Experience Letters',
-      size: '1.2 MB',
-      uploadDate: '2026-11-22',
-      status: 'Verified',
-      fileUrl: '#'
-    },
-    {
-      id: 'doc-vault-4',
-      name: 'Police_Clearance_Certificate_PCC.pdf',
-      category: 'Police Clearance',
-      size: '1.7 MB',
-      uploadDate: '2026-11-23',
-      status: 'Under Review',
-      fileUrl: '#'
-    }
-  ]);
+  const [vaultDocs, setVaultDocs] = useState([]);
   const [previewDoc, setPreviewDoc] = useState(null);
   const [uploadVaultModal, setUploadVaultModal] = useState(false);
   const [newVaultDoc, setNewVaultDoc] = useState({ name: '', category: 'Degrees & Diplomas', file: null });
@@ -116,45 +86,75 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
     }
   }, [user]);
 
-  // Load candidate saved summary if authenticated
+  // Load candidate saved summary if authenticated (with real-time focus/polling sync)
   useEffect(() => {
-    const fetchSummary = async () => {
+    let active = true;
+    const fetchSummary = async (silent = false) => {
       try {
-        setSummaryLoading(true);
+        if (!silent) setSummaryLoading(true);
         const headers = {};
         if (user?.id) headers['x-candidate-id'] = user.id;
         if (user?.email) headers['x-candidate-email'] = user.email;
 
-        const res = await fetch('/api/verification/candidate-summary', { headers });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.success && data.summary) {
-            setSummaryData(data.summary);
-            // If candidate has a saved visa assessment, populate it
-            if (data.summary.visaEligibility && !calcResult) {
-              setCalcResult({
-                score: data.summary.visaEligibility.score,
-                status: data.summary.visaEligibility.status,
-                readiness: data.summary.visaEligibility.readiness,
-                targetCountry: data.summary.visaEligibility.targetCountry,
-                checklist: ['State HRD Attestation', 'MEA Apostille', 'Consular Stamping', 'Entry Permit']
-              });
-            }
-            // If candidate has active verification case, populate tracking
-            if (data.summary.verification && data.summary.verification.caseId) {
-              setTrackingCaseId(data.summary.verification.caseId);
-              fetchCaseStatus(data.summary.verification.caseId);
-            }
+        const res = await fetch('/api/verification/candidate-summary', { cache: 'no-store', headers });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          console.error('[VisaAndVerification Summary Failed]', res.status, data);
+          return;
+        }
+        if (active && data.summary) {
+          setSummaryData(data.summary);
+          const serverDocs = (data.summary.verification?.documents || []).map((d) => ({
+            id: d.id,
+            name: d.docName || 'Document',
+            category: d.docType || 'Supporting Document',
+            size: 'Verified Store',
+            uploadDate: String(d.submittedAt || '').slice(0, 10) || '—',
+            status: d.verificationStatus || 'Pending',
+            fileUrl: d.fileUrl || '#'
+          }));
+          setVaultDocs(serverDocs);
+          // If candidate has a saved visa assessment, populate it
+          if (data.summary.visaEligibility && !calcResult) {
+            setCalcResult({
+              score: data.summary.visaEligibility.score,
+              status: data.summary.visaEligibility.status,
+              readiness: data.summary.visaEligibility.readiness,
+              targetCountry: data.summary.visaEligibility.targetCountry,
+              checklist: data.summary.visaEligibility.checklist || ['State HRD Attestation', 'MEA Apostille', 'Consular Stamping', 'Entry Permit']
+            });
+          }
+          // If candidate has active verification case, populate tracking
+          if (data.summary.verification && data.summary.verification.caseId) {
+            setTrackingCaseId(data.summary.verification.caseId);
+            fetchCaseStatus(data.summary.verification.caseId);
           }
         }
       } catch (err) {
-        console.warn('Could not load summary:', err);
+        console.error('[VisaAndVerification Summary Error]', err);
       } finally {
-        setSummaryLoading(false);
+        if (active && !silent) setSummaryLoading(false);
       }
     };
 
-    fetchSummary();
+    fetchSummary(false);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') fetchSummary(true);
+    };
+    const onStorage = (e) => {
+      if (e.key === 'sir_interview_queue_updated_at') fetchSummary(true);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('storage', onStorage);
+    const pollTimer = setInterval(() => fetchSummary(true), 12000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('storage', onStorage);
+      clearInterval(pollTimer);
+    };
   }, [user]);
 
   // Handle Calculate Visa Eligibility
@@ -416,25 +416,35 @@ export const VisaAndVerificationPage = ({ initialTab = 'overview' }) => {
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
             {user ? (
-              <div className="bg-white/10 dark:bg-navy-900/60 backdrop-blur-md border border-white/15 rounded-2xl p-3 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gold-500 text-navy-950 font-bold flex items-center justify-center shrink-0">
-                  {user.name ? user.name[0] : 'U'}
-                </div>
-                <div className="text-left text-xs">
-                  <div className="font-bold text-white flex items-center gap-1.5">
-                    <span>{user.name || 'Candidate'}</span>
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="bg-white/10 dark:bg-navy-900/60 backdrop-blur-md border border-white/15 rounded-2xl p-3 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gold-500 text-navy-950 font-bold flex items-center justify-center shrink-0">
+                    {user.name ? user.name[0] : 'U'}
                   </div>
-                  <div className="text-slate-300 font-mono text-[11px] truncate max-w-[160px]">{user.email}</div>
+                  <div className="text-left text-xs">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <span>{user.name || 'Candidate'}</span>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    </div>
+                    <div className="text-slate-300 font-mono text-[11px] truncate max-w-[160px]">{user.email}</div>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo(user.role === 'employer' ? 'employers' : 'candidates')}
+                  className="px-4 py-2.5 bg-gold-500/15 hover:bg-gold-500/25 border border-gold-500/40 text-gold-300 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>My Dashboard</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             ) : (
               <button
-                onClick={() => openAuthModal ? openAuthModal('login', 'candidate') : navigateTo('candidate-portal')}
+                onClick={() => openAuthModal ? openAuthModal('register', 'candidate') : navigateTo('register')}
                 className="px-5 py-3 bg-gold-shimmer text-navy-950 font-extrabold text-xs rounded-xl shadow-gold-glow hover:opacity-95 transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 <User className="w-4 h-4" />
-                <span>Candidate Portal Login</span>
+                <span>Create Dashboard to Apply</span>
               </button>
             )}
           </div>

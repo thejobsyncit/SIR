@@ -9,6 +9,7 @@ export const UnifiedAuthModal = () => {
 
   const mode = authModalConfig?.mode || 'login';
   const role = authModalConfig?.role || null;
+  const redirectAfterAuth = authModalConfig?.redirectAfterAuth || null;
 
   return (
     <div 
@@ -22,7 +23,8 @@ export const UnifiedAuthModal = () => {
       <div className="relative w-full max-w-lg my-auto max-h-[98vh] flex flex-col justify-center">
         <UnifiedAuth 
           defaultMode={mode} 
-          defaultRole={role} 
+          defaultRole={role}
+          redirectAfterAuth={redirectAfterAuth}
           onSuccess={() => setActiveModal(null)} 
           onClose={() => setActiveModal(null)} 
         />

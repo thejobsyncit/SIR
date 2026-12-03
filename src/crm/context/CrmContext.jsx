@@ -1008,7 +1008,21 @@ export const CrmProvider = ({ children }) => {
       type: n.severity === 'warning' ? 'warning' : n.severity === 'success' ? 'success' : 'info',
       read: Number(n.isRead) === 1
     }));
-    setAttendanceNotifications(mapped);
+    setAttendanceNotifications((prev) => {
+      if (
+        prev.length === mapped.length &&
+        prev.every(
+          (item, idx) =>
+            item.id === mapped[idx].id &&
+            item.read === mapped[idx].read &&
+            item.title === mapped[idx].title &&
+            item.message === mapped[idx].message
+        )
+      ) {
+        return prev;
+      }
+      return mapped;
+    });
   }, []);
 
   const [activeModule, setActiveModuleState] = useState(() => {
@@ -1320,8 +1334,20 @@ export const CrmProvider = ({ children }) => {
     };
   });
 
-  // Keep attendancePunch in sync with localStorage
+  // Keep attendancePunch in sync with localStorage only when punch state (not 1s timer ticks) changes
+  const lastPersistedPunchSigRef = useRef('');
   useEffect(() => {
+    const sig = [
+      attendancePunch?.status,
+      attendancePunch?.checkInAt,
+      attendancePunch?.checkOutAt,
+      attendancePunch?.isOnBreak,
+      attendancePunch?.breakStartedAt,
+      attendancePunch?.totalBreakMinutes,
+      attendancePunch?.workDate
+    ].join('|');
+    if (sig === lastPersistedPunchSigRef.current) return;
+    lastPersistedPunchSigRef.current = sig;
     try {
       localStorage.setItem('sir_crm_my_attendance_active', JSON.stringify(attendancePunch));
     } catch (_) { }

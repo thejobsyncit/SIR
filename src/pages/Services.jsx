@@ -106,14 +106,10 @@ export const Services = () => {
   const handleInquire = (service) => {
     trackCtaClick('Inquire Now', 'services_page', service.id);
     if (setSelectedServiceId) setSelectedServiceId(service.id);
-    if (service.id === 'intl-consult') {
-      navigateTo('international-consulting');
+    if (setActiveModal) {
+      setActiveModal('education-enquiry');
     } else {
-      if (setActiveModal) {
-        setActiveModal('education-enquiry');
-      } else {
-        navigateTo('contact');
-      }
+      navigateTo('contact');
     }
   };
 
@@ -308,15 +304,6 @@ export const Services = () => {
                     >
                       <span>Service Details</span>
                       <ChevronRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition" />
-                    </button>
-
-                    <button 
-                      onClick={() => handleInquire(srv)}
-                      className="px-3.5 py-1.5 bg-gold-shimmer text-navy-950 hover:opacity-95 font-extrabold text-xs rounded-xl shadow-sm hover:shadow-gold-glow active:scale-[0.98] transition flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 cursor-pointer"
-                      aria-label={`Inquire now about ${srv.title}`}
-                    >
-                      <span>Inquire Now</span>
-                      <ArrowRight className="w-3 h-3" />
                     </button>
                   </div>
                 </div>

@@ -37,6 +37,7 @@ export const CrmHrInterviewAssign = () => {
   const [placementRemarks, setPlacementRemarks] = useState('');
   const [submittingPlacement, setSubmittingPlacement] = useState(false);
   const [placementModalError, setPlacementModalError] = useState('');
+  const [autoAssigningCandId, setAutoAssigningCandId] = useState('');
 
   const canJumpToPlacement = isSuperAdmin || ['Placement Coordinator', 'Super Admin', 'Admin'].includes(currentRole);
   const goToPlacementDashboard = useCallback(() => {
@@ -201,6 +202,45 @@ export const CrmHrInterviewAssign = () => {
     }
   };
 
+  const handleAutoAssignPlacement = async (candidate) => {
+    if (!candidate?.candidateId || autoAssigningCandId) return;
+    setAutoAssigningCandId(candidate.candidateId);
+    try {
+      const token = await ensureToken();
+      const res = await fetch(`/api/interview-placement/candidates/${encodeURIComponent(candidate.candidateId)}/assign`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-crm-role': currentRole || 'HR Lead',
+          'x-crm-user': user?.name || 'HR Lead',
+          'x-crm-employee-id': user?.employeeId || user?.id || '',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          autoAssignCoordinator: true,
+          remarks: 'One-click automatic assignment to Placement Coordinator from Interview Assign'
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setBanner({ type: 'error', text: json.message || 'Failed to automatically assign to Placement.' });
+        return;
+      }
+      await loadQueue(true);
+      try {
+        window.dispatchEvent(new CustomEvent('sir-interview-queue-updated'));
+      } catch (_) {}
+      setBanner({
+        type: 'success',
+        text: `${candidate.name} automatically assigned to Placement Coordinator ${json.assignedCoordinatorName || ''} (${json.pipelineStage || 'Routed'}).`
+      });
+    } catch {
+      setBanner({ type: 'error', text: 'Failed to automatically assign to Placement.' });
+    } finally {
+      setAutoAssigningCandId('');
+    }
+  };
+
   const handleOpenPlacementModal = (candidate) => {
     setPlacementModalCandidate(candidate);
     setPlacementModalError('');
@@ -256,11 +296,16 @@ export const CrmHrInterviewAssign = () => {
     }
   };
 
+  const pendingPlacementList = useMemo(
+    () => placementReadyList.filter((c) => !String(c.assignedCoordinatorId || '').trim() && !String(c.assignedCoordinatorName || '').trim()),
+    [placementReadyList]
+  );
+
   const activeSource =
     viewTab === 'pending'
       ? pendingList
       : viewTab === 'placement'
-      ? placementReadyList
+      ? pendingPlacementList
       : assignedList;
 
   const filteredRows = useMemo(() => {
@@ -345,7 +390,7 @@ export const CrmHrInterviewAssign = () => {
           className="p-4 rounded-2xl bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/50 cursor-pointer hover:border-purple-400 transition"
         >
           <div className="text-[11px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300">Completed — Assign to Placement</div>
-          <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{placementReadyList.length}</div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{pendingPlacementList.length}</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Interview finished • Route to Placement Dashboard</div>
         </div>
         <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/50">
@@ -421,7 +466,7 @@ export const CrmHrInterviewAssign = () => {
               }`}
             >
               <Award className="w-3.5 h-3.5" />
-              <span>Completed — Assign Placement ({placementReadyList.length})</span>
+              <span>Completed — Assign Placement ({pendingPlacementList.length})</span>
             </button>
           </div>
 
@@ -578,11 +623,22 @@ export const CrmHrInterviewAssign = () => {
                       {(c.latestInterviewResult === 'Selected' || c.interviewStatus === 'Completed') && (
                         <button
                           type="button"
-                          onClick={() => handleOpenPlacementModal(c)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-500 text-white cursor-pointer shadow-xs"
+                          disabled={autoAssigningCandId === c.candidateId}
+                          onClick={() => (c.assignedCoordinatorName ? handleOpenPlacementModal(c) : handleAutoAssignPlacement(c))}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer shadow-xs disabled:opacity-60 ${
+                            c.assignedCoordinatorName
+                              ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                              : 'bg-purple-600 hover:bg-purple-500 text-white'
+                          }`}
                         >
                           <Award className="w-3.5 h-3.5" />
-                          <span>{c.assignedCoordinatorName ? 'Reassign Placement' : 'Assign to Placement'}</span>
+                          <span>
+                            {autoAssigningCandId === c.candidateId
+                              ? 'Assigning...'
+                              : c.assignedCoordinatorName
+                              ? `Assigned (${c.assignedCoordinatorName.split(' ')[0]})`
+                              : 'Assign to Placement'}
+                          </span>
                         </button>
                       )}
                       {c.assignedCoordinatorName && canJumpToPlacement && (

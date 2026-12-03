@@ -14,6 +14,7 @@ import {
   evaluateCandidatePlacementClearance,
   ensureSelectedCandidateVisaCase
 } from '../services/visaVerificationService.js';
+import { safeSendMail } from '../services/emailGateway.js';
 
 export const PIPELINE_STAGES_ORDER = [
   'HR Operations Approved',
@@ -186,7 +187,115 @@ const ensureTables = async (db) => {
       isRead INTEGER DEFAULT 0,
       createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS interviewer_stage_logs (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      status TEXT NOT NULL,
+      notes TEXT,
+      actorId TEXT,
+      actorName TEXT,
+      actorRole TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS interviewer_documents (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      docName TEXT NOT NULL,
+      fileData TEXT,
+      mimeType TEXT,
+      fileSize INTEGER DEFAULT 0,
+      uploadedBy TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS placement_companies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS placement_stage_logs (
+      id TEXT PRIMARY KEY,
+      candidateId TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      status TEXT NOT NULL,
+      remarks TEXT,
+      actorId TEXT,
+      actorName TEXT,
+      actorRole TEXT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
   `);
+
+  const pipelineAlterCols = [
+    ['application_confirmed', 'INTEGER DEFAULT 0'],
+    ['confirmed_at', 'TEXT'],
+    ['background_status', "TEXT DEFAULT 'Pending'"],
+    ['background_notes', 'TEXT'],
+    ['background_doc_url', 'TEXT'],
+    ['background_doc_name', 'TEXT'],
+    ['background_updated_at', 'TEXT'],
+    ['visa_status', "TEXT DEFAULT 'Pending'"],
+    ['visa_type', 'TEXT'],
+    ['visa_expiry_date', 'TEXT'],
+    ['visa_notes', 'TEXT'],
+    ['visa_doc_url', 'TEXT'],
+    ['visa_doc_name', 'TEXT'],
+    ['visa_updated_at', 'TEXT'],
+    ['interview_mode', 'TEXT'],
+    ['interview_link', 'TEXT'],
+    ['interview_date', 'TEXT'],
+    ['interview_time', 'TEXT'],
+    ['interview_notes', 'TEXT'],
+    ['interview_result', 'TEXT'],
+    ['interview_score', 'REAL'],
+    ['interview_completed_at', 'TEXT'],
+    ['notes', 'TEXT'],
+    ['forwarded_to', 'TEXT'],
+    ['forwarded_to_name', 'TEXT'],
+    ['forwarded_at', 'TEXT'],
+    ['rejected_at', 'TEXT'],
+    ['interviewer_status', "TEXT DEFAULT 'Assigned'"],
+    ['assigned_at', 'TEXT'],
+    ['company_id', 'TEXT'],
+    ['sent_company_name', 'TEXT'],
+    ['sent_company_email', 'TEXT'],
+    ['sent_date', 'TEXT'],
+    ['sent_message', 'TEXT'],
+    ['company_response', 'TEXT'],
+    ['response_date', 'TEXT'],
+    ['company_remarks', 'TEXT'],
+    ['placement_status', "TEXT DEFAULT 'New'"]
+  ];
+  for (const [colName, colDef] of pipelineAlterCols) {
+    try {
+      await db.exec(`ALTER TABLE recruitment_pipeline_records ADD COLUMN ${colName} ${colDef}`);
+    } catch (_) {
+      // Column already exists
+    }
+  }
+
+  const offerAlterCols = [
+    ['offer_letter_url', 'TEXT'],
+    ['offer_letter_name', 'TEXT'],
+    ['offer_letter_data', 'TEXT'],
+    ['offer_letter_mime', 'TEXT'],
+    ['accepted_at', 'TEXT'],
+    ['declined_at', 'TEXT'],
+    ['remarks', 'TEXT']
+  ];
+  for (const [colName, colDef] of offerAlterCols) {
+    try {
+      await db.exec(`ALTER TABLE placement_offers ADD COLUMN ${colName} ${colDef}`);
+    } catch (_) {
+      // Column already exists
+    }
+  }
 };
 
 const addActivityAndNotify = async (db, {
@@ -374,6 +483,157 @@ const resolveWorkflowActor = async (req, db) => {
   };
 };
 
+const POST_CONFIRM_STAGES = new Set([
+  'Application Confirmed',
+  'Background Pending',
+  'Background Verified',
+  'Background Failed',
+  'Visa Pending',
+  'Visa Cleared',
+  'Visa Failed',
+  'Interview Scheduled',
+  'Interview Completed',
+  'Short Interview Scheduled',
+  'Short Interview Passed',
+  'Short Interview Failed',
+  'Next Round Recommended',
+  'Placement Coordinator Review',
+  'Submitted to Employer',
+  'Selected',
+  'Offer Released',
+  'Joined',
+  'Rejected'
+]);
+
+const POST_BGV_VERIFIED_STAGES = new Set([
+  'Background Verified',
+  'Visa Pending',
+  'Visa Cleared',
+  'Visa Failed',
+  'Interview Scheduled',
+  'Interview Completed',
+  'Short Interview Scheduled',
+  'Short Interview Passed',
+  'Short Interview Failed',
+  'Placement Coordinator Review',
+  'Submitted to Employer',
+  'Selected',
+  'Offer Released',
+  'Joined'
+]);
+
+const POST_VISA_CLEARED_STAGES = new Set([
+  'Visa Cleared',
+  'Interview Scheduled',
+  'Interview Completed',
+  'Short Interview Scheduled',
+  'Short Interview Passed',
+  'Short Interview Failed',
+  'Placement Coordinator Review',
+  'Submitted to Employer',
+  'Selected',
+  'Offer Released',
+  'Joined'
+]);
+
+const resolveWorkflowStateFromSources = ({
+  pr = {},
+  verificationGate = {},
+  matchedVisaCase = null,
+  matchedBgvRecord = null,
+  matchedInterview = null,
+  isDomestic = false
+}) => {
+  const stageStr = String(pr.pipelineStage || '').trim();
+  const docStatStr = String(pr.docVerificationStatus || '').trim();
+  const appConfirmed = Boolean(
+    Number(pr.application_confirmed || 0) === 1 ||
+    Boolean(pr.confirmed_at) ||
+    POST_CONFIRM_STAGES.has(stageStr)
+  );
+
+  // Background Verification: pr.background_status -> visa_case_bgv_records -> docVerificationStatus / pipelineStage -> verificationGate
+  const rawBg = String(pr.background_status || '').trim();
+  let bgStatus = 'Pending';
+  if (rawBg && rawBg !== 'Pending') {
+    bgStatus = rawBg;
+  } else if (matchedBgvRecord?.status) {
+    const b = String(matchedBgvRecord.status).toLowerCase();
+    bgStatus = b === 'verified' ? 'Verified' : /flag|reject|fail/.test(b) ? 'Failed' : 'Pending';
+  } else if (docStatStr === 'BGV Verified' || docStatStr === 'All Verified' || POST_BGV_VERIFIED_STAGES.has(stageStr)) {
+    bgStatus = 'Verified';
+  } else if (docStatStr === 'BGV Failed' || stageStr === 'Background Failed') {
+    bgStatus = 'Failed';
+  } else if (verificationGate.bgvCleared) {
+    bgStatus = 'Verified';
+  } else if (/flag|reject|fail/i.test(verificationGate.bgvStatus || '')) {
+    bgStatus = 'Failed';
+  }
+
+  // Visa Verification: pr.visa_status -> visa_verification_cases -> docVerificationStatus / pipelineStage -> verificationGate
+  const rawVisa = String(pr.visa_status || '').trim();
+  let vStatus = 'Pending';
+  if (rawVisa && rawVisa !== 'Pending') {
+    vStatus = rawVisa;
+  } else if (matchedVisaCase) {
+    const cs = String(matchedVisaCase.caseStatus || '').toLowerCase();
+    const od = String(matchedVisaCase.officialDecision || '').toLowerCase();
+    const es = String(matchedVisaCase.eligibilityStatus || '').toLowerCase();
+    if (cs === 'not required' || od === 'not required' || es === 'not required') {
+      vStatus = 'Not Required';
+    } else if (['eligible', 'officially approved', 'verified', 'cleared'].includes(cs) || od === 'officially approved' || es === 'eligible') {
+      vStatus = 'Verified';
+    } else if (['ineligible', 'officially rejected', 'failed'].includes(cs) || od === 'officially rejected' || es === 'ineligible') {
+      vStatus = 'Failed';
+    }
+  }
+  if (vStatus === 'Pending') {
+    if (docStatStr === 'All Verified' || POST_VISA_CLEARED_STAGES.has(stageStr)) {
+      vStatus = isDomestic ? 'Not Required' : 'Verified';
+    } else if (docStatStr === 'Visa Failed' || stageStr === 'Visa Failed') {
+      vStatus = 'Failed';
+    } else if (verificationGate.visaCleared) {
+      vStatus = (isDomestic || /not required/i.test(verificationGate.visaStatus || '')) ? 'Not Required' : 'Verified';
+    } else if (/ineligible|reject|fail/i.test(verificationGate.visaStatus || '')) {
+      vStatus = 'Failed';
+    }
+  }
+
+  // Step 4 Short Interview: pr.interview_* -> interviews table -> pr.latestInterviewResult
+  const rawIntRes = String(pr.interview_result || '').trim();
+  const fallbackRes =
+    matchedInterview?.result && matchedInterview.result !== 'Pending'
+      ? matchedInterview.result
+      : pr.latestInterviewResult === 'Selected'
+        ? 'Pass'
+        : pr.latestInterviewResult === 'Rejected'
+          ? 'Fail'
+          : '';
+  const interviewResult = rawIntRes && rawIntRes !== 'Pending' ? rawIntRes : fallbackRes;
+  const interviewMode = pr.interview_mode || matchedInterview?.platform || '';
+  const interviewLink = pr.interview_link || matchedInterview?.meetinglink || matchedInterview?.meetingLink || '';
+  const interviewDate = pr.interview_date || matchedInterview?.date || '';
+  const interviewTime = pr.interview_time || matchedInterview?.time || '';
+  const interviewNotes = pr.interview_notes || matchedInterview?.feedback || '';
+  const interviewScore = pr.interview_score ?? pr.latestInterviewScore ?? matchedInterview?.rating ?? null;
+
+  return {
+    appConfirmed,
+    bgStatus,
+    bgNotes: pr.background_notes || matchedBgvRecord?.notes || '',
+    vStatus,
+    visaType: pr.visa_type || matchedVisaCase?.visaCategory || '',
+    visaNotes: pr.visa_notes || matchedVisaCase?.assessmentNotes || '',
+    interviewMode,
+    interviewLink,
+    interviewDate,
+    interviewTime,
+    interviewNotes,
+    interviewResult,
+    interviewScore
+  };
+};
+
 /**
  * Assemble complete, non-duplicated candidate dataset by joining existing tables
  * with recruitment_pipeline_records.
@@ -397,7 +657,11 @@ const buildEnrichedCandidates = async (db) => {
     activityLogs,
     visaCases,
     visaDocs,
-    visaBgvs
+    visaBgvs,
+    stageLogs,
+    placementStageLogs,
+    interviewerResumeDocs,
+    directInterviews
   ] = await Promise.all([
     db.all('SELECT * FROM recruitment_pipeline_records ORDER BY updatedAt DESC').catch(() => []),
     db.all('SELECT * FROM candidates').catch(() => []),
@@ -409,11 +673,15 @@ const buildEnrichedCandidates = async (db) => {
     db.all('SELECT * FROM interview_rounds ORDER BY roundNumber ASC, createdAt ASC').catch(() => []),
     db.all('SELECT * FROM employer_submissions ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM employer_interviews ORDER BY createdAt DESC').catch(() => []),
-    db.all('SELECT * FROM placement_offers ORDER BY createdAt DESC').catch(() => []),
+    db.all('SELECT id, candidateId, submissionId, offeredJobRole, companyName, salary, currency, benefits, offerReleaseDate, offerExpiryDate, joiningDate, offerLetterRef, candidateAcceptance, offerStatus, finalPlacementStatus, joiningConfirmedAt, offer_letter_url, offer_letter_name, accepted_at, declined_at, remarks, createdBy, createdAt, updatedAt FROM placement_offers ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM recruitment_activity_logs ORDER BY createdAt DESC').catch(() => []),
     db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
-    db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, verificationStatus, remarks FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
-    db.all('SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC').catch(() => [])
+    db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, verificationStatus, remarks, submittedAt FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
+    db.all('SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+    db.all('SELECT * FROM interviewer_stage_logs ORDER BY createdAt DESC').catch(() => []),
+    db.all('SELECT * FROM placement_stage_logs ORDER BY createdAt DESC').catch(() => []),
+    db.all("SELECT id, candidateId, docName, createdAt FROM interviewer_documents WHERE stage = 'Resume' ORDER BY createdAt DESC").catch(() => []),
+    db.all('SELECT * FROM interviews ORDER BY createdAt DESC').catch(() => [])
   ]);
 
   const candById = new Map();
@@ -437,11 +705,25 @@ const buildEnrichedCandidates = async (db) => {
   }
 
   const appsByCand = new Map();
+  const appsByEmail = new Map();
   for (const a of applications) {
-    const key = a.candidateId || a.userId;
-    if (!key) continue;
-    if (!appsByCand.has(key)) appsByCand.set(key, []);
-    appsByCand.get(key).push(a);
+    const keys = [a.candidateId, a.userId].filter(Boolean);
+    for (const k of keys) {
+      if (!appsByCand.has(k)) appsByCand.set(k, []);
+      appsByCand.get(k).push(a);
+    }
+    const appEmail = String(a.applicantEmail || '').toLowerCase().trim();
+    if (appEmail) {
+      if (!appsByEmail.has(appEmail)) appsByEmail.set(appEmail, []);
+      appsByEmail.get(appEmail).push(a);
+    }
+  }
+
+  const intResumeByCand = new Map();
+  for (const rd of interviewerResumeDocs || []) {
+    if (rd.candidateId && !intResumeByCand.has(rd.candidateId)) {
+      intResumeByCand.set(rd.candidateId, rd);
+    }
   }
 
   const docsByCand = new Map();
@@ -459,9 +741,29 @@ const buildEnrichedCandidates = async (db) => {
   }
 
   const roundsByCand = new Map();
+  const roundDedupMap = new Map();
   for (const r of rounds) {
+    if (!r?.candidateId) continue;
+    const dedupKey = `${r.candidateId}::${r.roundNumber || r.roundName || r.id}`;
+    const existing = roundDedupMap.get(dedupKey);
+    if (!existing) {
+      roundDedupMap.set(dedupKey, r);
+    } else {
+      const existingHasRec = Boolean(String(existing.finalRecommendation || '').trim());
+      const nextHasRec = Boolean(String(r.finalRecommendation || '').trim());
+      if (!existingHasRec && nextHasRec) {
+        roundDedupMap.set(dedupKey, r);
+      } else if (existingHasRec === nextHasRec && String(r.updatedAt || r.createdAt || '') > String(existing.updatedAt || existing.createdAt || '')) {
+        roundDedupMap.set(dedupKey, r);
+      }
+    }
+  }
+  for (const r of roundDedupMap.values()) {
     if (!roundsByCand.has(r.candidateId)) roundsByCand.set(r.candidateId, []);
     roundsByCand.get(r.candidateId).push(r);
+  }
+  for (const list of roundsByCand.values()) {
+    list.sort((a, b) => Number(a.roundNumber || 1) - Number(b.roundNumber || 1));
   }
 
   const subsByCand = new Map();
@@ -505,6 +807,20 @@ const buildEnrichedCandidates = async (db) => {
     }
   }
 
+  const stageHistoryByCand = new Map();
+  for (const sl of stageLogs || []) {
+    if (!sl.candidateId) continue;
+    if (!stageHistoryByCand.has(sl.candidateId)) stageHistoryByCand.set(sl.candidateId, []);
+    stageHistoryByCand.get(sl.candidateId).push(sl);
+  }
+
+  const placementStageByCand = new Map();
+  for (const psl of placementStageLogs || []) {
+    if (!psl.candidateId) continue;
+    if (!placementStageByCand.has(psl.candidateId)) placementStageByCand.set(psl.candidateId, []);
+    placementStageByCand.get(psl.candidateId).push(psl);
+  }
+
   // Also include any candidates whose stage in `candidates` is already hr_interview / verified
   const pipelineMap = new Map();
   for (const pr of pipelineRows) {
@@ -537,7 +853,12 @@ const buildEnrichedCandidates = async (db) => {
     const c = candById.get(candidateId) || {};
     const emailKey = (c.email || '').toLowerCase().trim();
     const p = profById.get(candidateId) || (emailKey ? profByEmail.get(emailKey) : null) || {};
-    const candApps = appsByCand.get(candidateId) || appsByCand.get(p.id) || appsByCand.get(p.userId) || [];
+    const candApps =
+      appsByCand.get(candidateId) ||
+      appsByCand.get(p.id) ||
+      appsByCand.get(p.userId) ||
+      (emailKey ? appsByEmail.get(emailKey) : null) ||
+      [];
     const latestApp = candApps[0] || {};
     const job = jobById.get(pr.jobId || latestApp.jobId) || {};
     const candDocs = docsByCand.get(candidateId) || docsByCand.get(p.id) || docsByCand.get(p.userId) || [];
@@ -556,29 +877,230 @@ const buildEnrichedCandidates = async (db) => {
       pipelineRow: pr
     });
 
+    const candSkillsRaw = c.skills || p.skills || '';
+    const jobReqRaw = job.requirements || job.description || '';
+    const jobSkillsRaw = job.skills || '';
+    const toSkillList = (val) => {
+      if (Array.isArray(val)) return val.map((x) => String(x).trim()).filter(Boolean);
+      return String(val || '')
+        .split(/[,;/|\n]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 1 && s.length < 48);
+    };
+    const candSkillsList = toSkillList(candSkillsRaw);
+    const reqSkillsList = [...new Set([...toSkillList(jobSkillsRaw), ...toSkillList(jobReqRaw)])].slice(0, 12);
+    const candLowerSet = candSkillsList.map((s) => s.toLowerCase());
+    const matchedSkills = [];
+    const missingSkills = [];
+    if (reqSkillsList.length > 0) {
+      for (const rq of reqSkillsList) {
+        const tok = rq.toLowerCase();
+        if (candLowerSet.some((cs) => cs.includes(tok) || tok.includes(cs))) {
+          matchedSkills.push(rq);
+        } else {
+          missingSkills.push(rq);
+        }
+      }
+    } else {
+      matchedSkills.push(...candSkillsList.slice(0, 6));
+    }
+    const skillMatchPct = reqSkillsList.length > 0
+      ? Math.round((matchedSkills.length / reqSkillsList.length) * 100)
+      : (candSkillsList.length > 0 ? 80 : 50);
+    const appWithResume = candApps.find((a) => String(a.resumeUrl || '').trim());
+    const docWithResume = candDocs.find(
+      (d) =>
+        String(d.fileUrl || '').trim() &&
+        /resume|cv|curriculum/i.test(`${d.documentType || ''} ${d.fileName || ''}`)
+    );
+    const intResume = intResumeByCand.get(candidateId);
+    // Priority: 1. Resume attached to Job Application, 2. Profile / Candidate Documents, 3. Interviewer-uploaded Resume
+    const resolvedResumeUrl =
+      appWithResume?.resumeUrl ||
+      p.resumeUrl ||
+      c.resumeUrl ||
+      docWithResume?.fileUrl ||
+      (intResume ? `/api/interview-placement/interviewer/documents/${intResume.id}/file` : '') ||
+      '';
+    const resolvedResumeName =
+      (appWithResume?.resumeUrl ? appWithResume.resumeName : '') ||
+      p.resumeName ||
+      c.resumeName ||
+      docWithResume?.fileName ||
+      intResume?.docName ||
+      '';
+    const hasResumeFile = Boolean(String(resolvedResumeUrl).trim());
+    const matchedVisaCase = verificationGate.caseId
+      ? (visaCases || []).find((vc) => vc.id === verificationGate.caseId)
+      : (visaCases || []).find((vc) =>
+          (candidateId && (vc.candidateId === candidateId || vc.candidateKey === candidateId)) ||
+          (emailKey && (String(vc.candidateEmail || '').toLowerCase().trim() === emailKey || String(vc.candidateKey || '').toLowerCase().trim() === `email:${emailKey}`))
+        ) || null;
+    const matchedBgvRecord = (visaBgvs || []).find((b) =>
+      (candidateId && (b.candidateKey === candidateId || b.enquiryId === candidateId)) ||
+      (emailKey && String(b.candidateKey || '').toLowerCase().trim() === `email:${emailKey}`) ||
+      (matchedVisaCase?.candidateKey && b.candidateKey === matchedVisaCase.candidateKey)
+    ) || null;
+    const matchedInterview = (directInterviews || []).find((iv) =>
+      iv.candidateId === candidateId &&
+      (/short interview/i.test(String(iv.roundtype || '')) || !pr.interview_date)
+    ) || null;
+    const matchedVisaDocs = (visaDocs || []).filter((d) =>
+      (matchedVisaCase?.id && d.caseId === matchedVisaCase.id) ||
+      (emailKey && String(d.candidateKey || '').toLowerCase().trim() === `email:${emailKey}`) ||
+      (candidateId && (d.candidateKey === candidateId || d.enquiryId === candidateId))
+    );
+    const allVaultDocs = [
+      ...matchedVisaDocs.map((d) => ({
+        id: d.id,
+        name: d.docName,
+        type: d.docType,
+        url: d.fileUrl || '',
+        status: d.verificationStatus || 'Pending'
+      })),
+      ...candDocs
+        .filter((d) => !/resume|cv|curriculum/i.test(`${d.documentType || ''} ${d.fileName || ''}`))
+        .map((d) => ({
+          id: d.id,
+          name: d.fileName,
+          type: d.documentType,
+          url: d.fileUrl || '',
+          status: 'Submitted'
+        }))
+    ];
+    const vaultBgvDoc = allVaultDocs.find((d) => /bgv|background|police|pcc|criminal|identity|id/i.test(`${d.type || ''} ${d.name || ''}`));
+    const vaultVisaDoc = allVaultDocs.find((d) => /visa|passport|attestation|degree|permit|emirates/i.test(`${d.type || ''} ${d.name || ''}`));
+
+    const wfState = resolveWorkflowStateFromSources({
+      pr,
+      verificationGate,
+      matchedVisaCase,
+      matchedBgvRecord,
+      matchedInterview,
+      isDomestic
+    });
+    const bgStatus = wfState.bgStatus;
+    const vStatus = wfState.vStatus;
+    const resolvedBgDocUrl = pr.background_doc_url || vaultBgvDoc?.url || '';
+    const resolvedBgDocName = pr.background_doc_name || vaultBgvDoc?.name || '';
+    const resolvedVisaDocUrl = pr.visa_doc_url || vaultVisaDoc?.url || '';
+    const resolvedVisaDocName = pr.visa_doc_name || vaultVisaDoc?.name || '';
+
+    const hasInterviewerDoc = Boolean(resolvedBgDocUrl || resolvedVisaDocUrl || allVaultDocs.length > 0 || hasResumeFile);
+    const effectiveDocStatus =
+      bgStatus === 'Verified' || vStatus === 'Verified' || vStatus === 'Not Required'
+        ? 'Verified'
+        : hasInterviewerDoc && (!verificationGate.docStatus || verificationGate.docStatus === 'Pending Documents')
+          ? 'Uploaded'
+          : (verificationGate.docStatus || verif.overallStatus || pr.docVerificationStatus || 'Pending');
+    const effectiveBgvStatus = bgStatus !== 'Pending' ? bgStatus : (verificationGate.bgvStatus || 'Pending');
+    const effectiveVisaStatus = vStatus !== 'Pending' ? vStatus : (verificationGate.visaStatus || 'Pending');
+    const effectiveCleared = Boolean(
+      verificationGate.clearedForPlacement ||
+      (bgStatus === 'Verified' && (vStatus === 'Verified' || vStatus === 'Not Required'))
+    );
+    const mergedVerificationGate = {
+      ...verificationGate,
+      docStatus: effectiveDocStatus,
+      bgvStatus: effectiveBgvStatus,
+      visaStatus: effectiveVisaStatus,
+      docCleared: Boolean(verificationGate.docCleared || effectiveDocStatus === 'Verified'),
+      bgvCleared: Boolean(verificationGate.bgvCleared || effectiveBgvStatus === 'Verified'),
+      visaCleared: Boolean(verificationGate.visaCleared || effectiveVisaStatus === 'Verified' || effectiveVisaStatus === 'Not Required'),
+      clearedForPlacement: effectiveCleared,
+      statusLabel: effectiveCleared
+        ? 'All Verified'
+        : (bgStatus === 'Failed' || vStatus === 'Failed')
+          ? 'Verification Failed'
+          : (effectiveDocStatus !== 'Pending Documents' ? effectiveDocStatus : (verificationGate.statusLabel || 'Verification Pending'))
+    };
+
+    const matchScore = Math.min(
+      100,
+      Math.round(skillMatchPct * 0.75 + (hasResumeFile ? 15 : 0) + (mergedVerificationGate.docCleared ? 10 : 0))
+    );
+
+    // Normalize interviewer workflow status from the 4 step fields so stale/pending records never appear Selected/Ready
+    const appConfirmedBool = wfState.appConfirmed;
+    const intResultNorm = wfState.interviewResult || '';
+    const isForwardedNorm = Boolean(
+      pr.interviewer_status === 'Forwarded' ||
+      String(pr.forwarded_to || '').trim() ||
+      String(pr.assignedCoordinatorId || '').trim() ||
+      String(pr.assignedCoordinatorName || '').trim() ||
+      pr.pipelineStage === 'Placement Coordinator Review' ||
+      pr.pipelineStage === 'Submitted to Employer'
+    );
+    const isRejectedNorm = Boolean(
+      !isForwardedNorm &&
+      (pr.interviewer_status === 'Rejected' || pr.pipelineStage === 'Rejected' || Boolean(pr.rejected_at) || intResultNorm === 'Fail')
+    );
+    const isQualifiedNorm = Boolean(
+      hasResumeFile &&
+      appConfirmedBool &&
+      bgStatus === 'Verified' &&
+      ['Verified', 'Not Required'].includes(vStatus) &&
+      intResultNorm === 'Pass'
+    );
+    const hasStartedNorm = Boolean(
+      appConfirmedBool ||
+      bgStatus !== 'Pending' ||
+      vStatus !== 'Pending' ||
+      Boolean(wfState.interviewDate) ||
+      Boolean(intResultNorm && intResultNorm !== 'Pending')
+    );
+    const normalizedWorkflowStage = isForwardedNorm
+      ? 'Forwarded'
+      : isRejectedNorm
+        ? 'Rejected'
+        : isQualifiedNorm
+          ? 'Ready to Send'
+          : hasStartedNorm
+            ? 'In Progress'
+            : 'Not Started';
+    const normalizedLatestResult = isForwardedNorm
+      ? 'Selected'
+      : isRejectedNorm
+        ? 'Rejected'
+        : isQualifiedNorm
+          ? 'Selected'
+          : '';
+
     enriched.push({
       candidateId,
       name: c.name || p.name || 'Candidate',
       email: c.email || p.email || '',
-      phone: c.phone || p.phone || '',
+      phone: c.phone || p.phone || latestApp.applicantPhone || candApps.find((a) => a.applicantPhone)?.applicantPhone || matchedVisaCase?.candidatePhone || '',
       nationality: c.nationality || p.nationality || 'India',
       currentResidence: p.currentResidence || c.nationality || 'India',
       currentLocation: p.currentLocation || jobLocation || 'India',
       currentJobTitle: c.currentRole || p.currentRole || 'Professional',
       totalExperience: c.experience || p.experience || '3+ Years',
       previousEmployer: c.currentEmployer || p.currentEmployer || '—',
-      education: p.education || job.qualification || 'Bachelor Degree',
-      skills: c.skills || p.skills || '',
+      education: c.education || p.education || job.qualification || 'Bachelor Degree',
+      skills: candSkillsRaw,
       expectedSalary: c.expectedSalary || p.expectedSalary || 'Market Standard',
-      noticePeriod: p.noticePeriod || '30 Days',
-      resumeName: p.resumeName || '',
-      resumeUrl: p.resumeUrl || '',
+      noticePeriod: p.noticePeriod || c.noticePeriod || '30 Days',
+      resumeName: resolvedResumeName,
+      resumeUrl: resolvedResumeUrl,
       jobId: pr.jobId || latestApp.jobId || job.id || '',
       jobTitle: pr.jobTitle || latestApp.jobTitle || job.title || 'International Role',
       companyName: pr.companyName || latestApp.company || job.company || 'Revival Partner',
       jobDescription: job.description || '',
+      jobRequirements: job.requirements || job.description || '',
+      jobQualification: job.qualification || '',
       jobLocation,
       requiredExperience: job.experience || '2-5 Years',
+      profileMatch: {
+        matchScore,
+        skillMatchPercent: skillMatchPct,
+        matchedSkills,
+        missingSkills,
+        requiredSkills: reqSkillsList,
+        candidateSkills: candSkillsList,
+        resumeReady: hasResumeFile,
+        visaAndVerificationReady: effectiveCleared
+      },
       jobCategory: pr.jobCategory || job.category || (isDomestic ? 'Domestic' : 'International'),
       domesticOrInternational: isDomestic ? 'Domestic' : 'International',
       appliedDate: latestApp.appliedDate || pr.createdAt || '',
@@ -589,16 +1111,16 @@ const buildEnrichedCandidates = async (db) => {
       hrCandidateInterest: pr.hrCandidateInterest || 'Confirmed',
       hrRemarks: pr.hrRemarks || 'Cleared HR Operations screening and document verification.',
       hrEligibility: pr.hrEligibility || 'Eligible',
-      docVerificationStatus: verificationGate.docStatus || verif.overallStatus || pr.docVerificationStatus || 'Pending',
-      verificationGate,
+      docVerificationStatus: effectiveDocStatus,
+      verificationGate: mergedVerificationGate,
       verifiedDocuments: candDocs,
       // Pipeline & Interview / Placement State
       pipelineStage: pr.pipelineStage || 'HR Operations Approved',
       assignedInterviewerId: pr.assignedInterviewerId || '',
       assignedInterviewerName: pr.assignedInterviewerName || '',
       interviewStatus: pr.interviewStatus || 'Pending',
-      latestInterviewResult: pr.latestInterviewResult || '',
-      latestInterviewScore: pr.latestInterviewScore || null,
+      latestInterviewResult: normalizedLatestResult,
+      latestInterviewScore: pr.interview_score ?? pr.latestInterviewScore ?? null,
       assignedCoordinatorId: pr.assignedCoordinatorId || '',
       assignedCoordinatorName: pr.assignedCoordinatorName || '',
       placementDecision: pr.placementDecision || '',
@@ -607,6 +1129,63 @@ const buildEnrichedCandidates = async (db) => {
       placementDecidedAt: pr.placementDecidedAt || '',
       finalPlacementStatus: pr.finalPlacementStatus || 'Placement In Progress',
       rejectionReason: pr.rejectionReason || '',
+      // Interviewer 4-step workflow fields
+      application_confirmed: appConfirmedBool,
+      confirmed_at: pr.confirmed_at || (appConfirmedBool ? pr.updatedAt || '' : ''),
+      background_status: bgStatus,
+      background_notes: wfState.bgNotes,
+      background_doc_url: resolvedBgDocUrl,
+      background_doc_name: resolvedBgDocName,
+      background_updated_at: pr.background_updated_at || matchedBgvRecord?.updatedAt || '',
+      visa_status: vStatus,
+      visa_type: wfState.visaType,
+      visa_expiry_date: pr.visa_expiry_date || '',
+      visa_notes: wfState.visaNotes,
+      visa_doc_url: resolvedVisaDocUrl,
+      visa_doc_name: resolvedVisaDocName,
+      visa_updated_at: pr.visa_updated_at || matchedVisaCase?.updatedAt || '',
+      interview_mode: wfState.interviewMode,
+      interview_link: wfState.interviewLink,
+      interview_date: wfState.interviewDate,
+      interview_time: wfState.interviewTime,
+      interview_notes: wfState.interviewNotes,
+      interview_result: wfState.interviewResult,
+      interview_score: wfState.interviewScore,
+      interview_completed_at: pr.interview_completed_at || '',
+      sharedStatus: {
+        caseId: matchedVisaCase?.id || '',
+        step1: { confirmed: appConfirmedBool, confirmedAt: pr.confirmed_at || (appConfirmedBool ? pr.updatedAt || '' : '') },
+        bgv: { status: bgStatus, notes: wfState.bgNotes, docUrl: resolvedBgDocUrl, docName: resolvedBgDocName },
+        visa: { status: vStatus, type: wfState.visaType, expiryDate: pr.visa_expiry_date || '', notes: wfState.visaNotes, docUrl: resolvedVisaDocUrl, docName: resolvedVisaDocName },
+        documents: { status: effectiveDocStatus, count: allVaultDocs.length, items: allVaultDocs },
+        interview: { mode: wfState.interviewMode, link: wfState.interviewLink, date: wfState.interviewDate, time: wfState.interviewTime, notes: wfState.interviewNotes, result: wfState.interviewResult, score: wfState.interviewScore }
+      },
+      notes: pr.notes || '',
+      forwarded_to: pr.forwarded_to || pr.assignedCoordinatorId || '',
+      forwarded_to_name: pr.forwarded_to_name || pr.assignedCoordinatorName || '',
+      forwarded_at: pr.forwarded_at || '',
+      rejected_at: pr.rejected_at || '',
+      interviewer_status: normalizedWorkflowStage,
+      workflow_stage: normalizedWorkflowStage,
+      is_qualified: isQualifiedNorm,
+      assigned_at: pr.assigned_at || pr.createdAt || '',
+      // Placement Coordinator workflow fields
+      company_id: pr.company_id || '',
+      sent_company_name: pr.sent_company_name || '',
+      sent_company_email: pr.sent_company_email || '',
+      sent_date: pr.sent_date || '',
+      sent_message: pr.sent_message || '',
+      company_response: pr.company_response || '',
+      response_date: pr.response_date || '',
+      company_remarks: pr.company_remarks || '',
+      placement_status: pr.placement_status || (
+        (offersByCand.get(candidateId) || [])[0]?.offerStatus === 'Joined' || pr.pipelineStage === 'Joined'
+          ? 'Joined'
+          : (offersByCand.get(candidateId) || [])[0]?.offerStatus ||
+            (pr.company_response || (pr.sent_date ? 'Sent to Company' : 'New'))
+      ),
+      stageHistory: stageHistoryByCand.get(candidateId) || [],
+      placementStageHistory: placementStageByCand.get(candidateId) || [],
       interviewRounds: roundsByCand.get(candidateId) || [],
       employerSubmissions: subsByCand.get(candidateId) || [],
       employerInterviews: empIntByCand.get(candidateId) || [],
@@ -1289,6 +1868,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           assignedInterviewerName,
           assignedCoordinatorId,
           assignedCoordinatorName,
+          autoAssignCoordinator = false,
           pipelineStage,
           remarks = ''
         } = req.body || {};
@@ -1321,9 +1901,20 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           }
         }
 
+        let resolvedCoordId = assignedCoordinatorId;
+        let resolvedCoordName = assignedCoordinatorName;
+        if (autoAssignCoordinator && !resolvedCoordId && !resolvedCoordName) {
+          const defaultCoord = await resolveDefaultPlacementCoordinator(db);
+          if (!defaultCoord) {
+            return res.status(400).json({ success: false, message: 'No active Placement Coordinator found in Employees directory.' });
+          }
+          resolvedCoordId = defaultCoord.id;
+          resolvedCoordName = defaultCoord.name;
+        }
+
         let nextStage = pipelineStage ?? null;
         let verificationGate = null;
-        if (assignedCoordinatorId || assignedCoordinatorName) {
+        if (resolvedCoordId || resolvedCoordName) {
           const candRow = await db.get('SELECT * FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
           const profRow = await db.get('SELECT * FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
           const jobLoc = existing.jobLocation || '';
@@ -1366,8 +1957,8 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           [
             assignedInterviewerId ?? null,
             assignedInterviewerName ?? null,
-            assignedCoordinatorId ?? null,
-            assignedCoordinatorName ?? null,
+            resolvedCoordId ?? null,
+            resolvedCoordName ?? null,
             nextStage,
             nextStage,
             now,
@@ -1375,7 +1966,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           ]
         );
 
-        const targetCoordName = assignedCoordinatorName || existing.assignedCoordinatorName;
+        const targetCoordName = resolvedCoordName || existing.assignedCoordinatorName;
         await addActivityAndNotify(db, {
           candidateId,
           candidateName: candidateId,
@@ -1401,7 +1992,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           ).catch(() => {});
         }
 
-        res.json({ success: true, assignedCoordinatorName: targetCoordName, pipelineStage: nextStage || existing.pipelineStage, verificationGate });
+        res.json({ success: true, assignedCoordinatorId: resolvedCoordId || existing.assignedCoordinatorId || '', assignedCoordinatorName: targetCoordName, pipelineStage: nextStage || existing.pipelineStage, verificationGate });
       } catch (err) {
         console.error('Assign error:', err);
         res.status(500).json({ success: false, message: 'Failed to update assignment.' });
@@ -1560,6 +2151,7 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
   );
 
   // 4b. Interviewer Live Session Init (allows assigned Interviewer to evaluate an unscheduled/assigned candidate directly)
+  const startLiveLockMap = new Map();
   app.post(
     '/api/interview-placement/interviews/start-live',
     requireAllowedRoles(
@@ -1584,53 +2176,69 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
           return res.status(403).json({ success: false, message: 'Forbidden: Only interviews assigned to you can be evaluated.' });
         }
 
-        const openRound = await db.get(
-          `SELECT * FROM interview_rounds WHERE candidateId = ? AND (finalRecommendation IS NULL OR finalRecommendation = '') ORDER BY roundNumber DESC LIMIT 1`,
-          [candidateId]
-        );
-        if (openRound) {
-          return res.json({ success: true, round: openRound });
+        if (startLiveLockMap.has(candidateId)) {
+          const round = await startLiveLockMap.get(candidateId);
+          return res.json({ success: true, round });
         }
 
-        const existingRounds = await db.all('SELECT roundNumber FROM interview_rounds WHERE candidateId = ?', [candidateId]).catch(() => []);
-        const nextRoundNum = (existingRounds || []).reduce((m, r) => Math.max(m, Number(r.roundNumber || 0)), 0) + 1;
-        const now = new Date().toISOString();
-        const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
-        const todayDate = nowIst.toISOString().slice(0, 10);
-        const nowTime = nowIst.toISOString().slice(11, 16);
-        const roundId = `RND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const runStartLive = async () => {
+          await db.refreshTable?.('interview_rounds', 0);
+          const existingRounds = await db.all('SELECT * FROM interview_rounds WHERE candidateId = ? ORDER BY roundNumber DESC, createdAt ASC', [candidateId]).catch(() => []);
+          const openRound = (existingRounds || []).find((r) => !String(r.finalRecommendation || '').trim());
+          if (openRound) {
+            return { created: false, round: openRound };
+          }
 
-        await db.run(
-          `INSERT INTO interview_rounds (
-            id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
-            interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
-            meetingLink, officeLocation, instructions, status, createdAt, updatedAt
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Revival International Hub', 'Live evaluation started by Interviewer', 'Confirmed', ?, ?)`,
-          [
-            roundId,
-            candidateId,
-            existingPipeline.jobId || '',
-            existingPipeline.jobTitle || '',
-            existingPipeline.companyName || '',
-            nextRoundNum,
-            nextRoundNum > 1 ? `Round ${nextRoundNum} — Assessment` : roundName,
-            existingPipeline.assignedInterviewerId || actor.employeeId,
-            existingPipeline.assignedInterviewerName || actor.employeeName,
-            todayDate,
-            nowTime,
-            interviewMode,
-            now,
-            now
-          ]
-        );
+          const nextRoundNum = (existingRounds || []).reduce((m, r) => Math.max(m, Number(r.roundNumber || 0)), 0) + 1;
+          const now = new Date().toISOString();
+          const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+          const todayDate = nowIst.toISOString().slice(0, 10);
+          const nowTime = nowIst.toISOString().slice(11, 16);
+          const roundId = `RND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
-        await db.run(
-          `UPDATE recruitment_pipeline_records SET interviewStatus = 'Confirmed', pipelineStage = 'Interview Confirmed', updatedAt = ? WHERE candidateId = ?`,
-          [now, candidateId]
-        );
+          await db.run(
+            `INSERT INTO interview_rounds (
+              id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
+              interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
+              meetingLink, officeLocation, instructions, status, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Revival International Hub', 'Live evaluation started by Interviewer', 'Confirmed', ?, ?)`,
+            [
+              roundId,
+              candidateId,
+              existingPipeline.jobId || '',
+              existingPipeline.jobTitle || '',
+              existingPipeline.companyName || '',
+              nextRoundNum,
+              nextRoundNum > 1 ? `Round ${nextRoundNum} — Assessment` : roundName,
+              existingPipeline.assignedInterviewerId || actor.employeeId,
+              existingPipeline.assignedInterviewerName || actor.employeeName,
+              todayDate,
+              nowTime,
+              interviewMode,
+              now,
+              now
+            ]
+          );
 
-        const saved = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
-        res.status(201).json({ success: true, round: saved });
+          await db.run(
+            `UPDATE recruitment_pipeline_records SET interviewStatus = 'Confirmed', pipelineStage = 'Interview Confirmed', updatedAt = ? WHERE candidateId = ?`,
+            [now, candidateId]
+          );
+
+          const saved = await db.get('SELECT * FROM interview_rounds WHERE id = ?', [roundId]);
+          return { created: true, round: saved };
+        };
+
+        const lockPromise = runStartLive().then((r) => r.round);
+        startLiveLockMap.set(candidateId, lockPromise);
+        try {
+          const savedRound = await lockPromise;
+          res.status(201).json({ success: true, round: savedRound });
+        } finally {
+          if (startLiveLockMap.get(candidateId) === lockPromise) {
+            startLiveLockMap.delete(candidateId);
+          }
+        }
       } catch (err) {
         console.error('Start live interview error:', err);
         res.status(500).json({ success: false, message: 'Failed to start interview session.' });
@@ -2571,16 +3179,1403 @@ export const registerInterviewPlacementRoutes = (app, { getDb }) => {
     }
   );
 
+  // 10b. Interviewer 4-Step Linear Workflow APIs (Role-Protected: Interviewer sees & edits only own candidates)
+  const INTERVIEWER_ALLOWED_ROLES = ['Interviewer', 'Super Admin', 'Admin'];
+
+  const requireInterviewerCandidateAccess = async (db, candidateId, actor) => {
+    const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+    if (!existing) {
+      return { errorStatus: 404, errorMessage: 'Assigned candidate record not found.' };
+    }
+    if (actor.employeeRole === 'Interviewer') {
+      const rounds = await db.all('SELECT interviewerId, interviewerName FROM interview_rounds WHERE candidateId = ?', [candidateId]).catch(() => []);
+      const assignedToActor =
+        matchesActorPerson(existing.assignedInterviewerId, existing.assignedInterviewerName, actor) ||
+        (rounds || []).some((r) => matchesActorPerson(r.interviewerId, r.interviewerName, actor));
+      if (!assignedToActor) {
+        return { errorStatus: 403, errorMessage: 'Forbidden: You can only access candidates assigned to you.' };
+      }
+    }
+    const candRow = await db.get('SELECT name, email, phone FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+    const profRow = await db.get('SELECT name, email, phone FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+    const candidateEmail = (candRow?.email || profRow?.email || '').toLowerCase().trim();
+    const candidateName = candRow?.name || profRow?.name || candidateId;
+    const candidatePhone = candRow?.phone || profRow?.phone || '';
+
+    await ensureVisaVerificationTables(db);
+    const [allCases, allBgvs, allInterviews] = await Promise.all([
+      db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+      db.all('SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+      db.all('SELECT * FROM interviews WHERE candidateId = ? ORDER BY createdAt DESC', [candidateId]).catch(() => [])
+    ]);
+    const matchedVisaCase = (allCases || []).find((vc) =>
+      (candidateId && (vc.candidateId === candidateId || vc.candidateKey === candidateId)) ||
+      (candidateEmail && (String(vc.candidateEmail || '').toLowerCase().trim() === candidateEmail || String(vc.candidateKey || '').toLowerCase().trim() === `email:${candidateEmail}`))
+    ) || null;
+    const matchedBgvRecord = (allBgvs || []).find((b) =>
+      (candidateId && (b.candidateKey === candidateId || b.enquiryId === candidateId)) ||
+      (candidateEmail && String(b.candidateKey || '').toLowerCase().trim() === `email:${candidateEmail}`) ||
+      (matchedVisaCase?.candidateKey && b.candidateKey === matchedVisaCase.candidateKey)
+    ) || null;
+    const matchedInterview = (allInterviews || [])[0] || null;
+    const wfState = resolveWorkflowStateFromSources({
+      pr: existing,
+      matchedVisaCase,
+      matchedBgvRecord,
+      matchedInterview,
+      isDomestic: /india|chennai|mumbai|bangalore|delhi|hyderabad/i.test(existing.jobLocation || '')
+    });
+
+    const enrichedExisting = {
+      ...existing,
+      application_confirmed: wfState.appConfirmed ? 1 : 0,
+      background_status: wfState.bgStatus,
+      visa_status: wfState.vStatus,
+      interview_result: wfState.interviewResult
+    };
+    return {
+      existing: enrichedExisting,
+      candidateName,
+      candidateEmail,
+      candidatePhone,
+      matchedVisaCase
+    };
+  };
+
+  const logInterviewerStage = async (db, {
+    candidateId,
+    candidateName,
+    stage,
+    status,
+    notes = '',
+    actor,
+    previousStatus = '',
+    notifyTitle,
+    notifyMessage,
+    targetRole = 'Interviewer'
+  }) => {
+    const now = new Date().toISOString();
+    const logId = `ISL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO interviewer_stage_logs (id, candidateId, stage, status, notes, actorId, actorName, actorRole, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [logId, candidateId, stage, status, notes, actor.employeeId || '', actor.employeeName || 'Interviewer', actor.employeeRole || 'Interviewer', now]
+    );
+    await addActivityAndNotify(db, {
+      candidateId,
+      candidateName,
+      employeeName: actor.employeeName,
+      employeeRole: actor.employeeRole,
+      action: `${stage}: ${status}`,
+      previousStatus,
+      newStatus: status,
+      remarks: notes,
+      notifyTitle,
+      notifyMessage,
+      targetRole
+    });
+  };
+
+  const saveInterviewerDoc = async (db, { candidateId, stage, docName, fileData, mimeType, fileSize, actor }) => {
+    if (!docName || !fileData) return null;
+    const docId = `IDOC-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO interviewer_documents (id, candidateId, stage, docName, fileData, mimeType, fileSize, uploadedBy, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [docId, candidateId, stage, docName, fileData, mimeType || 'application/octet-stream', Number(fileSize || 0), actor.employeeName || 'Interviewer', new Date().toISOString()]
+    );
+    return {
+      docId,
+      docName,
+      docUrl: `/api/interview-placement/interviewer/documents/${docId}/file`
+    };
+  };
+
+  // Serve uploaded interviewer verification documents
+  app.get('/api/interview-placement/interviewer/documents/:docId/file', async (req, res) => {
+    try {
+      const db = await getDb();
+      await ensureTables(db);
+      const doc = await db.get('SELECT * FROM interviewer_documents WHERE id = ?', [req.params.docId]);
+      if (!doc || !doc.fileData) {
+        return res.status(404).json({ success: false, message: 'Document not found.' });
+      }
+      const base64 = String(doc.fileData).includes(',') ? String(doc.fileData).split(',')[1] : String(doc.fileData);
+      const buf = Buffer.from(base64, 'base64');
+      res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${String(doc.docName || 'document').replace(/"/g, '')}"`);
+      res.send(buf);
+    } catch (err) {
+      console.error('Serve interviewer document error:', err);
+      res.status(500).json({ success: false, message: 'Failed to load document.' });
+    }
+  });
+
+  // Step 1: Confirm Job Application
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/confirm-application',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can confirm job application.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const now = new Date().toISOString();
+        const { docName = '', fileData = '', mimeType = '', fileSize = 0 } = req.body || {};
+        const savedResume = await saveInterviewerDoc(db, { candidateId, stage: 'Resume', docName, fileData, mimeType, fileSize, actor });
+        if (savedResume?.docUrl) {
+          await db.run('UPDATE candidates SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+          await db.run('UPDATE candidate_profiles SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+        }
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            application_confirmed = 1,
+            confirmed_at = COALESCE(NULLIF(confirmed_at, ''), ?),
+            interviewer_status = CASE WHEN interviewer_status IN ('Forwarded', 'Rejected') THEN interviewer_status ELSE 'Application Confirmed' END,
+            pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Rejected') THEN pipelineStage ELSE 'Application Confirmed' END,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [now, now, candidateId]
+        );
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Confirm Job Application',
+          status: 'Confirmed by candidate',
+          notes: req.body?.notes || 'Candidate confirmed job application.',
+          actor,
+          previousStatus: access.existing.interviewer_status || 'Assigned',
+          notifyTitle: 'Job Application Confirmed',
+          notifyMessage: `${access.candidateName} confirmed job application. Background Verification is now unlocked.`,
+          targetRole: 'Interviewer'
+        });
+
+        res.json({ success: true, confirmed_at: now });
+      } catch (err) {
+        console.error('Confirm application error:', err);
+        res.status(500).json({ success: false, message: 'Failed to confirm job application.' });
+      }
+    }
+  );
+
+  // Step 2: Background Verification
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/background-verification',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can update background verification.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        if (Number(access.existing.application_confirmed || 0) !== 1) {
+          return res.status(400).json({ success: false, message: 'Step 1 (Confirm Job Application) must be completed first.' });
+        }
+
+        const { background_status = 'Pending', background_notes = '', docName = '', fileData = '', mimeType = '', fileSize = 0 } = req.body || {};
+        if (!['Pending', 'Verified', 'Failed'].includes(background_status)) {
+          return res.status(400).json({ success: false, message: 'Invalid background_status. Must be Pending, Verified, or Failed.' });
+        }
+
+        const savedDoc = await saveInterviewerDoc(db, { candidateId, stage: 'Background Verification', docName, fileData, mimeType, fileSize, actor });
+        const now = new Date().toISOString();
+        const nextIntStatus =
+          background_status === 'Verified' ? 'Background Verified' :
+          background_status === 'Failed' ? 'Background Failed' : 'Background Pending';
+        const nextDocStat =
+          background_status === 'Verified' ? 'BGV Verified' :
+          background_status === 'Failed' ? 'BGV Failed' : 'BGV Pending';
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            background_status = ?,
+            background_notes = ?,
+            background_doc_url = COALESCE(?, background_doc_url),
+            background_doc_name = COALESCE(?, background_doc_name),
+            background_updated_at = ?,
+            docVerificationStatus = CASE WHEN docVerificationStatus = 'All Verified' AND ? = 'Verified' THEN 'All Verified' ELSE ? END,
+            interviewer_status = CASE WHEN interviewer_status IN ('Forwarded', 'Rejected') THEN interviewer_status ELSE ? END,
+            pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Submitted to Employer', 'Selected', 'Rejected') THEN pipelineStage ELSE ? END,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [background_status, background_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, background_status, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
+        );
+
+        // Single Source of Truth sync: visa_case_bgv_records + visa_verification_cases
+        const candKey = access.matchedVisaCase?.candidateKey || (access.candidateEmail ? `email:${access.candidateEmail}` : candidateId);
+        const bgvMappedStatus = background_status === 'Failed' ? 'Flagged Discrepancy' : background_status;
+        const bgvProgress = background_status === 'Verified' ? '100%' : '0%';
+        const existingBgv = await db.get(
+          'SELECT id FROM visa_case_bgv_records WHERE candidateKey = ? OR enquiryId = ? ORDER BY updatedAt DESC LIMIT 1',
+          [candKey, candidateId]
+        ).catch(() => null);
+        if (existingBgv?.id) {
+          await db.run(
+            `UPDATE visa_case_bgv_records SET status = ?, progress = ?, reviewerId = ?, reviewerName = ?, notes = ?, updatedAt = ? WHERE id = ?`,
+            [bgvMappedStatus, bgvProgress, actor.employeeId || '', actor.employeeName || 'Interviewer', background_notes || '', now, existingBgv.id]
+          ).catch(() => {});
+        } else {
+          await db.run(
+            `INSERT INTO visa_case_bgv_records (id, candidateKey, enquiryId, checkType, status, progress, reviewerId, reviewerName, notes, createdAt, updatedAt)
+             VALUES (?, ?, ?, 'Interviewer Background Check', ?, ?, ?, ?, ?, ?, ?)`,
+            [`BGV-${Date.now()}-${Math.floor(Math.random() * 1000)}`, candKey, candidateId, bgvMappedStatus, bgvProgress, actor.employeeId || '', actor.employeeName || 'Interviewer', background_notes || '', now, now]
+          ).catch(() => {});
+        }
+        if (access.matchedVisaCase?.id) {
+          await db.run(
+            'UPDATE visa_verification_cases SET updatedAt = ? WHERE id = ?',
+            [now, access.matchedVisaCase.id]
+          ).catch(() => {});
+        }
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Background Verification',
+          status: background_status,
+          notes: background_notes || (savedDoc ? `Document uploaded: ${savedDoc.docName}` : ''),
+          actor,
+          previousStatus: access.existing.background_status || 'Pending',
+          notifyTitle: `Background Verification: ${background_status}`,
+          notifyMessage: `${access.candidateName} background verification marked ${background_status}.`,
+          targetRole: 'Interviewer'
+        });
+
+        res.json({ success: true, background_status, docUrl: savedDoc?.docUrl || access.existing.background_doc_url || '' });
+      } catch (err) {
+        console.error('Background verification error:', err);
+        res.status(500).json({ success: false, message: 'Failed to update background verification.' });
+      }
+    }
+  );
+
+  // Step 3: Visa Verification
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/visa-verification',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can update visa verification.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        if (Number(access.existing.application_confirmed || 0) !== 1 || access.existing.background_status !== 'Verified') {
+          return res.status(400).json({ success: false, message: 'Background Verification must be Verified before updating Visa Verification.' });
+        }
+
+        const {
+          visa_status = 'Pending',
+          visa_type = '',
+          visa_expiry_date = '',
+          visa_notes = '',
+          docName = '',
+          fileData = '',
+          mimeType = '',
+          fileSize = 0
+        } = req.body || {};
+
+        if (!['Pending', 'Verified', 'Failed', 'Not Required'].includes(visa_status)) {
+          return res.status(400).json({ success: false, message: 'Invalid visa_status.' });
+        }
+
+        const savedDoc = await saveInterviewerDoc(db, { candidateId, stage: 'Visa Verification', docName, fileData, mimeType, fileSize, actor });
+        const now = new Date().toISOString();
+        const nextIntStatus =
+          visa_status === 'Verified' || visa_status === 'Not Required' ? 'Visa Cleared' :
+          visa_status === 'Failed' ? 'Visa Failed' : 'Visa Pending';
+        const nextDocStat =
+          visa_status === 'Verified' || visa_status === 'Not Required' ? 'All Verified' :
+          visa_status === 'Failed' ? 'Visa Failed' : 'BGV Verified';
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            visa_status = ?,
+            visa_type = ?,
+            visa_expiry_date = ?,
+            visa_notes = ?,
+            visa_doc_url = COALESCE(?, visa_doc_url),
+            visa_doc_name = COALESCE(?, visa_doc_name),
+            visa_updated_at = ?,
+            docVerificationStatus = ?,
+            interviewer_status = CASE WHEN interviewer_status IN ('Forwarded', 'Rejected') THEN interviewer_status ELSE ? END,
+            pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Submitted to Employer', 'Selected', 'Rejected') THEN pipelineStage ELSE ? END,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [visa_status, visa_type, visa_expiry_date, visa_notes, savedDoc?.docUrl || null, savedDoc?.docName || null, now, nextDocStat, nextIntStatus, nextIntStatus, now, candidateId]
+        );
+
+        // Single Source of Truth sync: visa_verification_cases
+        const caseStatusVal =
+          visa_status === 'Verified' ? 'Eligible' :
+          visa_status === 'Not Required' ? 'Not Required' :
+          visa_status === 'Failed' ? 'Ineligible' : 'Needs Assessment';
+        const officialDecisionVal =
+          visa_status === 'Verified' ? 'Officially Approved' :
+          visa_status === 'Not Required' ? 'Not Required' :
+          visa_status === 'Failed' ? 'Officially Rejected' : 'Pending';
+        const eligStatusVal =
+          visa_status === 'Verified' ? 'Eligible' :
+          visa_status === 'Not Required' ? 'Not Required' :
+          visa_status === 'Failed' ? 'Ineligible' : 'Eligibility Assessment Pending';
+        const expiryNote = visa_expiry_date ? `Expiry: ${visa_expiry_date}` : '';
+        const candKey = access.matchedVisaCase?.candidateKey || (access.candidateEmail ? `email:${access.candidateEmail}` : candidateId);
+
+        if (access.matchedVisaCase?.id) {
+          await db.run(
+            `UPDATE visa_verification_cases SET
+              caseStatus = ?,
+              officialDecision = ?,
+              eligibilityStatus = ?,
+              visaCategory = COALESCE(NULLIF(?, ''), visaCategory),
+              assessmentNotes = COALESCE(NULLIF(?, ''), assessmentNotes),
+              officialDecisionNotes = COALESCE(NULLIF(?, ''), officialDecisionNotes),
+              assignedReviewerId = ?,
+              assignedReviewerName = ?,
+              updatedAt = ?
+             WHERE id = ?`,
+            [
+              caseStatusVal,
+              officialDecisionVal,
+              eligStatusVal,
+              visa_type || '',
+              visa_notes || '',
+              expiryNote,
+              actor.employeeId || '',
+              actor.employeeName || 'Interviewer',
+              now,
+              access.matchedVisaCase.id
+            ]
+          ).catch(() => {});
+        } else {
+          await db.run(
+            `INSERT INTO visa_verification_cases (
+              id, candidateKey, candidateId, candidateName, candidateEmail, candidatePhone,
+              visaCategory, documentStatus, eligibilityStatus, caseStatus, officialDecision,
+              assessmentNotes, officialDecisionNotes, assignedReviewerId, assignedReviewerName, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              `VVC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+              candKey,
+              candidateId,
+              access.candidateName,
+              access.candidateEmail || '',
+              access.candidatePhone || '',
+              visa_type || 'Work Visa',
+              nextDocStat,
+              eligStatusVal,
+              caseStatusVal,
+              officialDecisionVal,
+              visa_notes || '',
+              expiryNote,
+              actor.employeeId || '',
+              actor.employeeName || 'Interviewer',
+              now,
+              now
+            ]
+          ).catch(() => {});
+        }
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Visa Verification',
+          status: visa_status,
+          notes: [visa_type ? `Type: ${visa_type}` : '', visa_expiry_date ? `Exp: ${visa_expiry_date}` : '', visa_notes].filter(Boolean).join(' • '),
+          actor,
+          previousStatus: access.existing.visa_status || 'Pending',
+          notifyTitle: `Visa Verification: ${visa_status}`,
+          notifyMessage: `${access.candidateName} visa verification marked ${visa_status}.`,
+          targetRole: 'Interviewer'
+        });
+
+        res.json({ success: true, visa_status, docUrl: savedDoc?.docUrl || access.existing.visa_doc_url || '' });
+      } catch (err) {
+        console.error('Visa verification error:', err);
+        res.status(500).json({ success: false, message: 'Failed to update visa verification.' });
+      }
+    }
+  );
+
+  // Step 4: Short Interview
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/short-interview',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can conduct short interview.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        if (
+          Number(access.existing.application_confirmed || 0) !== 1 ||
+          access.existing.background_status !== 'Verified' ||
+          !['Verified', 'Not Required'].includes(access.existing.visa_status)
+        ) {
+          return res.status(400).json({ success: false, message: 'Complete Application Confirmation, Background Verification, and Visa Verification first.' });
+        }
+
+        const {
+          interview_mode = 'Google Meet',
+          interview_link = '',
+          interview_date = '',
+          interview_time = '',
+          interview_notes = '',
+          interview_result = '',
+          interview_score = null
+        } = req.body || {};
+
+        if (!['Google Meet', 'Normal Call'].includes(interview_mode)) {
+          return res.status(400).json({ success: false, message: 'interview_mode must be Google Meet or Normal Call.' });
+        }
+        if (interview_mode === 'Google Meet' && !String(interview_link || '').trim()) {
+          return res.status(400).json({ success: false, message: 'Meeting link is required for Google Meet.' });
+        }
+        if (!String(interview_date || '').trim() || !String(interview_time || '').trim()) {
+          return res.status(400).json({ success: false, message: 'Interview date and time are required.' });
+        }
+        if (interview_result && !['Pending', 'Pass', 'Fail'].includes(interview_result)) {
+          return res.status(400).json({ success: false, message: 'interview_result must be Pass or Fail.' });
+        }
+
+        const now = new Date().toISOString();
+        const isFinalResult = interview_result === 'Pass' || interview_result === 'Fail';
+        const nextIntStatus =
+          interview_result === 'Pass' ? 'Interview Passed' :
+          interview_result === 'Fail' ? 'Interview Failed' : 'Interview Scheduled';
+        const nextLatestResult = interview_result === 'Pass' ? 'Selected' : interview_result === 'Fail' ? 'Rejected' : (access.existing.latestInterviewResult || '');
+
+        const parsedScore = interview_score !== null && interview_score !== '' ? Number(interview_score) : null;
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            interview_mode = ?,
+            interview_link = ?,
+            interview_date = ?,
+            interview_time = ?,
+            interview_notes = ?,
+            interview_result = ?,
+            interview_score = COALESCE(?, interview_score),
+            latestInterviewScore = COALESCE(?, latestInterviewScore),
+            interview_completed_at = ?,
+            notes = COALESCE(NULLIF(?, ''), notes),
+            interviewStatus = ?,
+            interviewer_status = CASE WHEN interviewer_status IN ('Forwarded', 'Rejected') THEN interviewer_status ELSE ? END,
+            latestInterviewResult = COALESCE(NULLIF(?, ''), latestInterviewResult),
+            pipelineStage = CASE WHEN pipelineStage IN ('Placement Coordinator Review', 'Rejected') THEN pipelineStage ELSE ? END,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [
+            interview_mode,
+            interview_mode === 'Google Meet' ? interview_link.trim() : '',
+            interview_date,
+            interview_time,
+            interview_notes,
+            interview_result || 'Pending',
+            Number.isFinite(parsedScore) ? parsedScore : null,
+            Number.isFinite(parsedScore) ? parsedScore : null,
+            isFinalResult ? now : (access.existing.interview_completed_at || ''),
+            interview_notes,
+            isFinalResult ? 'Completed' : 'Scheduled',
+            nextIntStatus,
+            nextLatestResult,
+            isFinalResult ? 'Interview Completed' : 'Interview Scheduled',
+            now,
+            candidateId
+          ]
+        );
+
+        // Sync with interviews table (Single Source of Truth in Supabase for Step 4 Short Interview)
+        const existingIntRow = await db.get(
+          "SELECT id FROM interviews WHERE candidateId = ? AND roundtype = 'Interviewer Short Interview' LIMIT 1",
+          [candidateId]
+        ).catch(() => null);
+        const intPayload = {
+          date: interview_date,
+          time: interview_time,
+          platform: interview_mode,
+          meetinglink: interview_mode === 'Google Meet' ? interview_link.trim() : '',
+          feedback: interview_notes,
+          rating: Number.isFinite(parsedScore) ? parsedScore : null,
+          result: interview_result || 'Pending',
+          status: isFinalResult ? 'Completed' : 'Scheduled'
+        };
+        if (existingIntRow?.id) {
+          await db.run(
+            `UPDATE interviews SET date = ?, time = ?, platform = ?, meetinglink = ?, feedback = ?, rating = COALESCE(?, rating), result = ?, status = ? WHERE id = ?`,
+            [intPayload.date, intPayload.time, intPayload.platform, intPayload.meetinglink, intPayload.feedback, intPayload.rating, intPayload.result, intPayload.status, existingIntRow.id]
+          ).catch(() => {});
+        } else {
+          await db.run(
+            `INSERT INTO interviews (id, candidateId, candidateName, jobId, jobTitle, company, date, time, platform, status, createdAt, feedback, meetinglink, rating, result, roundtype)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Interviewer Short Interview')`,
+            [
+              `INT-SHORT-${candidateId}-${Date.now()}`,
+              candidateId,
+              access.candidateName,
+              access.existing.jobId || '',
+              access.existing.jobTitle || '',
+              access.existing.companyName || '',
+              intPayload.date,
+              intPayload.time,
+              intPayload.platform,
+              intPayload.status,
+              now,
+              intPayload.feedback,
+              intPayload.meetinglink,
+              intPayload.rating,
+              intPayload.result
+            ]
+          ).catch(() => {});
+        }
+
+        // Sync with interview_rounds so Interview Calendar shows this Short Interview entry
+        const existingRound = await db.get(
+          'SELECT id FROM interview_rounds WHERE candidateId = ? AND roundNumber = 1 LIMIT 1',
+          [candidateId]
+        ).catch(() => null);
+        const roundId = existingRound?.id || `RND-SHORT-${candidateId}-${Date.now()}`;
+        if (existingRound) {
+          await db.run(
+            `UPDATE interview_rounds SET
+              roundName = 'Short Interview',
+              interviewDate = ?,
+              interviewTime = ?,
+              interviewMode = ?,
+              meetingLink = ?,
+              interviewerRemarks = ?,
+              status = ?,
+              finalRecommendation = ?,
+              evaluatedBy = ?,
+              evaluatedAt = ?,
+              updatedAt = ?
+             WHERE id = ?`,
+            [
+              interview_date,
+              interview_time,
+              interview_mode,
+              interview_mode === 'Google Meet' ? interview_link.trim() : '',
+              interview_notes,
+              isFinalResult ? 'Completed' : 'Scheduled',
+              interview_result === 'Pass' ? 'Selected' : interview_result === 'Fail' ? 'Rejected' : null,
+              isFinalResult ? actor.employeeName : null,
+              isFinalResult ? now : null,
+              now,
+              roundId
+            ]
+          );
+        } else {
+          await db.run(
+            `INSERT INTO interview_rounds (
+              id, candidateId, jobId, jobTitle, companyName, roundNumber, roundName,
+              interviewerId, interviewerName, interviewDate, interviewTime, interviewMode,
+              meetingLink, status, interviewerRemarks, finalRecommendation, evaluatedBy, evaluatedAt, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, 1, 'Short Interview', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              roundId,
+              candidateId,
+              access.existing.jobId || '',
+              access.existing.jobTitle || '',
+              access.existing.companyName || '',
+              access.existing.assignedInterviewerId || actor.employeeId || '',
+              access.existing.assignedInterviewerName || actor.employeeName || '',
+              interview_date,
+              interview_time,
+              interview_mode,
+              interview_mode === 'Google Meet' ? interview_link.trim() : '',
+              isFinalResult ? 'Completed' : 'Scheduled',
+              interview_notes,
+              interview_result === 'Pass' ? 'Selected' : interview_result === 'Fail' ? 'Rejected' : null,
+              isFinalResult ? actor.employeeName : null,
+              isFinalResult ? now : null,
+              now,
+              now
+            ]
+          );
+        }
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Short Interview',
+          status: interview_result || 'Scheduled',
+          notes: `${interview_mode} • ${interview_date} ${interview_time}${interview_notes ? ` • ${interview_notes}` : ''}`,
+          actor,
+          previousStatus: access.existing.interview_result || 'Pending',
+          notifyTitle: isFinalResult ? `Short Interview: ${interview_result}` : 'Short Interview Scheduled',
+          notifyMessage: `${access.candidateName} (${interview_mode}) on ${interview_date} at ${interview_time}${isFinalResult ? ` — Result: ${interview_result}` : ''}.`,
+          targetRole: 'Interviewer'
+        });
+
+        // Send interview schedule/update email to candidate
+        let emailDispatched = false;
+        if (access.candidateEmail) {
+          try {
+            const jobTitleText = access.existing.jobTitle || 'Applied Position';
+            const companyText = access.existing.companyName || 'The Revival International';
+            const cleanMeetLink = interview_mode === 'Google Meet' ? String(interview_link || '').trim() : '';
+            const statusText = isFinalResult ? `Interview ${interview_result}` : 'Interview Scheduled';
+            const subject = `${statusText}: ${jobTitleText} at ${companyText} - The Revival`;
+            const html = `
+              <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a;">
+                <h2 style="margin-top: 0; color: #0f172a;">${statusText}</h2>
+                <p>Dear <strong>${access.candidateName}</strong>,</p>
+                <p>Your interviewer (<strong>${actor.employeeName || 'Interviewer'}</strong>) has ${isFinalResult ? 'updated' : 'scheduled'} your interview for <strong>${jobTitleText}</strong> at <strong>${companyText}</strong>.</p>
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 16px 0;">
+                  <p style="margin: 4px 0;"><strong>Date:</strong> ${interview_date}</p>
+                  <p style="margin: 4px 0;"><strong>Time:</strong> ${interview_time}</p>
+                  <p style="margin: 4px 0;"><strong>Mode:</strong> ${interview_mode}</p>
+                  ${cleanMeetLink ? `<p style="margin: 8px 0 0;"><strong>Meeting Link:</strong> <a href="${cleanMeetLink}" target="_blank" style="color: #2563eb;">${cleanMeetLink}</a></p>` : ''}
+                  ${isFinalResult ? `<p style="margin: 8px 0 0;"><strong>Result:</strong> ${interview_result}</p>` : ''}
+                </div>
+                ${interview_notes ? `<p><strong>Notes:</strong> ${interview_notes}</p>` : ''}
+                <p style="font-size: 12px; color: #64748b; margin-top: 24px;">You can also view this schedule anytime in your Candidate Portal under <strong>Interview Schedule</strong>.</p>
+              </div>
+            `;
+            await safeSendMail({ to: access.candidateEmail, subject, html });
+            emailDispatched = true;
+          } catch (mailErr) {
+            console.warn('[Short Interview Email Notice]:', mailErr?.message || mailErr);
+          }
+        }
+
+        res.json({ success: true, interview_result: interview_result || 'Pending', emailDispatched });
+      } catch (err) {
+        console.error('Short interview error:', err);
+        res.status(500).json({ success: false, message: 'Failed to save short interview.' });
+      }
+    }
+  );
+
+  // Final Action 1: Send to Placement Coordinator (requires all 4 steps passed)
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/forward',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can forward candidates.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const ex = access.existing;
+        if (
+          Number(ex.application_confirmed || 0) !== 1 ||
+          ex.background_status !== 'Verified' ||
+          !['Verified', 'Not Required'].includes(ex.visa_status) ||
+          ex.interview_result !== 'Pass'
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: 'All steps (Application Confirmed, Background Verified, Visa Verified/Not Required, Short Interview Pass) must pass before forwarding.'
+          });
+        }
+
+        const { coordinatorId = '', notes = '', remarks = '' } = req.body || {};
+        const forwardRemarks = String(remarks || notes || '').trim();
+        const allEmps = await db.all('SELECT * FROM employees').catch(() => []);
+        const coordEmp = (allEmps || []).find(
+          (e) =>
+            e.role === 'Placement Coordinator' &&
+            ((coordinatorId && (e.employeeId === coordinatorId || e.id === coordinatorId)) ||
+              (!coordinatorId && String(e.status || 'Active').toLowerCase() !== 'inactive'))
+        );
+
+        if (!coordEmp) {
+          return res.status(400).json({ success: false, message: 'Please select a valid Placement Coordinator.' });
+        }
+
+        const coordId = coordEmp.employeeId || coordEmp.id;
+        const coordName = coordEmp.name;
+        const now = new Date().toISOString();
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            forwarded_to = ?,
+            forwarded_to_name = ?,
+            forwarded_at = ?,
+            assignedCoordinatorId = ?,
+            assignedCoordinatorName = ?,
+            interviewer_status = 'Forwarded',
+            latestInterviewResult = 'Selected',
+            pipelineStage = 'Placement Coordinator Review',
+            finalPlacementStatus = 'Placement Coordinator Review',
+            notes = COALESCE(NULLIF(?, ''), notes),
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [coordId, coordName, now, coordId, coordName, forwardRemarks, now, candidateId]
+        );
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Final Decision',
+          status: `Forwarded to ${coordName}`,
+          notes: forwardRemarks || `Forwarded to Placement Coordinator ${coordName}`,
+          actor,
+          previousStatus: ex.interviewer_status || 'Interview Passed',
+          notifyTitle: 'Candidate Forwarded to Placement Coordinator',
+          notifyMessage: `${access.candidateName} passed all checks and was forwarded to ${coordName}.`,
+          targetRole: 'Placement Coordinator'
+        });
+
+        res.json({ success: true, forwarded_to: coordId, forwarded_to_name: coordName, status: 'Forwarded' });
+      } catch (err) {
+        console.error('Forward candidate error:', err);
+        res.status(500).json({ success: false, message: 'Failed to forward candidate.' });
+      }
+    }
+  );
+
+  // Final Action 2: Reject with mandatory reason
+  app.post(
+    '/api/interview-placement/interviewer/candidates/:candidateId/reject',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can reject candidates.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const reason = String(req.body?.reason || req.body?.rejectionReason || '').trim();
+        if (!reason) {
+          return res.status(400).json({ success: false, message: 'A rejection reason is mandatory.' });
+        }
+
+        const now = new Date().toISOString();
+        const { docName = '', fileData = '', mimeType = '', fileSize = 0 } = req.body || {};
+        const savedResume = await saveInterviewerDoc(db, { candidateId, stage: 'Resume', docName, fileData, mimeType, fileSize, actor });
+        if (savedResume?.docUrl) {
+          await db.run('UPDATE candidates SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+          await db.run('UPDATE candidate_profiles SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+        }
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            interviewer_status = 'Rejected',
+            latestInterviewResult = 'Rejected',
+            rejectionReason = ?,
+            rejected_at = ?,
+            pipelineStage = 'Rejected',
+            finalPlacementStatus = 'Rejected',
+            notes = ?,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [reason, now, reason, now, candidateId]
+        );
+
+        await logInterviewerStage(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          stage: 'Final Decision',
+          status: 'Rejected',
+          notes: reason,
+          actor,
+          previousStatus: access.existing.interviewer_status || 'Assigned',
+          notifyTitle: 'Candidate Rejected',
+          notifyMessage: `${access.candidateName} was rejected. Reason: ${reason}`,
+          targetRole: 'Interviewer'
+        });
+
+        res.json({ success: true, status: 'Rejected', rejectionReason: reason });
+      } catch (err) {
+        console.error('Reject candidate error:', err);
+        res.status(500).json({ success: false, message: 'Failed to reject candidate.' });
+      }
+    }
+  );
+
+  // Remove/Delete from Interviewer Queue -> returns candidate to HR Lead Assign queue
+  app.delete(
+    '/api/interview-placement/interviewer/candidates/:candidateId',
+    requireAllowedRoles(INTERVIEWER_ALLOWED_ROLES, 'Forbidden: Only assigned Interviewer or Admin can remove candidates from interview queue.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const access = await requireInterviewerCandidateAccess(db, candidateId, actor);
+        if (access.errorStatus) return res.status(access.errorStatus).json({ success: false, message: access.errorMessage });
+
+        const now = new Date().toISOString();
+        const { docName = '', fileData = '', mimeType = '', fileSize = 0 } = req.body || {};
+        const savedResume = await saveInterviewerDoc(db, { candidateId, stage: 'Resume', docName, fileData, mimeType, fileSize, actor });
+        if (savedResume?.docUrl) {
+          await db.run('UPDATE candidates SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+          await db.run('UPDATE candidate_profiles SET resumeUrl = ?, resumeName = ? WHERE id = ?', [savedResume.docUrl, savedResume.docName, candidateId]).catch(() => {});
+        }
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            assignedInterviewerId = '',
+            assignedInterviewerName = '',
+            assignedCoordinatorId = '',
+            assignedCoordinatorName = '',
+            pipelineStage = 'HR Operations Approved',
+            finalPlacementStatus = 'Placement In Progress',
+            interviewStatus = 'Pending',
+            latestInterviewResult = '',
+            latestInterviewScore = NULL,
+            rejectionReason = '',
+            application_confirmed = 0,
+            confirmed_at = '',
+            background_status = 'Pending',
+            background_notes = '',
+            background_doc_url = '',
+            background_doc_name = '',
+            background_updated_at = '',
+            visa_status = 'Pending',
+            visa_type = '',
+            visa_expiry_date = '',
+            visa_notes = '',
+            visa_doc_url = '',
+            visa_doc_name = '',
+            visa_updated_at = '',
+            interview_mode = '',
+            interview_link = '',
+            interview_date = '',
+            interview_time = '',
+            interview_notes = '',
+            interview_result = '',
+            interview_completed_at = '',
+            notes = '',
+            forwarded_to = '',
+            forwarded_to_name = '',
+            forwarded_at = '',
+            rejected_at = '',
+            interviewer_status = 'Assigned',
+            assigned_at = '',
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [now, candidateId]
+        );
+
+        await db.run('DELETE FROM interview_rounds WHERE candidateId = ?', [candidateId]).catch(() => {});
+
+        await addActivityAndNotify(db, {
+          candidateId,
+          candidateName: access.candidateName,
+          employeeName: actor.employeeName,
+          employeeRole: actor.employeeRole,
+          action: 'Removed from Interviewer Queue — Returned to HR Lead',
+          previousStatus: access.existing.interviewer_status || access.existing.pipelineStage || 'Assigned',
+          newStatus: 'Pending HR Lead Assignment',
+          remarks: 'Candidate returned to HR Lead Interview Assign queue for re-assignment.',
+          notifyTitle: 'Candidate Returned to HR Lead Queue',
+          notifyMessage: `${access.candidateName} was removed from Interviewer queue and is ready to be assigned again.`,
+          targetRole: 'HR Lead'
+        });
+
+        res.json({ success: true, message: 'Candidate removed and returned to HR Lead assign queue.' });
+      } catch (err) {
+        console.error('Remove from interviewer queue error:', err);
+        res.status(500).json({ success: false, message: 'Failed to remove candidate from interviewer queue.' });
+      }
+    }
+  );
+
+  // 10c. Placement Coordinator Workflow APIs (Role-Protected)
+  const PLACEMENT_ALLOWED_ROLES = ['Placement Coordinator', 'Super Admin', 'Admin'];
+
+  const logPlacementStage = async (db, {
+    candidateId,
+    candidateName,
+    stage,
+    status,
+    remarks = '',
+    actor,
+    previousStatus = '',
+    notifyTitle,
+    notifyMessage
+  }) => {
+    const now = new Date().toISOString();
+    const logId = `PSL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await db.run(
+      `INSERT INTO placement_stage_logs (id, candidateId, stage, status, remarks, actorId, actorName, actorRole, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [logId, candidateId, stage, status, remarks, actor.employeeId || '', actor.employeeName || 'Placement Coordinator', actor.employeeRole || 'Placement Coordinator', now]
+    );
+    await addActivityAndNotify(db, {
+      candidateId,
+      candidateName,
+      employeeName: actor.employeeName,
+      employeeRole: actor.employeeRole,
+      action: `${stage}: ${status}`,
+      previousStatus,
+      newStatus: status,
+      remarks,
+      notifyTitle,
+      notifyMessage,
+      targetRole: 'Placement Coordinator'
+    });
+  };
+
+  // List companies for dropdown
+  app.get(
+    '/api/interview-placement/placement/companies',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Placement Coordinator access required.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const [saved, jobsRows, subRows] = await Promise.all([
+          db.all('SELECT id, name, email, createdAt FROM placement_companies ORDER BY name ASC').catch(() => []),
+          db.all('SELECT DISTINCT company FROM jobs WHERE company IS NOT NULL').catch(() => []),
+          db.all('SELECT DISTINCT companyName, employerEmail FROM employer_submissions WHERE companyName IS NOT NULL').catch(() => [])
+        ]);
+        const byName = new Map();
+        for (const c of saved || []) {
+          const key = normalizeMatchStr(c.name);
+          if (key) byName.set(key, c);
+        }
+        for (const s of subRows || []) {
+          const key = normalizeMatchStr(s.companyName);
+          if (key && !byName.has(key)) {
+            byName.set(key, { id: `SUB-${key}`, name: s.companyName, email: s.employerEmail || '' });
+          }
+        }
+        for (const j of jobsRows || []) {
+          const key = normalizeMatchStr(j.company);
+          if (key && !byName.has(key)) {
+            byName.set(key, { id: `JOB-${key}`, name: j.company, email: '' });
+          }
+        }
+        res.json({ success: true, companies: Array.from(byName.values()) });
+      } catch (err) {
+        console.error('Load placement companies error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load companies.' });
+      }
+    }
+  );
+
+  // Create a new company
+  app.post(
+    '/api/interview-placement/placement/companies',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Placement Coordinator access required.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const name = String(req.body?.name || '').trim();
+        const email = String(req.body?.email || '').trim();
+        if (!name) {
+          return res.status(400).json({ success: false, message: 'Company name is required.' });
+        }
+        const id = `CMP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        await db.run('INSERT INTO placement_companies (id, name, email, createdAt) VALUES (?, ?, ?, ?)', [id, name, email, new Date().toISOString()]);
+        res.status(201).json({ success: true, company: { id, name, email } });
+      } catch (err) {
+        console.error('Create placement company error:', err);
+        res.status(500).json({ success: false, message: 'Failed to create company.' });
+      }
+    }
+  );
+
+  // Send candidate(s) to company (single or bulk)
+  app.post(
+    '/api/interview-placement/placement/send-to-company',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Only Placement Coordinator or Admin can send profiles to companies.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const {
+          candidateId,
+          candidateIds,
+          companyId = '',
+          companyName = '',
+          companyEmail = '',
+          message = ''
+        } = req.body || {};
+
+        const targetIds = Array.isArray(candidateIds) && candidateIds.length > 0
+          ? candidateIds
+          : (candidateId ? [candidateId] : []);
+
+        if (targetIds.length === 0) {
+          return res.status(400).json({ success: false, message: 'Select at least one candidate to send.' });
+        }
+        const resolvedCompanyName = String(companyName || '').trim();
+        if (!resolvedCompanyName) {
+          return res.status(400).json({ success: false, message: 'Company name is required.' });
+        }
+
+        let resolvedCompanyId = String(companyId || '').trim();
+        const existingComp = resolvedCompanyId
+          ? await db.get('SELECT * FROM placement_companies WHERE id = ?', [resolvedCompanyId]).catch(() => null)
+          : await db.get('SELECT * FROM placement_companies WHERE LOWER(name) = LOWER(?)', [resolvedCompanyName]).catch(() => null);
+
+        if (existingComp) {
+          resolvedCompanyId = existingComp.id;
+        } else {
+          resolvedCompanyId = `CMP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+          await db.run(
+            'INSERT INTO placement_companies (id, name, email, createdAt) VALUES (?, ?, ?, ?)',
+            [resolvedCompanyId, resolvedCompanyName, String(companyEmail || '').trim(), new Date().toISOString()]
+          );
+        }
+
+        const now = new Date().toISOString();
+        const sentDate = now.slice(0, 10);
+        const processed = [];
+
+        for (const cid of targetIds) {
+          const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [cid]);
+          if (!existing) continue;
+          if (actor.employeeRole === 'Placement Coordinator' && !canCoordinatorManageCandidate(existing, actor)) {
+            return res.status(403).json({ success: false, message: `Forbidden: Candidate ${cid} is not assigned to you.` });
+          }
+
+          const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [cid]).catch(() => null);
+          const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [cid]).catch(() => null) : null;
+          const candName = candRow?.name || profRow?.name || cid;
+
+          await db.run(
+            `UPDATE recruitment_pipeline_records SET
+              company_id = ?,
+              sent_company_name = ?,
+              sent_company_email = ?,
+              companyName = ?,
+              sent_date = ?,
+              sent_message = ?,
+              company_response = '',
+              response_date = '',
+              placement_status = 'Sent to Company',
+              pipelineStage = 'Submitted to Employer',
+              finalPlacementStatus = 'Submitted to Employer',
+              updatedAt = ?
+             WHERE candidateId = ?`,
+            [resolvedCompanyId, resolvedCompanyName, String(companyEmail || '').trim(), resolvedCompanyName, sentDate, String(message || '').trim(), now, cid]
+          );
+
+          const subId = `SUB-${cid}-${Date.now()}-${Math.floor(Math.random() * 100)}`;
+          await db.run(
+            `INSERT INTO employer_submissions (
+              id, candidateId, companyName, employerEmail, jobTitle, jobLocation, submissionDate, submissionRemarks, consentRecorded, status, submittedBy, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'Submitted', ?, ?, ?)`,
+            [subId, cid, resolvedCompanyName, String(companyEmail || '').trim(), existing.jobTitle || 'Role', existing.jobLocation || '', sentDate, String(message || '').trim(), actor.employeeName, now, now]
+          );
+
+          await logPlacementStage(db, {
+            candidateId: cid,
+            candidateName: candName,
+            stage: 'Candidate Coordination',
+            status: `Sent to Company (${resolvedCompanyName})`,
+            remarks: message || `Profile sent to ${resolvedCompanyName}`,
+            actor,
+            previousStatus: existing.placement_status || 'New',
+            notifyTitle: 'Profile Sent to Company',
+            notifyMessage: `${candName} sent to ${resolvedCompanyName} (${companyEmail || 'no email'}).`
+          });
+          processed.push(cid);
+        }
+
+        res.json({ success: true, sentCount: processed.length, candidateIds: processed, companyId: resolvedCompanyId, companyName: resolvedCompanyName });
+      } catch (err) {
+        console.error('Send to company error:', err);
+        res.status(500).json({ success: false, message: 'Failed to send candidate(s) to company.' });
+      }
+    }
+  );
+
+  // Record Company Response (Selected / Rejected / On Hold)
+  app.post(
+    '/api/interview-placement/placement/:candidateId/company-response',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Placement Coordinator access required.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+        if (!existing) {
+          return res.status(404).json({ success: false, message: 'Candidate pipeline record not found.' });
+        }
+        if (actor.employeeRole === 'Placement Coordinator' && !canCoordinatorManageCandidate(existing, actor)) {
+          return res.status(403).json({ success: false, message: 'Forbidden: You can only update your own assigned candidates.' });
+        }
+
+        const { company_response, response_date, remarks = '' } = req.body || {};
+        if (!['Selected', 'Rejected', 'On Hold'].includes(company_response)) {
+          return res.status(400).json({ success: false, message: 'company_response must be Selected, Rejected, or On Hold.' });
+        }
+        if (!String(response_date || '').trim()) {
+          return res.status(400).json({ success: false, message: 'Response date is required.' });
+        }
+
+        const now = new Date().toISOString();
+        const nextPipelineStage =
+          company_response === 'Selected' ? 'Employer Selected' :
+          company_response === 'Rejected' ? 'Employer Rejected' : 'Employer On Hold';
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            company_response = ?,
+            response_date = ?,
+            company_remarks = ?,
+            placement_status = ?,
+            pipelineStage = ?,
+            finalPlacementStatus = ?,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [company_response, response_date, String(remarks || '').trim(), company_response, nextPipelineStage, nextPipelineStage, now, candidateId]
+        );
+
+        const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+        const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null) : null;
+        const candName = candRow?.name || profRow?.name || candidateId;
+
+        await logPlacementStage(db, {
+          candidateId,
+          candidateName: candName,
+          stage: 'Results & Follow-up',
+          status: company_response,
+          remarks: `${response_date}${remarks ? ` • ${remarks}` : ''}`,
+          actor,
+          previousStatus: existing.placement_status || 'Sent to Company',
+          notifyTitle: `Company Response: ${company_response}`,
+          notifyMessage: `${candName} marked ${company_response} by ${existing.sent_company_name || existing.companyName || 'Company'} on ${response_date}.`
+        });
+
+        res.json({ success: true, company_response, placement_status: company_response });
+      } catch (err) {
+        console.error('Company response error:', err);
+        res.status(500).json({ success: false, message: 'Failed to record company response.' });
+      }
+    }
+  );
+
+  // Release Offer (Placement & Offers)
+  app.post(
+    '/api/interview-placement/placement/:candidateId/release-offer',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Placement Coordinator access required.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { candidateId } = req.params;
+        const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [candidateId]);
+        if (!existing) {
+          return res.status(404).json({ success: false, message: 'Candidate record not found.' });
+        }
+        if (actor.employeeRole === 'Placement Coordinator' && !canCoordinatorManageCandidate(existing, actor)) {
+          return res.status(403).json({ success: false, message: 'Forbidden: You can only manage offers for your assigned candidates.' });
+        }
+
+        const isSelected = existing.company_response === 'Selected' || existing.placement_status === 'Selected' || existing.pipelineStage === 'Employer Selected';
+        if (!isSelected) {
+          return res.status(400).json({ success: false, message: 'Offer can only be released for Selected candidates.' });
+        }
+
+        const {
+          company = existing.sent_company_name || existing.companyName || '',
+          position = existing.jobTitle || '',
+          salary = '',
+          currency = 'AED',
+          joiningDate = '',
+          remarks = '',
+          docName = '',
+          fileData = '',
+          mimeType = ''
+        } = req.body || {};
+
+        if (!String(company).trim() || !String(position).trim() || !String(salary).trim() || !String(joiningDate).trim()) {
+          return res.status(400).json({ success: false, message: 'Company, position, salary, and joining date are required.' });
+        }
+
+        const now = new Date().toISOString();
+        const offerId = `OFR-${candidateId}-${Date.now()}`;
+        const letterUrl = docName && fileData ? `/api/interview-placement/placement/offers/${offerId}/letter` : '';
+
+        await db.run(
+          `INSERT INTO placement_offers (
+            id, candidateId, offeredJobRole, companyName, salary, currency, offerReleaseDate, joiningDate,
+            candidateAcceptance, offerStatus, finalPlacementStatus, offer_letter_url, offer_letter_name, offer_letter_data, offer_letter_mime, remarks, createdBy, createdAt, updatedAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'Offer Released', 'Offer Released', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [offerId, candidateId, position.trim(), company.trim(), salary.trim(), currency, now.slice(0, 10), joiningDate, letterUrl, docName || '', fileData || '', mimeType || '', remarks, actor.employeeName, now, now]
+        );
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            placement_status = 'Offer Released',
+            pipelineStage = 'Offer Released',
+            finalPlacementStatus = 'Offer Released',
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [now, candidateId]
+        );
+
+        const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [candidateId]).catch(() => null);
+        const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [candidateId]).catch(() => null) : null;
+        const candName = candRow?.name || profRow?.name || candidateId;
+
+        await logPlacementStage(db, {
+          candidateId,
+          candidateName: candName,
+          stage: 'Placement & Offers',
+          status: 'Offer Released',
+          remarks: `${company} • ${position} • ${currency} ${salary} • Joining: ${joiningDate}`,
+          actor,
+          previousStatus: existing.placement_status || 'Selected',
+          notifyTitle: 'Offer Released',
+          notifyMessage: `Offer released for ${candName} at ${company} (${position}).`
+        });
+
+        res.status(201).json({ success: true, offerId, offerStatus: 'Offer Released', letterUrl });
+      } catch (err) {
+        console.error('Release offer error:', err);
+        res.status(500).json({ success: false, message: 'Failed to release offer.' });
+      }
+    }
+  );
+
+  // Update Offer Status (Accepted / Declined / Joined)
+  app.post(
+    '/api/interview-placement/placement/offers/:offerId/status',
+    requireAllowedRoles(PLACEMENT_ALLOWED_ROLES, 'Forbidden: Placement Coordinator access required.'),
+    async (req, res) => {
+      try {
+        const db = req.db;
+        const actor = getActor(req);
+        const { offerId } = req.params;
+        const { status, remarks = '' } = req.body || {};
+
+        if (!['Accepted', 'Declined', 'Joined'].includes(status)) {
+          return res.status(400).json({ success: false, message: 'Status must be Accepted, Declined, or Joined.' });
+        }
+
+        const offer = await db.get('SELECT * FROM placement_offers WHERE id = ?', [offerId]);
+        if (!offer) {
+          return res.status(404).json({ success: false, message: 'Offer not found.' });
+        }
+        const existing = await db.get('SELECT * FROM recruitment_pipeline_records WHERE candidateId = ?', [offer.candidateId]);
+        if (actor.employeeRole === 'Placement Coordinator' && existing && !canCoordinatorManageCandidate(existing, actor)) {
+          return res.status(403).json({ success: false, message: 'Forbidden: You can only update offers for your assigned candidates.' });
+        }
+
+        const now = new Date().toISOString();
+        const acceptedAt = status === 'Accepted' ? now : (offer.accepted_at || null);
+        const declinedAt = status === 'Declined' ? now : (offer.declined_at || null);
+        const joinedAt = status === 'Joined' ? now : (offer.joiningConfirmedAt || null);
+        const candidateAcceptance = status === 'Declined' ? 'Declined' : 'Accepted';
+        const nextPipelineStage = status === 'Accepted' ? 'Offer Accepted' : status === 'Declined' ? 'Offer Declined' : 'Joined';
+
+        await db.run(
+          `UPDATE placement_offers SET
+            offerStatus = ?,
+            candidateAcceptance = ?,
+            finalPlacementStatus = ?,
+            accepted_at = COALESCE(?, accepted_at),
+            declined_at = COALESCE(?, declined_at),
+            joiningConfirmedAt = COALESCE(?, joiningConfirmedAt),
+            remarks = COALESCE(NULLIF(?, ''), remarks),
+            updatedAt = ?
+           WHERE id = ?`,
+          [status, candidateAcceptance, nextPipelineStage, acceptedAt, declinedAt, joinedAt, remarks, now, offerId]
+        );
+
+        await db.run(
+          `UPDATE recruitment_pipeline_records SET
+            placement_status = ?,
+            pipelineStage = ?,
+            finalPlacementStatus = ?,
+            updatedAt = ?
+           WHERE candidateId = ?`,
+          [status, nextPipelineStage, nextPipelineStage, now, offer.candidateId]
+        );
+
+        const candRow = await db.get('SELECT name FROM candidates WHERE id = ? LIMIT 1', [offer.candidateId]).catch(() => null);
+        const profRow = !candRow ? await db.get('SELECT name FROM candidate_profiles WHERE id = ? LIMIT 1', [offer.candidateId]).catch(() => null) : null;
+        const candName = candRow?.name || profRow?.name || offer.candidateId;
+
+        await logPlacementStage(db, {
+          candidateId: offer.candidateId,
+          candidateName: candName,
+          stage: 'Placement & Offers',
+          status,
+          remarks: remarks || `${offer.companyName} • ${offer.offeredJobRole}`,
+          actor,
+          previousStatus: offer.offerStatus || 'Offer Released',
+          notifyTitle: `Offer ${status}`,
+          notifyMessage: `${candName} offer at ${offer.companyName} marked ${status}.`
+        });
+
+        res.json({ success: true, status, updatedAt: now });
+      } catch (err) {
+        console.error('Update placement offer status error:', err);
+        res.status(500).json({ success: false, message: 'Failed to update offer status.' });
+      }
+    }
+  );
+
+  // Serve Offer Letter file
+  app.get('/api/interview-placement/placement/offers/:offerId/letter', async (req, res) => {
+    try {
+      const db = await getDb();
+      await ensureTables(db);
+      const offer = await db.get('SELECT offer_letter_data, offer_letter_mime, offer_letter_name FROM placement_offers WHERE id = ?', [req.params.offerId]);
+      if (!offer || !offer.offer_letter_data) {
+        return res.status(404).json({ success: false, message: 'Offer letter not found.' });
+      }
+      const base64 = String(offer.offer_letter_data).includes(',') ? String(offer.offer_letter_data).split(',')[1] : String(offer.offer_letter_data);
+      const buf = Buffer.from(base64, 'base64');
+      res.setHeader('Content-Type', offer.offer_letter_mime || 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${String(offer.offer_letter_name || 'offer-letter').replace(/"/g, '')}"`);
+      res.send(buf);
+    } catch (err) {
+      console.error('Serve offer letter error:', err);
+      res.status(500).json({ success: false, message: 'Failed to load offer letter.' });
+    }
+  });
+
   // 11. Activity History & Notifications
   app.get('/api/interview-placement/activity', async (req, res) => {
     try {
       const db = await getDb();
       await ensureTables(db);
       const { candidateId } = req.query || {};
-      const logs = candidateId
+      const actor = await resolveWorkflowActor(req, db);
+      const effectiveRole = (actor.verified ? actor.role : (req.query?.role || actor.role)) || '';
+      const effectiveEmpId = (actor.verified ? actor.employeeId : (req.query?.employeeId || actor.employeeId)) || '';
+      const effectiveEmpName = (actor.verified ? actor.name : (req.query?.employeeName || actor.name)) || '';
+      const actorRef = { id: actor.id, employeeId: effectiveEmpId, employeeName: effectiveEmpName };
+
+      let logs = candidateId
         ? await db.all('SELECT * FROM recruitment_activity_logs WHERE candidateId = ? ORDER BY createdAt DESC LIMIT 100', [candidateId])
         : await db.all('SELECT * FROM recruitment_activity_logs ORDER BY createdAt DESC LIMIT 100');
-      const notifications = await db.all('SELECT * FROM recruitment_notifications ORDER BY createdAt DESC LIMIT 50');
+      let notifications = await db.all('SELECT * FROM recruitment_notifications ORDER BY createdAt DESC LIMIT 50');
+
+      if (effectiveRole === 'Interviewer') {
+        const assignedRows = await db.all('SELECT candidateId, assignedInterviewerId, assignedInterviewerName FROM recruitment_pipeline_records').catch(() => []);
+        const ownCandidateIds = new Set(
+          (assignedRows || [])
+            .filter((r) => matchesActorPerson(r.assignedInterviewerId, r.assignedInterviewerName, actorRef))
+            .map((r) => r.candidateId)
+        );
+        logs = (logs || []).filter((l) => !l.candidateId || ownCandidateIds.has(l.candidateId));
+        notifications = (notifications || []).filter(
+          (n) => (!n.candidateId || ownCandidateIds.has(n.candidateId)) && ['Interviewer', 'All'].includes(n.targetRole || 'All')
+        );
+      } else if (effectiveRole === 'Placement Coordinator') {
+        const assignedRows = await db.all('SELECT candidateId, assignedCoordinatorId, assignedCoordinatorName, latestInterviewResult, pipelineStage, finalPlacementStatus FROM recruitment_pipeline_records').catch(() => []);
+        const ownCandidateIds = new Set(
+          (assignedRows || [])
+            .filter((r) => canCoordinatorManageCandidate(r, actorRef))
+            .map((r) => r.candidateId)
+        );
+        logs = (logs || []).filter((l) => !l.candidateId || ownCandidateIds.has(l.candidateId));
+        notifications = (notifications || []).filter(
+          (n) => (!n.candidateId || ownCandidateIds.has(n.candidateId)) && ['Placement Coordinator', 'All'].includes(n.targetRole || 'All')
+        );
+      }
+
       res.json({ success: true, logs, notifications });
     } catch (err) {
       console.error('Activity log error:', err);

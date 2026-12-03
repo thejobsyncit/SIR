@@ -41,7 +41,7 @@ export const COUNTRY_PHONE_CONFIG = [
   { code: '+82', country: 'South Korea', flag: '🇰🇷', digits: 10, placeholder: '10 1234 5678' }
 ];
 
-export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', onSuccess, onClose }) => {
+export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', redirectAfterAuth = null, onSuccess, onClose }) => {
   const { 
     loginCandidate, 
     registerCandidate, 
@@ -52,6 +52,15 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
     setPendingJobToApply, 
     applyForJob 
   } = useApp();
+
+  const navigateAfterAuth = () => {
+    const targetTab = pendingJobToApply
+      ? 'jobs'
+      : (redirectAfterAuth || 'candidates');
+    navigateTo(targetTab);
+    window.location.hash = targetTab;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const [authMode, setAuthMode] = useState(defaultMode); // 'login' | 'register'
   const authModeRef = useRef(authMode);

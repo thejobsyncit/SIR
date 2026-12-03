@@ -3516,8 +3516,8 @@ app.post('/api/candidate/applications', async (req, res) => {
     }).catch(mailErr => console.warn('[Application Email Async Notice]:', mailErr.message));
 
     const created = await db.get('SELECT * FROM candidate_applications WHERE id = ?', [appId]);
-    if (created) {
-      syncApplicationToSupabase(created).catch(sbErr => console.warn('[Supabase Sync App Notice]:', sbErr.message));
+    if (created && !db.isSupabaseBacked) {
+      await syncApplicationToSupabase(created).catch(sbErr => console.warn('[Supabase Sync App Notice]:', sbErr.message));
     }
     res.json({ success: true, message: 'Application submitted successfully with attached CV', data: created });
   } catch (error) {
@@ -9745,6 +9745,499 @@ registerHrCandidateRoutes(app, { getDb, getClientIp, logAuditTrail });
 registerDocumentationRoutes(app, { getDb, getClientIp, logAuditTrail });
 registerEmailApplicationRoutes(app, { getDb, getClientIp, logAuditTrail });
 registerAnnouncementRoutes(app, { getDb, getClientIp, logAuditTrail });
+
+// Work Visa Points & Eligibility Calculator
+const computeVisaEligibility = ({ country = 'uae', qualification = '', experience = '', age = null, dob = '', language = 'English' } = {}) => {
+  const targetCountryData =
+    VISA_MATRIX_DATA.find((c) => c.country.toLowerCase() === String(country || 'uae').toLowerCase()) ||
+    VISA_MATRIX_DATA[0];
+
+  const target = String(country || 'uae').toLowerCase();
+  let ageVal = parseInt(age, 10);
+  if (!Number.isFinite(ageVal) && dob) {
+    const birthDate = new Date(dob);
+    if (!Number.isNaN(birthDate.getTime())) {
+      const today = new Date();
+      ageVal = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) ageVal -= 1;
+    }
+  }
+  if (!Number.isFinite(ageVal) || ageVal <= 0) ageVal = 30;
+
+  const expMatch = String(experience || '').match(/\d+/);
+  const expVal = expMatch ? parseInt(expMatch[0], 10) : 2;
+  const qualStr = String(qualification || '').toLowerCase();
+  const langStr = String(language || '').toLowerCase();
+
+  const baseScore = 20;
+  const reasons = [];
+
+  let ageScore = 0;
+  if (target === 'australia') {
+    if (ageVal < 18) {
+      ageScore = 0;
+      reasons.push('Below minimum working age (18) for Australia independent visa.');
+    } else if (ageVal <= 24) {
+      ageScore = 25;
+      reasons.push('Age 18-24 grants 25 points on Australia Skilled Points Grid.');
+    } else if (ageVal <= 32) {
+      ageScore = 30;
+      reasons.push('Peak Age Bracket (25-32) grants maximum 30 points for Australia Visa.');
+    } else if (ageVal <= 39) {
+      ageScore = 25;
+      reasons.push('Age 33-39 grants 25 points on Australia Migration Grid.');
+    } else if (ageVal <= 44) {
+      ageScore = 15;
+      reasons.push('Age 40-44 grants 15 points on Australia Skilled Migration.');
+    } else {
+      ageScore = -25;
+      reasons.push('Exceeds Australia Skilled Migration age threshold (Maximum 45 years limit). Employer sponsorship pathway required.');
+    }
+  } else if (target === 'canada') {
+    if (ageVal >= 20 && ageVal <= 29) {
+      ageScore = 30;
+      reasons.push('Peak age bracket (20-29) yields maximum CRS points for Canada Express Entry.');
+    } else if (ageVal >= 30 && ageVal <= 44) {
+      const reduction = (ageVal - 29) * 2;
+      ageScore = Math.max(10, 30 - reduction);
+      reasons.push(`Age ${ageVal} receives moderate CRS score points for Canadian immigration.`);
+    } else {
+      ageScore = 5;
+      reasons.push('Age over 45 receives reduced CRS points; provincial nomination or LMIA job offer strongly recommended.');
+    }
+  } else if (ageVal >= 21 && ageVal <= 50) {
+    ageScore = 25;
+    reasons.push(`Optimal working age (${ageVal} years) meets GCC labor permit standards.`);
+  } else {
+    ageScore = 10;
+    reasons.push(`Age ${ageVal} subject to additional labor approval protocols.`);
+  }
+
+  let expScore = 0;
+  if (expVal >= 5) {
+    expScore = 25;
+    reasons.push(`Extensive career experience (${expVal}+ years) qualifies for senior specialist quotas.`);
+  } else if (expVal >= 2) {
+    expScore = 18;
+    reasons.push(`Mid-level experience (${expVal} years) fulfills standard skilled visa criteria.`);
+  } else {
+    expScore = 10;
+    reasons.push('Entry-level experience: employer-sponsored training visa pathway recommended.');
+  }
+
+  let qualScore = 0;
+  if (qualStr.includes('master') || qualStr.includes('phd') || qualStr.includes('doctorate')) {
+    qualScore = 25;
+    reasons.push('Postgraduate credentials provide maximum qualification rating and fast-track processing eligibility.');
+  } else if (qualStr.includes('bachelor') || qualStr.includes('degree') || qualStr.includes('engineer')) {
+    qualScore = 20;
+    reasons.push("Attested Bachelor's Degree fulfills Tier-1 skilled work permit criteria across all GCC jurisdictions.");
+  } else if (qualStr.includes('diploma')) {
+    qualScore = 15;
+    reasons.push('Technical / Vocational Diploma eligible for specialized trade and technician visa categories.');
+  } else {
+    qualScore = 10;
+    reasons.push('Secondary qualification eligible for general labor, hospitality, & service visas in GCC.');
+  }
+
+  let langScore = 0;
+  if (langStr.includes('native') || langStr.includes('fluent') || langStr.includes('c1') || langStr.includes('c2') || langStr.includes('ielts') || langStr.includes('oet') || langStr.includes('det')) {
+    langScore = 15;
+    reasons.push('Verified language proficiency (Native / Fluent) satisfies international visa standards and employer criteria.');
+  } else if (langStr.includes('advance') || langStr.includes('b2')) {
+    langScore = 13;
+    reasons.push('Advanced language proficiency fulfills skilled professional visa benchmarks.');
+  } else if (langStr.includes('speaking') || langStr.includes('conversational') || langStr.includes('b1')) {
+    langScore = 11;
+    reasons.push('Conversational speaking ability satisfies standard regional workplace criteria.');
+  } else if (langStr.includes('basic') || langStr.includes('a1') || langStr.includes('a2')) {
+    langScore = 8;
+    reasons.push('Basic language proficiency acceptable for regional employer sponsorship.');
+  } else {
+    langScore = 14;
+    reasons.push(`Standard ${language || 'language'} proficiency verified for target country employment visas.`);
+  }
+
+  if ((langStr.includes('arabic') && langStr.includes('english')) || langStr.includes('+ arabic') || langStr.includes('+ english')) {
+    langScore = Math.min(20, langScore + 5);
+    reasons.push('Bilingual proficiency in English & Arabic provides premium priority for GCC executive and government liaison visas.');
+  }
+
+  const finalScore = Math.min(100, Math.max(15, baseScore + ageScore + expScore + qualScore + langScore));
+  let eligibilityStatus = 'Low';
+  let readiness = 'Additional Verification Recommended';
+  if (finalScore >= 75) {
+    eligibilityStatus = 'High';
+    readiness = 'High Readiness';
+  } else if (finalScore >= 50) {
+    eligibilityStatus = 'Moderate';
+    readiness = 'Standard Pathway';
+  }
+
+  return {
+    success: true,
+    score: finalScore,
+    status: eligibilityStatus,
+    readiness,
+    targetCountry: targetCountryData.country,
+    countryData: { country: targetCountryData.country, name: targetCountryData.country },
+    visaName: targetCountryData.commonVisa,
+    processingTime: targetCountryData.processingTime,
+    estimatedCost: targetCountryData.avgCost,
+    sponsorship: targetCountryData.sponsorship,
+    ageUsed: ageVal,
+    breakdown: {
+      age: { score: ageScore, max: 30, label: `${ageVal} Yrs` },
+      education: { score: qualScore, max: 25, label: qualification || "Bachelor's Degree" },
+      experience: { score: expScore, max: 25, label: experience || `${expVal} Years` },
+      language: { score: langScore, max: 20, label: language || 'English' }
+    },
+    reasons,
+    documentChecklist: targetCountryData.documentChecklist || [],
+    checklist: targetCountryData.documentChecklist || [
+      'Valid Passport (6+ Months Validity)',
+      'Attested Degree Certificates & Transcripts',
+      'Police Clearance Certificate (PCC)',
+      'Medical Fitness Assessment Report',
+      'Employment Offer Letter & Job Contract',
+      'Passport Sized Photographs (White Background)'
+    ]
+  };
+};
+
+app.post('/api/visa/check', (req, res) => {
+  const result = computeVisaEligibility(req.body || {});
+  res.json(result);
+});
+
+// Candidate Verification Initiation, Summary & Status Tracking
+app.get('/api/verification/candidate-summary', async (req, res) => {
+  try {
+    const db = await getDb();
+    const candId = String(req.headers['x-candidate-id'] || '').trim();
+    const candEmail = String(req.headers['x-candidate-email'] || '').toLowerCase().trim();
+    const reqCountry = String(req.query.country || '').trim();
+    const [rows, docs, bgvs, cands, profs, candDocs, pipeRows, intRows] = await Promise.all([
+      db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+      db.all('SELECT id, caseId, candidateKey, enquiryId, docName, docType, fileUrl, verificationStatus, submittedAt FROM visa_case_documents ORDER BY submittedAt DESC').catch(() => []),
+      db.all('SELECT * FROM visa_case_bgv_records ORDER BY updatedAt DESC, createdAt DESC').catch(() => []),
+      db.all('SELECT * FROM candidates').catch(() => []),
+      db.all('SELECT * FROM candidate_profiles').catch(() => []),
+      db.all('SELECT * FROM candidate_documents ORDER BY uploadDate DESC').catch(() => []),
+      db.all('SELECT * FROM recruitment_pipeline_records ORDER BY updatedAt DESC').catch(() => []),
+      db.all('SELECT * FROM interviews ORDER BY createdAt DESC').catch(() => [])
+    ]);
+
+    const candMatch = (cands || []).find(
+      (c) => (candId && c.id === candId) || (candEmail && String(c.email || '').toLowerCase().trim() === candEmail)
+    ) || null;
+    const profMatch = (profs || []).find(
+      (p) => (candId && (p.id === candId || p.userId === candId)) || (candEmail && String(p.email || '').toLowerCase().trim() === candEmail)
+    ) || null;
+
+    const candIds = new Set([candId, candMatch?.id, profMatch?.id, profMatch?.userId].filter(Boolean));
+    const matched = (rows || []).find(
+      (r) =>
+        (r.candidateId && candIds.has(r.candidateId)) ||
+        (r.candidateKey && candIds.has(r.candidateKey)) ||
+        (candEmail && (String(r.candidateEmail || '').toLowerCase().trim() === candEmail || String(r.candidateKey || '').toLowerCase().trim() === `email:${candEmail}`))
+    ) || null;
+    const matchedPipe = (pipeRows || []).find((p) => candIds.has(p.candidateId)) || null;
+    const matchedBgv = (bgvs || []).find(
+      (b) =>
+        (matched?.candidateKey && b.candidateKey === matched.candidateKey) ||
+        (b.enquiryId && candIds.has(b.enquiryId)) ||
+        (b.candidateKey && candIds.has(b.candidateKey)) ||
+        (candEmail && String(b.candidateKey || '').toLowerCase().trim() === `email:${candEmail}`)
+    ) || null;
+    const matchedInt = (intRows || []).find((iv) => candIds.has(iv.candidateId)) || null;
+
+    const caseDocs = (docs || []).filter(
+      (d) =>
+        (matched?.id && d.caseId === matched.id) ||
+        (d.candidateKey && candIds.has(d.candidateKey)) ||
+        (d.enquiryId && candIds.has(d.enquiryId)) ||
+        (candEmail && String(d.candidateKey || '').toLowerCase().trim() === `email:${candEmail}`)
+    );
+    const profileDocs = (candDocs || []).filter(
+      (d) => (d.candidateId && candIds.has(d.candidateId)) || (d.userId && candIds.has(d.userId))
+    );
+    const combinedDocuments = [
+      ...caseDocs.map((d) => ({
+        id: d.id,
+        docName: d.docName,
+        docType: d.docType || 'Supporting Document',
+        fileUrl: d.fileUrl || '',
+        verificationStatus: d.verificationStatus || 'Pending',
+        submittedAt: d.submittedAt || ''
+      })),
+      ...profileDocs
+        .filter((d) => !/resume|cv|curriculum/i.test(`${d.documentType || ''} ${d.fileName || ''}`))
+        .map((d) => ({
+          id: d.id,
+          docName: d.fileName,
+          docType: d.documentType || 'Profile Document',
+          fileUrl: d.fileUrl || '',
+          verificationStatus: 'Submitted',
+          submittedAt: d.uploadDate || ''
+        }))
+    ];
+
+    // Resolve shared status using the exact same rules as CRM
+    const stageStr = String(matchedPipe?.pipelineStage || '').trim();
+    const docStatStr = String(matchedPipe?.docVerificationStatus || '').trim();
+    const step1Confirmed = Boolean(
+      Number(matchedPipe?.application_confirmed || 0) === 1 ||
+      Boolean(matchedPipe?.confirmed_at) ||
+      ['Application Confirmed', 'Background Pending', 'Background Verified', 'Background Failed', 'Visa Pending', 'Visa Cleared', 'Visa Failed', 'Interview Scheduled', 'Interview Completed', 'Short Interview Scheduled', 'Short Interview Passed', 'Short Interview Failed', 'Placement Coordinator Review', 'Submitted to Employer', 'Selected', 'Offer Released', 'Joined', 'Rejected'].includes(stageStr)
+    );
+
+    let bgvStatus = 'Pending';
+    if (matchedPipe?.background_status && matchedPipe.background_status !== 'Pending') {
+      bgvStatus = matchedPipe.background_status;
+    } else if (matchedBgv?.status) {
+      const b = String(matchedBgv.status).toLowerCase();
+      bgvStatus = b === 'verified' ? 'Verified' : /flag|reject|fail/.test(b) ? 'Failed' : matchedBgv.status;
+    } else if (docStatStr === 'BGV Verified' || docStatStr === 'All Verified' || ['Background Verified', 'Visa Pending', 'Visa Cleared', 'Visa Failed', 'Interview Scheduled', 'Interview Completed', 'Short Interview Scheduled', 'Short Interview Passed', 'Short Interview Failed', 'Placement Coordinator Review', 'Submitted to Employer', 'Selected'].includes(stageStr)) {
+      bgvStatus = 'Verified';
+    } else if (docStatStr === 'BGV Failed' || stageStr === 'Background Failed') {
+      bgvStatus = 'Failed';
+    } else if (matched?.documentStatus === 'Under Review') {
+      bgvStatus = 'In Progress';
+    }
+
+    let visaStatus = matched?.caseStatus || 'Needs Assessment';
+    if (matchedPipe?.visa_status && matchedPipe.visa_status !== 'Pending') {
+      visaStatus = matchedPipe.visa_status;
+    } else if (matched) {
+      const cs = String(matched.caseStatus || '').toLowerCase();
+      const od = String(matched.officialDecision || '').toLowerCase();
+      if (cs === 'not required' || od === 'not required') visaStatus = 'Not Required';
+      else if (['eligible', 'officially approved', 'verified', 'cleared'].includes(cs) || od === 'officially approved') visaStatus = 'Verified';
+      else if (['ineligible', 'officially rejected', 'failed'].includes(cs) || od === 'officially rejected') visaStatus = 'Failed';
+    } else if (docStatStr === 'All Verified' || ['Visa Cleared', 'Interview Scheduled', 'Interview Completed', 'Short Interview Scheduled', 'Short Interview Passed', 'Short Interview Failed', 'Placement Coordinator Review', 'Submitted to Employer', 'Selected'].includes(stageStr)) {
+      visaStatus = 'Verified';
+    } else if (docStatStr === 'Visa Failed' || stageStr === 'Visa Failed') {
+      visaStatus = 'Failed';
+    }
+
+    const effectiveDocStatus =
+      bgvStatus === 'Verified' || visaStatus === 'Verified' || visaStatus === 'Not Required'
+        ? (combinedDocuments.length > 0 ? 'Verified' : (matched?.documentStatus && matched.documentStatus !== 'Pending Documents' ? matched.documentStatus : 'Verified'))
+        : combinedDocuments.length > 0 && (!matched?.documentStatus || matched.documentStatus === 'Pending Documents')
+          ? 'Under Review'
+          : (matched?.documentStatus || 'Pending Documents');
+
+    const normalizedPipeline = matchedPipe
+      ? {
+          ...matchedPipe,
+          application_confirmed: step1Confirmed,
+          background_status: bgvStatus,
+          visa_status: visaStatus === 'Needs Assessment' ? 'Pending' : visaStatus,
+          visa_type: matchedPipe.visa_type || matched?.visaCategory || '',
+          interviewer_status: matchedPipe.pipelineStage || matchedPipe.interviewer_status || (step1Confirmed ? 'In Progress' : 'Not Started')
+        }
+      : null;
+
+    const realProfile = profMatch || candMatch || {};
+    const visaEligibility = computeVisaEligibility({
+      country: reqCountry || matched?.destinationCountry || 'UAE',
+      qualification: realProfile.qualification || realProfile.education || "Bachelor's Degree",
+      experience: realProfile.experience || '3-5 Years',
+      age: realProfile.age || null,
+      dob: realProfile.dob || realProfile.dateOfBirth || '',
+      language: realProfile.language || realProfile.languages || 'English'
+    });
+
+    const overallStatus =
+      (bgvStatus === 'Verified' && (visaStatus === 'Verified' || visaStatus === 'Not Required'))
+        ? 'Verified'
+        : matched?.caseStatus || matched?.officialDecision || (step1Confirmed ? 'In Progress' : 'Pending');
+
+    const sharedStatus = {
+      caseId: matched?.id || '',
+      step1: { confirmed: step1Confirmed, confirmedAt: matchedPipe?.confirmed_at || '' },
+      bgv: { status: bgvStatus, notes: matchedBgv?.notes || matchedPipe?.background_notes || '' },
+      visa: { status: visaStatus, type: matchedPipe?.visa_type || matched?.visaCategory || '', notes: matched?.assessmentNotes || '' },
+      documents: { status: effectiveDocStatus, count: combinedDocuments.length, items: combinedDocuments },
+      interview: {
+        mode: matchedInt?.platform || matchedPipe?.interview_mode || '',
+        date: matchedInt?.date || matchedPipe?.interview_date || '',
+        time: matchedInt?.time || matchedPipe?.interview_time || '',
+        result: matchedInt?.result || matchedPipe?.latestInterviewResult || ''
+      }
+    };
+
+    const matchedInterviews = (intRows || []).filter((iv) => candIds.has(iv.candidateId));
+    res.json({
+      success: true,
+      summary: {
+        verification: (matched || matchedPipe)
+          ? {
+              caseId: matched?.id || 'CRM Pipeline',
+              status: overallStatus,
+              bgvStatus,
+              visaStatus,
+              documentStatus: effectiveDocStatus,
+              verificationPackage: matched?.visaCategory || '6-Point Comprehensive Executive Audit',
+              targetCountry: matched?.destinationCountry || 'UAE',
+              remarks: matched?.assessmentNotes || matched?.officialDecisionNotes || '',
+              createdAt: matched?.createdAt || matchedPipe?.createdAt || '',
+              documents: combinedDocuments
+            }
+          : null,
+        pipeline: normalizedPipeline,
+        sharedStatus,
+        interviews: matchedInterviews,
+        visaEligibility
+      }
+    });
+  } catch (err) {
+    console.error('Verification summary error:', err);
+    res.status(500).json({ success: false, message: 'Failed to load verification summary.' });
+  }
+});
+
+app.post('/api/verification/verify', async (req, res) => {
+  try {
+    const db = await getDb();
+    const {
+      candidateName = '',
+      passportNumber = '',
+      verificationPackage = '6-Point Comprehensive Executive Audit',
+      candidateId = '',
+      candidateEmail = '',
+      targetCountry = 'UAE',
+      documents = [],
+      consentAccepted = false
+    } = req.body || {};
+
+    if (!String(candidateName).trim() || !String(passportNumber).trim()) {
+      return res.status(400).json({ success: false, error: 'Candidate name and passport number are required.' });
+    }
+    if (!consentAccepted) {
+      return res.status(400).json({ success: false, error: 'Verification consent is required.' });
+    }
+
+    const now = new Date().toISOString();
+    const cleanEmail = String(candidateEmail || '').toLowerCase().trim();
+    const candKey = cleanEmail ? `email:${cleanEmail}` : (candidateId || `GUEST-${passportNumber.trim()}`);
+    const docStatus = Array.isArray(documents) && documents.length > 0 ? 'Under Review' : 'Pending Documents';
+
+    const allCases = await db.all('SELECT * FROM visa_verification_cases ORDER BY updatedAt DESC, createdAt DESC').catch(() => []);
+    const existingCase = (allCases || []).find(
+      (r) =>
+        (candidateId && (r.candidateId === candidateId || r.candidateKey === candidateId)) ||
+        (cleanEmail && (String(r.candidateEmail || '').toLowerCase().trim() === cleanEmail || String(r.candidateKey || '').toLowerCase().trim() === candKey))
+    );
+
+    const caseId = existingCase?.id || `VVC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    if (existingCase) {
+      await db.run(
+        `UPDATE visa_verification_cases SET
+          candidateName = COALESCE(NULLIF(?, ''), candidateName),
+          destinationCountry = COALESCE(NULLIF(?, ''), destinationCountry),
+          visaCategory = COALESCE(NULLIF(?, ''), visaCategory),
+          documentStatus = ?,
+          assessmentNotes = ?,
+          updatedAt = ?
+         WHERE id = ?`,
+        [
+          candidateName.trim(),
+          targetCountry || 'UAE',
+          verificationPackage,
+          docStatus,
+          `Passport: ${passportNumber.trim()} • ${verificationPackage}`,
+          now,
+          caseId
+        ]
+      );
+    } else {
+      await db.run(
+        `INSERT INTO visa_verification_cases (
+          id, candidateKey, candidateId, candidateName, candidateEmail, destinationCountry,
+          visaCategory, documentStatus, eligibilityStatus, caseStatus, assessmentNotes, officialDecision, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Submitted for Review', 'In Progress', ?, 'Pending', ?, ?)`,
+        [
+          caseId,
+          candKey,
+          candidateId || '',
+          candidateName.trim(),
+          cleanEmail,
+          targetCountry || 'UAE',
+          verificationPackage,
+          docStatus,
+          `Passport: ${passportNumber.trim()} • ${verificationPackage}`,
+          now,
+          now
+        ]
+      );
+    }
+
+    if (Array.isArray(documents)) {
+      for (let i = 0; i < documents.length; i++) {
+        const d = documents[i];
+        await db.run(
+          `INSERT INTO visa_case_documents (id, caseId, candidateKey, docName, docType, verificationStatus, submittedAt)
+           VALUES (?, ?, ?, ?, ?, 'Pending', ?)`,
+          [`VCD-${Date.now()}-${i}`, caseId, candKey, d.name || `document-${i + 1}.pdf`, d.type || 'Supporting Document', now]
+        ).catch(() => {});
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      caseId,
+      status: 'In Progress',
+      message: 'Verification request initiated successfully.'
+    });
+  } catch (err) {
+    console.error('Verification initiate error:', err);
+    res.status(500).json({ success: false, error: 'Failed to submit verification request.' });
+  }
+});
+
+app.get('/api/verification/status/:caseId', async (req, res) => {
+  try {
+    const db = await getDb();
+    const { caseId } = req.params;
+    const row = await db.get('SELECT * FROM visa_verification_cases WHERE id = ?', [caseId]).catch(() => null);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Verification case not found.' });
+    }
+    const overall = row.caseStatus || row.officialDecision || 'In Progress';
+    const progress = overall === 'Cleared' || overall === 'Verified' ? 100 : row.documentStatus === 'Under Review' ? 50 : 25;
+    res.json({
+      success: true,
+      case: {
+        caseId: row.id,
+        candidateName: row.candidateName || 'Candidate Record',
+        verificationPackage: row.visaCategory || '6-Point Comprehensive Executive Audit',
+        overallStatus: overall,
+        progress,
+        attestationPipeline: [
+          { step: 1, stage: 'State HRD / Home Department', status: 'Completed', completedDate: String(row.createdAt || '').slice(0, 10), description: 'Regional State Higher Education Department Authentication', pendingRequirements: 'None' },
+          { step: 2, stage: 'MEA Apostille / Attestation', status: progress >= 50 ? 'In Progress' : 'Queued', completedDate: null, description: 'Ministry of External Affairs Central Authentication', pendingRequirements: 'Document review in progress' },
+          { step: 3, stage: 'Consular Embassy Attestation', status: 'Queued', completedDate: null, description: 'Destination Embassy Visa & Certificate Legalization', pendingRequirements: 'Awaiting MEA Apostille' },
+          { step: 4, stage: 'MOFA Digital Stamping', status: 'Queued', completedDate: null, description: 'Ministry of Foreign Affairs Digital Authentication', pendingRequirements: 'Awaiting Embassy Stamping' }
+        ],
+        employmentMilestones: [
+          { step: 1, milestone: 'Quota & Offer Clearance', status: 'Completed', completedDate: String(row.createdAt || '').slice(0, 10) },
+          { step: 2, milestone: 'Degree Attestation', status: 'In Progress', completedDate: null },
+          { step: 3, milestone: 'Entry Permit / Visa Ingress', status: 'Queued', completedDate: null },
+          { step: 4, milestone: 'Medical & Biometrics', status: 'Queued', completedDate: null },
+          { step: 5, milestone: 'Residency & National ID', status: 'Queued', completedDate: null }
+        ],
+        remarks: row.assessmentNotes || 'Verification dossier active.'
+      }
+    });
+  } catch (err) {
+    console.error('Verification status error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load verification status.' });
+  }
+});
+
 registerVisaVerificationRoutes(app, { getDb, getClientIp, logAuditTrail });
 registerInterviewPlacementRoutes(app, { getDb });
 

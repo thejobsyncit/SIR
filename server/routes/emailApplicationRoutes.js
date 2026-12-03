@@ -418,11 +418,11 @@ export const registerEmailApplicationRoutes = (app, { getDb, getClientIp, logAud
 
         // Also record in candidate_documents if a real CV file was attached
         if (resumeDataUrl) {
-          const docId = `RI - DOC - ${ Date.now().toString(36).toUpperCase() } -${ Math.floor(1000 + Math.random() * 9000) } `;
+          const docId = `RI-DOC-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
           await db.run(`
-            INSERT INTO candidate_documents(id, candidateId, userId, documentType, fileName, fileUrl, uploadDate)
-  VALUES(?, ?, ?, 'Resume / CV', ?, ?, datetime('now'))
-          `, [docId, effectiveCid, effectiveUid, resumeFileName || 'Resume.pdf', resumeDataUrl]).catch(() => {});
+            INSERT INTO candidate_documents (id, candidateId, userId, documentType, fileName, fileUrl, uploadDate)
+            VALUES (?, ?, ?, 'Resume / CV', ?, ?, ?)
+          `, [docId, effectiveCid, effectiveUid, resumeFileName || 'Resume.pdf', resumeDataUrl, new Date().toISOString()]).catch(() => {});
         }
       } catch (appSyncErr) {
         console.error('[Application Pipeline Sync Error]:', appSyncErr);

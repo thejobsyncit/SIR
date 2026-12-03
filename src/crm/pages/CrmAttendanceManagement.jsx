@@ -108,14 +108,23 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
   });
 
   // 1. Fetch unified real-time workforce register from live database
+  const registerAbortRef = useRef(null);
+  const historyAbortRef = useRef(null);
+
   const fetchLiveRegister = async (showSpinner = false) => {
     try {
+      if (registerAbortRef.current) {
+        try { registerAbortRef.current.abort(); } catch (_) {}
+      }
+      const controller = new AbortController();
+      registerAbortRef.current = controller;
       if (showSpinner) setLoading(true);
       const url = `/api/hr-ops/attendance/admin/today-register?date=${encodeURIComponent(selectedDate)}`;
-      const res = await fetch(url, { headers: getAuthHeaders() });
+      const res = await fetch(url, { headers: getAuthHeaders(), signal: controller.signal });
 
       if (res.ok) {
         const data = await res.json();
+        if (controller.signal.aborted) return;
         if (data && data.success && Array.isArray(data.register)) {
           setRecords(data.register);
           const derivedDepts = Array.isArray(data.departments) && data.departments.length > 0
@@ -144,6 +153,7 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
         }
       }
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       console.error('Failed to sync live attendance register:', err);
     } finally {
       setLoading(false);
@@ -153,6 +163,11 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
   // 2. Fetch Individual Employee History
   const fetchEmployeeHistory = async (empId, range = historyRange, start = customHistoryStart, end = customHistoryEnd, empRow = null) => {
     try {
+      if (historyAbortRef.current) {
+        try { historyAbortRef.current.abort(); } catch (_) {}
+      }
+      const controller = new AbortController();
+      historyAbortRef.current = controller;
       setHistoryLoading(true);
       if (empRow && !selectedEmpHistory) {
         setSelectedEmpHistory({
@@ -173,14 +188,16 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
       if (range === 'overall' && start && end) {
         url += `&startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`;
       }
-      const res = await fetch(url, { headers: getAuthHeaders() });
+      const res = await fetch(url, { headers: getAuthHeaders(), signal: controller.signal });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (res.ok && data.success) {
         setSelectedEmpHistory(data);
       } else {
         showToast(data?.message || `Could not load attendance history (${res.status}).`);
       }
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       console.error('Failed to load employee history:', err);
       showToast('Could not load employee attendance history.');
     } finally {
@@ -260,7 +277,11 @@ export const CrmAttendanceManagement = ({ isSuperAdmin, currentRole }) => {
         fetchLiveRegister(false);
       }
     }, 30000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      try { registerAbortRef.current?.abort(); } catch (_) {}
+      try { historyAbortRef.current?.abort(); } catch (_) {}
+    };
   }, [selectedDate, effectiveRole]);
 
   // Load roster when switching to Roster tab
