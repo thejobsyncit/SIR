@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { verifyCrmSessionToken } from './attendanceRoutes.js';
+import { getSupabaseClient } from '../supabase.js';
 import {
   VISA_CASE_STATUSES,
   DOCUMENT_VERIFICATION_STATUSES,
@@ -503,6 +504,18 @@ export const registerVisaVerificationRoutes = (app, { getDb, getClientIp, logAud
       const doc = await req.db.get('SELECT * FROM visa_case_documents WHERE id = ?', [req.params.docId]);
       if (!doc) {
         return res.status(404).json({ success: false, message: 'Document not found.' });
+      }
+      // fileData is excluded from the bulk cache to cut Supabase egress; fetch this one row's blob on demand.
+      if (!doc.fileData) {
+        const sb = getSupabaseClient();
+        if (sb) {
+          const { data: blobRow } = await sb
+            .from('visa_case_documents')
+            .select('filedata')
+            .eq('id', req.params.docId)
+            .maybeSingle();
+          if (blobRow?.filedata) doc.fileData = blobRow.filedata;
+        }
       }
       if (doc.fileData && doc.fileData.startsWith('data:')) {
         const match = doc.fileData.match(/^data:([^;]+);base64,(.*)$/);

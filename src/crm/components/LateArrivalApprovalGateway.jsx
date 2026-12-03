@@ -43,6 +43,7 @@ export const LateArrivalApprovalGateway = ({
     if (status === 'APPROVED') return;
 
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (checkStatus) {
         const res = await checkStatus();
         if (res === 'APPROVED') {
@@ -56,7 +57,7 @@ export const LateArrivalApprovalGateway = ({
           setStatusMessage('✕ Late arrival access declined. Please contact HR Leadership.');
         }
       }
-    }, 1500);
+    }, 5000);
 
     return () => clearInterval(interval);
   }, [checkStatus, onApproved, status]);

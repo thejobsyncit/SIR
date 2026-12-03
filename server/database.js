@@ -1759,8 +1759,26 @@ export const createSupabaseDb = async (client) => {
     'candidate_applications',
     'candidate_profiles',
     'candidate_documents',
-    'attendance_audit_logs'
+    'attendance_audit_logs',
+    'visa_case_documents',
+    'daily_work_reports'
   ]);
+  // Tables whose rows embed base64 avatars/resumes and change rarely: reload at most once a minute per instance.
+  // Writes made on this instance still update the in-memory store immediately.
+  const SLOW_REFRESH_TABLES = new Set(['users', 'employees', 'candidates', 'candidate_applications', 'candidate_profiles', 'candidate_documents']);
+  // Frequently-polled tables: reload at most every 10s per instance (was 5s).
+  const HOT_TABLES = new Set([
+    'attendance_records',
+    'attendance_breaks',
+    'late_login_approval_requests',
+    'employee_leave_requests'
+  ]);
+  // Base64 blob columns are never bulk-loaded into the cache (they dominated egress).
+  // Routes that need them must fetch a single row on demand (see visaVerificationRoutes file route).
+  const EXPLICIT_SELECT_COLUMNS = {
+    visa_case_documents:
+      'id,caseid,candidatekey,enquiryid,docname,doctype,fileurl,mimetype,filesize,submittedat,verificationstatus,reviewerid,reviewername,remarks,missingorcorrectionnote,reviewedat,updatedat'
+  };
 
   const loadTableFromSupabase = async (table, { force = false, maxAgeMs = 30000 } = {}) => {
     const tbl = String(table || '').toLowerCase();
@@ -1777,7 +1795,7 @@ export const createSupabaseDb = async (client) => {
 
     const job = (async () => {
       try {
-        let query = client.from(tbl).select('*');
+        let query = client.from(tbl).select(EXPLICIT_SELECT_COLUMNS[tbl] || '*');
         if (tbl === 'attendance_audit_logs') {
           query = query.order('createdat', { ascending: false }).limit(200);
         } else {
@@ -1963,7 +1981,7 @@ export const createSupabaseDb = async (client) => {
       const tbl = String(table || '').toLowerCase();
       // Guard against tight polling loops bypassing cache on every HTTP request;
       // local db.run() writes already keep in-memory store[tbl] up-to-date.
-      const minCooldown = HEAVY_EGRESS_TABLES.has(tbl) ? 30000 : 5000;
+      const minCooldown = SLOW_REFRESH_TABLES.has(tbl) ? 60000 : HEAVY_EGRESS_TABLES.has(tbl) ? 30000 : HOT_TABLES.has(tbl) ? 10000 : 60000;
       const effectiveMaxAge = Math.max(Number(maxAgeMs) || 0, minCooldown);
       await loadTableFromSupabase(tbl, { force: false, maxAgeMs: effectiveMaxAge });
     },
@@ -2140,7 +2158,19 @@ export const createSupabaseDb = async (client) => {
   };
 };
 
+// Memoize the in-progress init so concurrent first requests (cold start / Fluid Compute concurrency)
+// share ONE db instance instead of each building its own cache and re-downloading every table.
+let dbInitPromise = null;
+
 export const getDb = async () => {
+  if (dbInstance) return dbInstance;
+  if (!dbInitPromise) {
+    dbInitPromise = initDbInstance().finally(() => { dbInitPromise = null; });
+  }
+  return dbInitPromise;
+};
+
+const initDbInstance = async () => {
   if (dbInstance) return dbInstance;
 
   const supabase = getSupabaseClient();
