@@ -171,7 +171,8 @@ export const CrmCandidates = () => {
     deleteCandidate,
     selectedCandidate,
     setSelectedCandidate,
-    fetchCandidates
+    fetchCandidates,
+    crmToken
   } = useCrm();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -468,7 +469,9 @@ export const CrmCandidates = () => {
     let resolved = resolveCandidateWithResume(cand);
     if (!resolved.resumeUrl || resolved.resumeUrl.length < 100) {
       try {
-        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cand.id || '')}&email=${encodeURIComponent(cand.email || '')}`);
+        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cand.id || '')}&email=${encodeURIComponent(cand.email || '')}`, {
+          headers: crmToken ? { Authorization: `Bearer ${crmToken}` } : {}
+        });
         const data = await res.json();
         if (data?.success && data?.data?.resumeUrl) {
           resolved = { ...resolved, resumeUrl: data.data.resumeUrl, resumeName: data.data.resumeName || resolved.resumeName };
@@ -484,7 +487,9 @@ export const CrmCandidates = () => {
     let resolved = resolveCandidateWithResume(cand);
     if (!resolved.resumeUrl || resolved.resumeUrl.length < 100) {
       try {
-        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cand.id || '')}&email=${encodeURIComponent(cand.email || '')}`);
+        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cand.id || '')}&email=${encodeURIComponent(cand.email || '')}`, {
+          headers: crmToken ? { Authorization: `Bearer ${crmToken}` } : {}
+        });
         const data = await res.json();
         if (data?.success && data?.data?.resumeUrl) {
           resolved = { ...resolved, resumeUrl: data.data.resumeUrl, resumeName: data.data.resumeName || resolved.resumeName };

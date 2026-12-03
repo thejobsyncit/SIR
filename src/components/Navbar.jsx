@@ -319,131 +319,31 @@ export const Navbar = () => {
             {/* Action CTAs: Matching Master Logged-Out Layout with Revival Theme Colors */}
             <div className="hidden sm:flex items-center justify-start shrink-0">
               {user ? (
-                <div className="relative" ref={userMenuRef}>
-                  {/* Interactive Profile Pill Trigger */}
-                  <button
-                    type="button"
-                    onClick={() => setUserMenuOpen(!userMenuOpen)}
-                    className="flex items-center gap-2 bg-white dark:bg-navy-900 border-2 border-gold-500/40 hover:border-gold-500 pl-1.5 pr-3 py-1 rounded-full text-xs shadow-md transition-all active:scale-95 cursor-pointer group"
-                    title="Account Menu"
-                  >
-                    {/* User Avatar */}
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-gold-600 to-gold-400 text-navy-950 font-extrabold text-xs flex items-center justify-center shadow-xs shrink-0 overflow-hidden border border-white dark:border-navy-900">
-                      {user.avatar ? (
-                        <img src={user.avatar} alt={user.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <span>{user.name ? user.name[0].toUpperCase() : 'U'}</span>
-                      )}
-                    </div>
-
-                    {/* Username & Role */}
-                    <div className="text-left leading-tight shrink-0 max-w-[95px]">
-                      <p className="font-bold text-[#0B1B33] dark:text-white text-xs truncate">
-                        {user.name}
-                      </p>
-                      <span className="text-[9px] text-gold-600 dark:text-gold-400 font-bold uppercase tracking-wider block truncate">
-                        {user.role}
-                      </span>
-                    </div>
-
-                    {/* Animated Chevron Arrow */}
-                    <ChevronDown className={`w-3.5 h-3.5 text-slate-400 group-hover:text-gold-500 transition-transform duration-200 ${userMenuOpen ? 'rotate-180 text-gold-500' : ''}`} />
-                  </button>
-
-                  {/* User Profile & Actions Dropdown Menu */}
-                  <AnimatePresence>
-                    {userMenuOpen && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                        transition={{ duration: 0.15 }}
-                        className="absolute right-0 top-full mt-2 w-64 bg-white dark:bg-navy-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-navy-700 p-2 z-50 overflow-hidden"
-                      >
-                        {/* User Profile Header */}
-                        <div className="p-3 bg-slate-50 dark:bg-navy-800/80 rounded-xl mb-1.5 border border-slate-100 dark:border-navy-700/50">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-gold-600 to-gold-400 text-navy-950 font-extrabold text-sm flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
-                              {user.avatar ? (
-                                <img src={user.avatar} alt={user.name} className="w-full h-full object-cover" />
-                              ) : (
-                                <span>{user.name ? user.name[0].toUpperCase() : 'U'}</span>
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="font-bold text-navy-900 dark:text-white text-xs truncate">
-                                {user.name}
-                              </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                                {user.email || 'Candidate Account'}
-                              </p>
-                              <span className="inline-block mt-0.5 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20 uppercase tracking-wider">
-                                {user.role === 'employer' ? 'Corporate Employer' : 'Verified Candidate'}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Dropdown Navigation Actions */}
-                        <div className="space-y-0.5 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigateTo(user?.role === 'employer' ? 'employers' : 'candidates');
-                              setUserMenuOpen(false);
-                            }}
-                            className="w-full px-3 py-2.5 rounded-xl text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-gold-500/10 hover:text-gold-600 dark:hover:text-gold-400 transition flex items-center gap-2.5 cursor-pointer group"
-                          >
-                            <LayoutDashboard className="w-4 h-4 text-gold-500 group-hover:scale-110 transition shrink-0" />
-                            <span className="truncate">Candidate Dashboard</span>
-                          </button>
-
-                          {(user?.role === 'admin' || user?.email?.toLowerCase() === 'thejobsyncit@gmail.com') && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigateTo('crm');
-                                setUserMenuOpen(false);
-                              }}
-                              className="w-full px-3 py-2.5 rounded-xl text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-gold-500/10 hover:text-gold-600 dark:hover:text-gold-400 transition flex items-center gap-2.5 cursor-pointer group"
-                            >
-                              <ShieldCheck className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition shrink-0" />
-                              <span className="truncate">Super Admin CRM</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigateTo('jobs');
-                              setUserMenuOpen(false);
-                            }}
-                            className="w-full px-3 py-2.5 rounded-xl text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-gold-500/10 hover:text-gold-600 dark:hover:text-gold-400 transition flex items-center gap-2.5 cursor-pointer group"
-                          >
-                            <Briefcase className="w-4 h-4 text-gold-500 group-hover:scale-110 transition shrink-0" />
-                            <span className="truncate">Browse Open Vacancies</span>
-                          </button>
-                        </div>
-
-                        {/* Divider */}
-                        <div className="my-1.5 border-t border-slate-100 dark:border-navy-800" />
-
-                        {/* Logout Button */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUserMenuOpen(false);
-                            setShowSignOutModal(true);
-                          }}
-                          className="w-full px-3 py-2.5 rounded-xl text-left font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition flex items-center gap-2.5 cursor-pointer group"
-                        >
-                          <LogOut className="w-4 h-4 text-rose-500 group-hover:translate-x-0.5 transition shrink-0" />
-                          <span>Sign Out (Logout)</span>
-                        </button>
-                      </motion.div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo(user?.role === 'employer' ? 'employers' : 'candidates')}
+                  className="flex items-center gap-2 bg-white dark:bg-navy-900 border-2 border-gold-500/40 hover:border-gold-500 pl-1.5 pr-3 py-1 rounded-full text-xs shadow-md transition-all active:scale-95 cursor-pointer group"
+                  title="Open Candidate Dashboard"
+                >
+                  {/* User Avatar */}
+                  <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-gold-600 to-gold-400 text-navy-950 font-extrabold text-xs flex items-center justify-center shadow-xs shrink-0 overflow-hidden border border-white dark:border-navy-900">
+                    {user.avatar ? (
+                      <img src={user.avatar} alt={user.name} className="w-full h-full object-cover" />
+                    ) : (
+                      <span>{user.name ? user.name[0].toUpperCase() : 'U'}</span>
                     )}
-                  </AnimatePresence>
-                </div>
+                  </div>
+
+                  {/* Username & Role */}
+                  <div className="text-left leading-tight shrink-0 max-w-[95px]">
+                    <p className="font-bold text-[#0B1B33] dark:text-white text-xs truncate">
+                      {user.name}
+                    </p>
+                    <span className="text-[9px] text-gold-600 dark:text-gold-400 font-bold uppercase tracking-wider block truncate">
+                      {user.role}
+                    </span>
+                  </div>
+                </button>
               ) : (
                 <div className="flex items-center gap-1.5 xl:gap-2.5 shrink-0">
                   {/* Register button (Matching gold border reference from dark mode button) */}

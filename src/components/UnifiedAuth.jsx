@@ -90,6 +90,23 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
     consentAgreed: false
   });
 
+  // New (unregistered) user tried to sign in -> guide them to the Register form
+  const [newUserNotice, setNewUserNotice] = useState('');
+  const sendNewUserToRegister = (email, name = '') => {
+    const cleanEmail = (email || '').toLowerCase().trim();
+    setCandidateReg(prev => ({
+      ...prev,
+      email: cleanEmail || prev.email,
+      fullName: prev.fullName || name || ''
+    }));
+    setAuthMode('register');
+    setRegStep('form');
+    setGoogleError('');
+    setNewUserNotice(
+      `You are a new user${cleanEmail ? ` (${cleanEmail})` : ''}. No account exists with this email yet, so please register first to continue.`
+    );
+  };
+
   // Candidate Registration OTP Verification Flow
   const [regStep, setRegStep] = useState('form'); // 'form' | 'otp'
   const [otpCode, setOtpCode] = useState('');
@@ -135,6 +152,7 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
 
   // Reset error when switching states
   const handleModeSwitch = (newMode) => {
+    setNewUserNotice('');
     setAuthMode(newMode);
     setRegStep('form');
     setError('');
@@ -260,10 +278,7 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
       if (!result || !result.success) {
         const lowerMsg = (result?.message || '').toLowerCase();
         if (result?.code === 'ACCOUNT_NOT_FOUND' || lowerMsg.includes('register to create') || lowerMsg.includes('no registered') || lowerMsg.includes('no candidate account') || lowerMsg.includes('not found')) {
-          setError(result?.message || 'No registered candidate account found for this Google email. Please register first.');
-          if (cleanGoogleEmail) {
-            setCandidateReg(prev => ({ ...prev, email: cleanGoogleEmail }));
-          }
+          sendNewUserToRegister(cleanGoogleEmail, profile.name || '');
           setGoogleError('');
         } else if (result?.code === 'DUPLICATE_EMAIL' || lowerMsg.includes('already registered') || lowerMsg.includes('already exists')) {
           setError(result?.message || 'Already registered: An account with this email address or phone number already exists. Please sign in to your existing account.');
@@ -279,17 +294,26 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
       }
 
       const displayName = result.user?.name || profile.name || 'Google User';
-      setGoogleSuccess(`Signed in successfully as ${displayName}! Redirecting to your dashboard...`);
+      // Registered user signing in -> Home; only a fresh Google sign-up goes to onboarding
+      const isComplete = !(authModeRef.current === 'register' && !result.user?.profileCompleted);
+      setGoogleSuccess(
+        isComplete
+          ? `Signed in successfully as ${displayName}! Redirecting to Home...`
+          : `Welcome ${displayName}! Let's complete your profile setup...`
+      );
       setGoogleLoading(false);
 
       setTimeout(() => {
         setActiveModal(null);
-        if (pendingJobToApply) {
+        if (!isComplete) {
+          navigateTo('profile-setup');
+          window.location.hash = 'profile-setup';
+        } else if (pendingJobToApply) {
           navigateTo('jobs');
           window.location.hash = 'jobs';
         } else {
-          navigateTo('candidates');
-          window.location.hash = 'candidates';
+          navigateTo('home');
+          window.location.hash = 'home';
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         if (onSuccess) onSuccess();
@@ -463,10 +487,7 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
                 if (!result || !result.success) {
                   const lowerMsg = (result?.message || '').toLowerCase();
                   if (result?.code === 'ACCOUNT_NOT_FOUND' || lowerMsg.includes('register to create') || lowerMsg.includes('no registered') || lowerMsg.includes('no candidate account') || lowerMsg.includes('not found')) {
-                    setError(result?.message || 'No registered candidate account found for this Google email. Please register first.');
-                    if (cleanGoogleEmail) {
-                      setCandidateReg(prev => ({ ...prev, email: cleanGoogleEmail }));
-                    }
+                    sendNewUserToRegister(cleanGoogleEmail, userInfo.name || '');
                     setGoogleError('');
                   } else if (result?.code === 'DUPLICATE_EMAIL' || lowerMsg.includes('already registered') || lowerMsg.includes('already exists')) {
                     setError(result?.message || 'Already registered: An account with this email address or phone number already exists. Please sign in to your existing account.');
@@ -482,17 +503,26 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
                 }
 
                 const displayName = result.user?.name || userInfo.name || 'Google User';
-                setGoogleSuccess(`Signed in successfully as ${displayName}! Redirecting to your dashboard...`);
+                // Registered user signing in -> Home; only a fresh Google sign-up goes to onboarding
+                const isComplete = !(authModeRef.current === 'register' && !result.user?.profileCompleted);
+                setGoogleSuccess(
+                  isComplete
+                    ? `Signed in successfully as ${displayName}! Redirecting to Home...`
+                    : `Welcome ${displayName}! Let's complete your profile setup...`
+                );
                 setGoogleLoading(false);
 
                 setTimeout(() => {
                   setActiveModal(null);
-                  if (pendingJobToApply) {
+                  if (!isComplete) {
+                    navigateTo('profile-setup');
+                    window.location.hash = 'profile-setup';
+                  } else if (pendingJobToApply) {
                     navigateTo('jobs');
                     window.location.hash = 'jobs';
                   } else {
-                    navigateTo('candidates');
-                    window.location.hash = 'candidates';
+                    navigateTo('home');
+                    window.location.hash = 'home';
                   }
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                   if (onSuccess) onSuccess();
@@ -611,20 +641,21 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
         result?.message?.includes('register') ||
         result?.message?.includes('create a candidate account')
       ) {
-        setError('No candidate account found with this email. Please register to create your candidate account first.');
-        setCandidateReg(prev => ({ ...prev, email: cleanEmail }));
+        setError('');
+        sendNewUserToRegister(cleanEmail);
       } else {
         setError(result?.message || 'Invalid credentials. Please register if you do not have an account.');
       }
       return;
     }
 
+    // Already registered -> go straight to Home (or back to the job they were applying for)
     if (pendingJobToApply) {
       navigateTo('jobs');
       window.location.hash = 'jobs';
     } else {
-      navigateTo('candidates');
-      window.location.hash = 'candidates';
+      navigateTo('home');
+      window.location.hash = 'home';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -885,12 +916,16 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
 
       setTimeout(() => {
         setActiveModal(null);
-        if (pendingJobToApply) {
+        const isComplete = Boolean(result.user?.profileCompleted);
+        if (!isComplete) {
+          navigateTo('profile-setup');
+          window.location.hash = 'profile-setup';
+        } else if (pendingJobToApply) {
           navigateTo('jobs');
           window.location.hash = 'jobs';
         } else {
-          navigateTo('candidates');
-          window.location.hash = 'candidates';
+          navigateTo('home');
+          window.location.hash = 'home';
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         if (onSuccess) onSuccess();
@@ -937,6 +972,27 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
           </p>
         </div>
 
+        {/* New User Notice (unregistered email tried to sign in) */}
+        {newUserNotice && authMode === 'register' && (
+          <div className="mb-2 p-2.5 bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-700/60 rounded-xl text-xs shadow-xs animate-in fade-in duration-200">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sky-950 dark:text-sky-100 font-bold text-xs leading-snug">
+                  {newUserNotice}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('login')}
+                  className="inline-flex items-center gap-1 font-bold text-sky-800 dark:text-sky-300 underline text-[11px] cursor-pointer transition"
+                >
+                  Already registered with a different email? Sign In
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Error Notification */}
         {error && (
           <div className="mb-2 p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 rounded-xl text-slate-900 dark:text-slate-100 text-xs shadow-xs animate-in fade-in duration-200">
@@ -957,13 +1013,22 @@ export const UnifiedAuth = ({ defaultMode = 'login', defaultRole = 'candidate', 
                       <ArrowRight className="w-3 h-3" />
                     </button>
                   )}
-                  {(error.includes('register') || error.includes('No candidate account') || error.includes('not found') || error.includes('create')) && authMode === 'login' && (
+                  {(error.toLowerCase().includes('google sign-in') || error.toLowerCase().includes('sign in with google')) && authMode === 'login' ? (
+                    <button
+                      type="button"
+                      onClick={handleTriggerGoogleAuth}
+                      className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300 underline hover:text-amber-950 dark:hover:text-amber-100 text-[11px] cursor-pointer mt-0.5 transition"
+                    >
+                      <span>Sign in with Google</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  ) : (error.toLowerCase().includes('account not found') || error.includes('No registered') || error.includes('No candidate account') || error.includes('not found')) && authMode === 'login' && (
                     <button
                       type="button"
                       onClick={() => handleModeSwitch('register')}
-                      className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300 underline hover:text-amber-950 dark:hover:text-amber-100 text-[11px] cursor-pointer mt-0.5 transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-navy-950 font-bold text-[11px] cursor-pointer mt-1.5 transition shadow-2xs"
                     >
-                      <span>Create Candidate Account →</span>
+                      <span>Register Now</span>
                       <ArrowRight className="w-3 h-3" />
                     </button>
                   )}

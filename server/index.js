@@ -60,6 +60,159 @@ const pickEarliestIso = (...values) => {
   return bestIso;
 };
 
+const CANDIDATE_SESSION_SECRET =
+  process.env.CANDIDATE_SESSION_SECRET ||
+  process.env.SESSION_SECRET ||
+  'revival_intl_candidate_session_2026_secret';
+
+const issueCandidateToken = ({ candidateId, userId, email }) => {
+  const payload = {
+    sub: candidateId,
+    uid: userId || candidateId,
+    email: normalizeEmail(email),
+    role: 'candidate',
+    iat: Date.now(),
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', CANDIDATE_SESSION_SECRET)
+    .update(encoded)
+    .digest('hex');
+  return `revival_cand_v1.${encoded}.${sig}`;
+};
+
+const verifyCandidateToken = (rawToken) => {
+  if (!rawToken || typeof rawToken !== 'string') return { valid: false, reason: 'missing' };
+  const token = rawToken.replace(/^Bearer\s+/i, '').trim();
+  if (!token) return { valid: false, reason: 'missing' };
+
+  if (token.startsWith('revival_cand_v1.')) {
+    const parts = token.split('.');
+    if (parts.length !== 3) return { valid: false, reason: 'malformed' };
+    const [, encoded, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', CANDIDATE_SESSION_SECRET)
+      .update(encoded)
+      .digest('hex');
+    try {
+      const sigBuf = Buffer.from(sig, 'hex');
+      const expBuf = Buffer.from(expectedSig, 'hex');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return { valid: false, reason: 'invalid_signature' };
+      }
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (!payload || payload.role !== 'candidate' || !payload.email) {
+        return { valid: false, reason: 'invalid_payload' };
+      }
+      if (payload.exp && Date.now() > payload.exp) {
+        return { valid: false, reason: 'expired' };
+      }
+      return {
+        valid: true,
+        candidateId: payload.sub,
+        userId: payload.uid,
+        email: normalizeEmail(payload.email),
+        role: 'candidate'
+      };
+    } catch {
+      return { valid: false, reason: 'invalid' };
+    }
+  }
+
+  return { valid: false, reason: 'unsupported' };
+};
+
+const isCandidateProfileComplete = (profile) => {
+  if (!profile) return false;
+  if (profile.profileCompleted === 1 || profile.profileCompleted === true) {
+    return true;
+  }
+  // Newly registered users awaiting onboarding have stage === 'onboarding_pending'
+  if (String(profile.stage || '').toLowerCase() === 'onboarding_pending') {
+    return false;
+  }
+  if (profile.profileCompleted === 0 || profile.profileCompleted === false) {
+    // If stage is already 'lead' or beyond (existing/legacy account), treat as complete
+    return Boolean(String(profile.name || '').trim().length >= 2);
+  }
+  // Existing/legacy accounts without profileCompleted column
+  return Boolean(String(profile.name || '').trim().length >= 2);
+};
+
+const computeCandidateProfileCompletion = (profile, completedFlag = false) => {
+  if (completedFlag) return 100;
+  let score = 20;
+  if (String(profile.name || '').trim().length >= 2) score += 15;
+  if (normalizePhone(profile.phone || '').length >= 7) score += 15;
+  if (String(profile.education || profile.qualification || '').trim()) score += 15;
+  if (String(profile.employmentStatus || profile.experience || '').trim()) score += 15;
+  if (String(profile.location || '').trim() && String(profile.preferredCountry || '').trim()) score += 10;
+  if (String(profile.avatar || '').trim() && !String(profile.avatar).includes('dicebear')) score += 5;
+  if (String(profile.resumeName || '').trim()) score += 5;
+  return Math.min(95, score);
+};
+
+const validateOnboardingFields = (data = {}) => {
+  const errors = {};
+  const cleanName = String(data.name || '').trim();
+  const cleanPhone = normalizePhone(data.phone || '');
+  const education = String(data.education || data.qualification || '').trim();
+  const employmentStatus = String(data.employmentStatus || '').trim();
+  const experience = String(data.experience || '').trim();
+  const location = String(data.location || '').trim();
+  const preferredCountry = String(data.preferredCountry || '').trim();
+
+  if (cleanName.length < 2) errors.name = 'Full name is required (minimum 2 characters).';
+  if (cleanPhone.length < 7) errors.phone = 'A valid mobile number is required (minimum 7 digits).';
+  if (!education) errors.education = 'Highest qualification is required.';
+  if (!employmentStatus) errors.employmentStatus = 'Please select your current employment status.';
+  if (employmentStatus && employmentStatus !== 'Fresher' && employmentStatus !== 'Student' && !experience) {
+    errors.experience = 'Please select your years of experience.';
+  }
+  if (!location) errors.location = 'Current city / location is required.';
+  if (!preferredCountry) errors.preferredCountry = 'Preferred destination country is required.';
+
+  return { valid: Object.keys(errors).length === 0, errors };
+};
+
+const authenticateCandidateSession = (req, res, next) => {
+  const authHeader = req.headers.authorization || '';
+  const auth = verifyCandidateToken(authHeader);
+  if (!auth.valid) {
+    return res.status(401).json({
+      success: false,
+      code: auth.reason === 'expired' ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+      message: auth.reason === 'expired'
+        ? 'Your session has expired. Please sign in again.'
+        : 'Authentication required. Please sign in to continue.'
+    });
+  }
+  req.candidateAuth = auth;
+  next();
+};
+
+const authenticateCandidateOrCrm = (req, res, next) => {
+  const authHeader = req.headers.authorization || '';
+  const candAuth = verifyCandidateToken(authHeader);
+  if (candAuth.valid) {
+    req.candidateAuth = candAuth;
+    return next();
+  }
+  const crmToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (crmToken && verifyCrmSessionToken(crmToken)) {
+    req.isCrmStaff = true;
+    return next();
+  }
+  return res.status(401).json({
+    success: false,
+    code: candAuth.reason === 'expired' ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+    message: candAuth.reason === 'expired'
+      ? 'Your session has expired. Please sign in again.'
+      : 'Authentication required.'
+  });
+};
+
 const checkDuplicateRegistration = async ({ db, sbClient, email, phone }) => {
   const cleanEmail = normalizeEmail(email);
   const normalizedPhone = normalizePhone(phone);
@@ -84,7 +237,7 @@ const checkDuplicateRegistration = async ({ db, sbClient, email, phone }) => {
       if (existingEmail) {
         return { exists: true, field: 'email' };
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   if (normalizedPhone && normalizedPhone.length >= 7) {
@@ -101,7 +254,7 @@ const checkDuplicateRegistration = async ({ db, sbClient, email, phone }) => {
       if (existingPhone) {
         return { exists: true, field: 'phone' };
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   return { exists: false, field: null };
@@ -1356,55 +1509,48 @@ app.post('/api/auth/google', async (req, res) => {
     if (googleSub) {
       userRecord = await db.get('SELECT * FROM users WHERE googleSub = ?', [googleSub]);
     }
-    if (!userRecord) {
+    // Only match existing account by email if Google confirms email_verified is true
+    if (!userRecord && googleUser.emailVerified) {
       userRecord = await db.get('SELECT * FROM users WHERE LOWER(email) = LOWER(?)', [cleanEmail]);
     }
-    if (!userRecord && sbAuth.user) {
+    if (!userRecord && sbAuth.user && googleUser.emailVerified) {
       userRecord = sbAuth.user;
     }
 
     const dbCandidateProfile =
       (userRecord?.id ? await db.get('SELECT * FROM candidate_profiles WHERE userId = ?', [userRecord.id]) : null) ||
-      await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [cleanEmail]) ||
-      sbAuth.profile ||
+      (googleUser.emailVerified ? await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [cleanEmail]) : null) ||
+      (googleUser.emailVerified ? sbAuth.profile : null) ||
       null;
 
     const dbExistingCand =
-      await db.get('SELECT * FROM candidates WHERE LOWER(email) = LOWER(?)', [cleanEmail]) ||
-      sbAuth.candidate ||
+      (googleUser.emailVerified ? await db.get('SELECT * FROM candidates WHERE LOWER(email) = LOWER(?)', [cleanEmail]) : null) ||
+      (googleUser.emailVerified ? sbAuth.candidate : null) ||
       null;
 
     const hasExistingCandidateAccount = Boolean(
       userRecord ||
       dbCandidateProfile ||
       dbExistingCand ||
-      sbAuth.isCandidateAccount ||
-      sbAuth.exists
+      (googleUser.emailVerified && (sbAuth.isCandidateAccount || sbAuth.exists))
     );
 
-    // STRICT 1-TIME REGISTRATION RULE:
-    // If clicking "Sign up with Google" (mode === 'register') for an already registered email -> REJECT 409 DUPLICATE_EMAIL
-    if (isNewRegistration) {
-      const dupCheck = hasExistingCandidateAccount
-        ? { exists: true, field: 'email' }
-        : await checkDuplicateRegistration({ db, sbClient, email: cleanEmail });
+    // STRICT 1-TIME REGISTRATION RULE for explicit Register tab:
+    if (isNewRegistration && hasExistingCandidateAccount) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_EMAIL',
+        message: 'Already registered: An account with this email address is already registered. Please sign in to your existing account.'
+      });
+    }
 
-      if (dupCheck.exists) {
-        return res.status(409).json({
-          success: false,
-          code: 'DUPLICATE_EMAIL',
-          message: 'Already registered: An account with this email address is already registered. Please sign in to your existing account.'
-        });
-      }
-    } else {
-      // STRICT SIGN-IN RULE: Unregistered Google accounts CANNOT sign in directly without registering first.
-      if (!hasExistingCandidateAccount) {
-        return res.status(404).json({
-          success: false,
-          code: 'ACCOUNT_NOT_FOUND',
-          message: 'No registered candidate account found for this Google email. Please register to create your candidate account first.'
-        });
-      }
+    // STRICT SIGN-IN RULE: Unregistered Google accounts CANNOT sign in directly without registering first.
+    if (!isNewRegistration && !hasExistingCandidateAccount) {
+      return res.status(404).json({
+        success: false,
+        code: 'ACCOUNT_NOT_FOUND',
+        message: 'No registered candidate account found for this Google email. Please register to create your candidate account first.'
+      });
     }
 
     const nowIso = new Date().toISOString();
@@ -1423,43 +1569,46 @@ app.post('/api/auth/google', async (req, res) => {
     let candidateProfile = dbCandidateProfile;
     let candidateId = dbCandidateProfile?.id || dbExistingCand?.id || null;
 
-    const finalName = googleUser.name || userRecord?.name || dbExistingCand?.name || cleanEmail.split('@')[0];
-    const finalAvatar = googleUser.avatar || userRecord?.avatar || dbExistingCand?.avatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(finalName)}`;
+    const finalName = candidateProfile?.name || userRecord?.name || googleUser.name || dbExistingCand?.name || cleanEmail.split('@')[0];
+    const finalAvatar = (candidateProfile?.avatar && !candidateProfile.avatar.includes('dicebear'))
+      ? candidateProfile.avatar
+      : (googleUser.avatar || userRecord?.avatar || dbExistingCand?.avatar || '');
     const existingPhoneRaw = candidateProfile?.phone || dbExistingCand?.phone || userRecord?.phone || '';
     const existingPhone = existingPhoneRaw.includes('http') ? '' : existingPhoneRaw;
+    const isEmailVerifiedInt = googleUser.emailVerified ? 1 : 0;
 
     if (userRecord) {
       userId = userRecord.id;
       await db.run(`
         UPDATE users SET
-          name = COALESCE(?, name),
-          avatar = COALESCE(?, avatar),
+          name = COALESCE(NULLIF(name, ''), ?),
+          avatar = COALESCE(NULLIF(avatar, ''), ?),
           googleSub = COALESCE(?, googleSub),
-          emailVerified = 1,
+          emailVerified = CASE WHEN ? = 1 THEN 1 ELSE emailVerified END,
           lastLoginAt = CURRENT_TIMESTAMP
         WHERE id = ?
-      `, [finalName, finalAvatar, googleSub || null, userId]);
+      `, [finalName, finalAvatar || null, googleSub || null, isEmailVerifiedInt, userId]);
 
       if (candidateProfile) {
         candidateId = candidateProfile.id;
         await db.run(`
           UPDATE candidate_profiles SET
-            name = COALESCE(?, name),
-            avatar = COALESCE(?, avatar),
+            name = COALESCE(NULLIF(name, ''), ?),
+            avatar = COALESCE(NULLIF(avatar, ''), ?),
             updatedAt = CURRENT_TIMESTAMP
           WHERE id = ?
-        `, [finalName, finalAvatar, candidateId]);
+        `, [finalName, finalAvatar || null, candidateId]);
       }
     } else {
       // Brand new registration via Google OAuth
       userId = `USR-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
       await db.run(`
         INSERT INTO users (id, email, name, avatar, role, authProvider, googleSub, emailVerified, status, createdAt, lastLoginAt)
-        VALUES (?, ?, ?, ?, 'candidate', 'google', ?, 1, 'active', ?, ?)
-      `, [userId, cleanEmail, finalName, finalAvatar, googleSub || null, originalCreatedAt, nowIso]);
+        VALUES (?, ?, ?, ?, 'candidate', 'google', ?, ?, 'active', ?, ?)
+      `, [userId, cleanEmail, finalName, finalAvatar || null, googleSub || null, isEmailVerifiedInt, originalCreatedAt, nowIso]);
     }
 
-    // Step 2: Ensure Candidate Profile exists (preserving originalCreatedAt!)
+    // Step 2: Ensure Candidate Profile exists (preserving originalCreatedAt, never marking complete on Google auth alone!)
     if (!candidateProfile) {
       if (!candidateId) {
         candidateId = `RI-CAND-${Math.floor(100 + Math.random() * 900)}`;
@@ -1474,13 +1623,13 @@ app.post('/api/auth/google', async (req, res) => {
         INSERT OR IGNORE INTO candidate_profiles (
           id, userId, email, name, phone, avatar, nationality, currentRole,
           currentEmployer, experience, education, expectedSalary, skills,
-          savedJobs, profileCompletion, stage, score, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', '', '', '', ?, '[]', 20, 'lead', 50, ?, ?)
-      `, [candidateId, userId, cleanEmail, finalName, existingPhone, finalAvatar, defaultSkills, originalCreatedAt, originalCreatedAt]);
+          savedJobs, profileCompletion, profileCompleted, onboardingStep, stage, score, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', '', '', '', ?, '[]', 30, 0, 1, 'onboarding_pending', 50, ?, ?)
+      `, [candidateId, userId, cleanEmail, finalName, existingPhone, finalAvatar || null, defaultSkills, originalCreatedAt, originalCreatedAt]);
 
       candidateProfile = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
 
-      if (isNewRegistration) {
+      if (!hasExistingCandidateAccount) {
         // Welcome Notification ONLY for newly registered users
         const notifId = `RI-NOTIF-${Math.floor(10000 + Math.random() * 90000)}`;
         await db.run(`
@@ -1623,11 +1772,13 @@ app.post('/api/auth/google', async (req, res) => {
     const applications = await db.all('SELECT * FROM candidate_applications WHERE candidateId = ? ORDER BY appliedDate DESC', [candidateId]);
     const notifications = await db.all('SELECT * FROM candidate_notifications WHERE candidateId = ? ORDER BY createdAt DESC', [candidateId]);
 
-    const sessionToken = `revival_jwt_gis_${Buffer.from(`${cleanEmail}:${userId}:${Date.now()}`).toString('base64')}`;
+    const sessionToken = issueCandidateToken({ candidateId, userId, email: cleanEmail });
+    const profileCompleted = isCandidateProfileComplete(candidateProfile);
 
     res.json({
       success: true,
       message: 'Successfully authenticated with Google',
+      isNewUser: !hasExistingCandidateAccount,
       token: sessionToken,
       user: {
         id: candidateId,
@@ -1642,23 +1793,43 @@ app.post('/api/auth/google', async (req, res) => {
         isRegistered: true,
         authProvider: 'google',
         googleVerified: true,
+        emailVerified: Boolean(googleUser.emailVerified),
         googleSub: googleSub,
-        title: candidateProfile?.currentRole || dbExistingCand?.currentRole || '',
-        experience: candidateProfile?.experience || dbExistingCand?.experience || '',
-        qualification: candidateProfile?.education || dbExistingCand?.education || '',
-        expectedSalary: candidateProfile?.expectedSalary || dbExistingCand?.expectedSalary || '',
-        skills: parseArray(candidateProfile?.skills || dbExistingCand?.skills || '[]'),
+        title: candidateProfile?.currentRole || '',
+        currentRole: candidateProfile?.currentRole || '',
+        currentEmployer: candidateProfile?.currentEmployer || '',
+        experience: candidateProfile?.experience || '',
+        qualification: candidateProfile?.education || '',
+        education: candidateProfile?.education || '',
+        college: candidateProfile?.college || '',
+        graduationYear: candidateProfile?.graduationYear || '',
+        employmentStatus: candidateProfile?.employmentStatus || '',
+        location: candidateProfile?.location || '',
+        preferredCountry: candidateProfile?.preferredCountry || '',
+        nationality: candidateProfile?.nationality || '',
+        citizenship: candidateProfile?.citizenship || '',
+        currentSalary: candidateProfile?.currentSalary || '',
+        expectedSalary: candidateProfile?.expectedSalary || '',
+        noticePeriod: candidateProfile?.noticePeriod || '',
+        dob: candidateProfile?.dob || '',
+        gender: candidateProfile?.gender || '',
+        skills: parseArray(candidateProfile?.skills || '[]'),
         savedJobs: parseArray(candidateProfile?.savedJobs || '[]'),
-        profileCompletion: candidateProfile?.profileCompletion || 65,
+        profileCompletion: candidateProfile?.profileCompletion || 30,
+        profileCompleted,
+        onboardingStep: Number(candidateProfile?.onboardingStep || 1),
+        onboardingCompletedAt: candidateProfile?.onboardingCompletedAt || null,
         stage: candidateProfile?.stage || dbExistingCand?.stage || 'lead',
         score: candidateProfile?.score || dbExistingCand?.score || 88,
-        resumeName: candidateProfile?.resumeName || dbExistingCand?.resumeName || '',
-        resumeUrl: candidateProfile?.resumeUrl || dbExistingCand?.resumeUrl || '',
+        resumeName: candidateProfile?.resumeName || '',
+        resumeUrl: candidateProfile?.resumeUrl || '',
+        resumeSize: candidateProfile?.resumeSize || '',
         applications: applications || [],
         notifications: notifications || [],
         createdAt: originalCreatedAt,
         registeredAt: originalCreatedAt,
-        loginTime: nowIso
+        loginTime: nowIso,
+        token: sessionToken
       }
     });
   } catch (error) {
@@ -1861,9 +2032,11 @@ app.post('/api/candidate/register', async (req, res) => {
     const userId = 'USR-' + Date.now().toString(36).toUpperCase() + '-' + Math.floor(100 + Math.random() * 900);
     const nowIso = new Date().toISOString();
 
-    const formattedRole = currentRole || title || 'Executive Candidate';
+    const formattedRole = currentRole || title || '';
     const formattedCountry = preferredCountry || nationality || 'UAE';
     const formattedSkills = Array.isArray(skills) ? JSON.stringify(skills) : (skills || JSON.stringify([]));
+    const formattedEducation = education || qualification || '';
+    const formattedExperience = experience || '';
 
     // 6. Atomic Database Transaction Insertion
     await db.run('BEGIN TRANSACTION');
@@ -1875,20 +2048,20 @@ app.post('/api/candidate/register', async (req, res) => {
         [userId, cleanEmail, candidateName, passwordHash, passwordSalt, rawPhone, normalizedPhone, nowIso, nowIso]
       );
 
-      // Insert into candidate_profiles
+      // Insert into candidate_profiles (incomplete until Profile Setup Wizard completes)
       await db.run(
         `INSERT INTO candidate_profiles (
           id, userId, email, name, phone, normalizedPhone, passwordHash, passwordSalt,
           nationality, citizenship, currentRole, currentEmployer,
           experience, education, currentSalary, expectedSalary, noticePeriod,
-          skills, resumeName, resumeUrl, resumeSize, profileCompletion, stage, score,
-          savedJobs, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 80, 'lead', 90, '[]', ?, ?)`,
+          skills, resumeName, resumeUrl, resumeSize, profileCompletion, profileCompleted, onboardingStep,
+          stage, score, savedJobs, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 40, 0, 1, 'onboarding_pending', 90, '[]', ?, ?)`,
         [
           candidateId, userId, cleanEmail, candidateName, rawPhone, normalizedPhone, passwordHash, passwordSalt,
-          formattedCountry, citizenship || 'Indian', formattedRole, currentEmployer || 'Revival International Talent Pool',
-          experience || '3-5 Years', education || qualification || 'Bachelor Degree',
-          currentSalary || '', expectedSalary || 'Market Standard', noticePeriod || 'Immediate',
+          formattedCountry, citizenship || '', formattedRole, currentEmployer || '',
+          formattedExperience, formattedEducation,
+          currentSalary || '', expectedSalary || '', noticePeriod || '',
           formattedSkills, resumeName || null, resumeUrl || null, resumeSize || null,
           nowIso, nowIso
         ]
@@ -1982,6 +2155,8 @@ app.post('/api/candidate/register', async (req, res) => {
       throw insertErr;
     }
 
+    const sessionToken = issueCandidateToken({ candidateId, userId, email: cleanEmail });
+
     // 7. Sanitized Candidate Object
     const sanitizedCandidate = {
       id: candidateId,
@@ -1992,27 +2167,37 @@ app.post('/api/candidate/register', async (req, res) => {
       phone: rawPhone,
       role: 'candidate',
       isRegistered: true,
+      emailVerified: true,
+      authProvider: 'local',
       nationality: formattedCountry,
       preferredCountry: formattedCountry,
       title: formattedRole,
       currentRole: formattedRole,
-      currentEmployer: currentEmployer || 'Revival International Talent Pool',
-      experience: experience || '3-5 Years',
-      education: education || qualification || 'Bachelor Degree',
-      expectedSalary: expectedSalary || 'Market Standard',
+      currentEmployer: currentEmployer || '',
+      experience: formattedExperience,
+      education: formattedEducation,
+      qualification: formattedEducation,
+      college: '',
+      graduationYear: '',
+      employmentStatus: '',
+      location: '',
+      expectedSalary: expectedSalary || '',
       currentSalary: currentSalary || '',
-      noticePeriod: noticePeriod || 'Immediate',
+      noticePeriod: noticePeriod || '',
       resumeName: resumeName || null,
       resumeUrl: resumeUrl || null,
       resumeSize: resumeSize || null,
       skills: Array.isArray(skills) ? skills : [],
       savedJobs: [],
       applications: [],
+      profileCompletion: 40,
+      profileCompleted: false,
+      onboardingStep: 1,
       score: 90,
       stage: 'lead',
       registeredAt: nowIso,
       loginTime: nowIso,
-      token: `revival_jwt_cand_${Buffer.from(cleanEmail).toString('base64')}_${Date.now()}`
+      token: sessionToken
     };
 
     // Un-blacklist candidate from memory set so they immediately display in CRM
@@ -2167,6 +2352,8 @@ app.post('/api/candidate/login', async (req, res) => {
     await db.run('UPDATE users SET lastLoginAt = CURRENT_TIMESTAMP WHERE id = ?', [userId]).catch(() => { });
 
     const nowIso = new Date().toISOString();
+    const sessionToken = issueCandidateToken({ candidateId, userId, email: cleanEmail });
+    const profileCompleted = isCandidateProfileComplete(profileRow || candRow);
     const resolvedUser = {
       id: candidateId,
       candidateId,
@@ -2177,30 +2364,43 @@ app.post('/api/candidate/login', async (req, res) => {
       role: 'candidate',
       isAdmin: cleanEmail === 'thejobsyncit@gmail.com',
       isRegistered: true,
-      nationality: profileRow?.nationality || candRow?.nationality || 'UAE',
-      preferredCountry: profileRow?.preferredCountry || candRow?.preferredCountry || 'UAE',
-      citizenship: profileRow?.citizenship || candRow?.citizenship || 'Indian',
-      title: profileRow?.currentRole || candRow?.currentRole || 'Executive Candidate',
-      currentRole: profileRow?.currentRole || candRow?.currentRole || 'Executive Candidate',
-      currentEmployer: profileRow?.currentEmployer || candRow?.currentEmployer || 'Revival International Talent Pool',
-      experience: profileRow?.experience || candRow?.experience || '3-5 Years',
-      education: profileRow?.education || candRow?.education || 'Bachelor Degree',
+      emailVerified: Boolean(userRow?.emailVerified ?? 1),
+      authProvider: userRow?.authProvider || 'local',
+      nationality: profileRow?.nationality || candRow?.nationality || '',
+      preferredCountry: profileRow?.preferredCountry || candRow?.preferredCountry || '',
+      citizenship: profileRow?.citizenship || candRow?.citizenship || '',
+      location: profileRow?.location || candRow?.location || '',
+      title: profileRow?.currentRole || candRow?.currentRole || '',
+      currentRole: profileRow?.currentRole || candRow?.currentRole || '',
+      currentEmployer: profileRow?.currentEmployer || candRow?.currentEmployer || '',
+      experience: profileRow?.experience || candRow?.experience || '',
+      education: profileRow?.education || candRow?.education || '',
+      qualification: profileRow?.education || candRow?.education || '',
+      college: profileRow?.college || '',
+      graduationYear: profileRow?.graduationYear || '',
+      employmentStatus: profileRow?.employmentStatus || '',
+      dob: profileRow?.dob || candRow?.dob || '',
+      gender: profileRow?.gender || candRow?.gender || '',
       currentSalary: profileRow?.currentSalary || candRow?.currentSalary || '',
-      expectedSalary: profileRow?.expectedSalary || candRow?.expectedSalary || 'Market Standard',
-      noticePeriod: profileRow?.noticePeriod || candRow?.noticePeriod || 'Immediate',
+      expectedSalary: profileRow?.expectedSalary || candRow?.expectedSalary || '',
+      noticePeriod: profileRow?.noticePeriod || candRow?.noticePeriod || '',
       resumeName: profileRow?.resumeName || candRow?.resumeName || null,
       resumeUrl: profileRow?.resumeUrl || candRow?.resumeUrl || null,
       resumeSize: profileRow?.resumeSize || candRow?.resumeSize || null,
       skills: Array.isArray(parsedSkills) ? parsedSkills : [],
       savedJobs: parsedSavedJobs,
       applications: applications,
+      profileCompletion: profileRow?.profileCompletion ?? (profileCompleted ? 100 : 40),
+      profileCompleted,
+      onboardingStep: Number(profileRow?.onboardingStep || (profileCompleted ? 3 : 1)),
+      onboardingCompletedAt: profileRow?.onboardingCompletedAt || null,
       score: profileRow?.score || candRow?.score || 90,
       stage: profileRow?.stage || candRow?.stage || 'lead',
       avatar: profileRow?.avatar || candRow?.avatar || userRow?.avatar || null,
       createdAt: originalCreatedAt,
       registeredAt: originalCreatedAt,
       loginTime: nowIso,
-      token: `revival_jwt_cand_${Buffer.from(cleanEmail).toString('base64')}_${Date.now()}`
+      token: sessionToken
     };
 
     return res.json({
@@ -2218,37 +2418,68 @@ app.post('/api/candidate/login', async (req, res) => {
   }
 });
 
-// GET Candidate Profile
-app.get('/api/candidate/profile', async (req, res) => {
+// GET Candidate Profile (Authenticated Candidate with Ownership Check, or Authenticated CRM Staff)
+app.get('/api/candidate/profile', authenticateCandidateOrCrm, async (req, res) => {
   try {
-    const { candidateId, email, userId } = req.query;
+    const { candidateId: qCid, email: qEmail, userId: qUid } = req.query;
+
+    if (req.candidateAuth) {
+      if (qCid && String(qCid).trim() !== String(req.candidateAuth.candidateId)) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          message: 'You are not authorized to access another user profile.'
+        });
+      }
+      if (qEmail && normalizeEmail(qEmail) !== req.candidateAuth.email) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          message: 'You are not authorized to access another user profile.'
+        });
+      }
+      if (qUid && String(qUid).trim() !== String(req.candidateAuth.userId)) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          message: 'You are not authorized to access another user profile.'
+        });
+      }
+    }
+
+    const candidateId = req.candidateAuth ? req.candidateAuth.candidateId : qCid;
+    const userId = req.candidateAuth ? req.candidateAuth.userId : qUid;
+    const email = req.candidateAuth ? req.candidateAuth.email : qEmail;
+
     const db = await getDb();
     let profile = null;
     if (candidateId) {
       profile = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
-    } else if (userId) {
+    }
+    if (!profile && userId) {
       profile = await db.get('SELECT * FROM candidate_profiles WHERE userId = ?', [userId]);
-    } else if (email) {
-      profile = await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [email.trim()]);
+    }
+    if (!profile && email) {
+      profile = await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [String(email).trim()]);
     }
 
     // Fallback: If not found in candidate_profiles, look in candidates table
     if (!profile) {
       const candFallback = await db.get(
         'SELECT * FROM candidates WHERE id = ? OR (email IS NOT NULL AND LOWER(email) = LOWER(?))',
-        [candidateId || userId || '', (email || '').trim()]
+        [candidateId || userId || '', String(email || '').trim()]
       );
       if (candFallback) {
         profile = {
           ...candFallback,
-          userId: candFallback.id,
+          userId: userId || candFallback.id,
           savedJobs: '[]'
         };
       }
     }
 
     if (!profile) {
-      return res.status(404).json({ success: false, message: 'Candidate profile not found' });
+      return res.status(404).json({ success: false, code: 'PROFILE_NOT_FOUND', message: 'Candidate profile not found' });
     }
 
     // Resolve candidate resume from candidate_applications or candidate_documents if missing or stub
@@ -2275,12 +2506,19 @@ app.get('/api/candidate/profile', async (req, res) => {
       }
     }
 
+    const { passwordHash: _ph, passwordSalt: _ps, ...safeProfile } = profile;
+    const profileCompleted = isCandidateProfileComplete(profile);
+
     res.json({
       success: true,
       data: {
-        ...profile,
-        skills: parseArray(profile.skills),
-        savedJobs: parseArray(profile.savedJobs)
+        ...safeProfile,
+        qualification: safeProfile.education || '',
+        title: safeProfile.currentRole || '',
+        profileCompleted,
+        onboardingStep: Number(safeProfile.onboardingStep || (profileCompleted ? 3 : 1)),
+        skills: parseArray(safeProfile.skills),
+        savedJobs: parseArray(safeProfile.savedJobs)
       }
     });
   } catch (error) {
@@ -2289,110 +2527,198 @@ app.get('/api/candidate/profile', async (req, res) => {
   }
 });
 
-// UPDATE Candidate Profile
-app.put('/api/candidate/profile', async (req, res) => {
+// UPDATE Candidate Profile (Authenticated Candidate Only + Server Validation + Ownership Check)
+app.put('/api/candidate/profile', authenticateCandidateSession, async (req, res) => {
   try {
     const {
-      candidateId, email, name, phone, nationality, citizenship,
+      candidateId: bodyCid, email: bodyEmail, name, phone, nationality, citizenship,
       currentRole, currentEmployer, experience, education, qualification,
+      college, graduationYear, employmentStatus,
       currentSalary, expectedSalary, noticePeriod, skills, resumeName, resumeUrl, resumeSize,
-      avatar, dob, gender, location, preferredCountry, mohreAttested, title
-    } = req.body;
+      avatar, dob, gender, location, preferredCountry, mohreAttested, title,
+      onboardingStep, completeOnboarding
+    } = req.body || {};
 
-    if (!candidateId && !email) {
-      return res.status(400).json({ success: false, message: 'Candidate ID or Email is required' });
+    // Enforce strict server-side ownership: cannot modify another user's profile
+    if (bodyCid && String(bodyCid).trim() !== String(req.candidateAuth.candidateId)) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'You are not authorized to modify another user profile.'
+      });
     }
+    if (bodyEmail && normalizeEmail(bodyEmail) !== req.candidateAuth.email) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'Verified account email cannot be changed or used to modify another profile.'
+      });
+    }
+
+    const candidateId = req.candidateAuth.candidateId;
+    const userId = req.candidateAuth.userId;
+    const email = req.candidateAuth.email;
 
     const db = await getDb();
-    let existing = null;
-    if (candidateId) {
-      existing = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
+    let existing = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
+    if (!existing && userId) {
+      existing = await db.get('SELECT * FROM candidate_profiles WHERE userId = ?', [userId]);
     }
     if (!existing && email) {
-      existing = await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [email.trim()]);
+      existing = await db.get('SELECT * FROM candidate_profiles WHERE LOWER(email) = LOWER(?)', [email]);
     }
 
-    if (!existing) {
-      // Auto-resolve or create candidate profile from candidates table
-      const candRow = await db.get(
-        'SELECT * FROM candidates WHERE id = ? OR (email IS NOT NULL AND LOWER(email) = LOWER(?))',
-        [candidateId || '', (email || '').trim()]
-      );
+    const finalRole = currentRole !== undefined ? currentRole : (title !== undefined ? title : (existing?.currentRole || ''));
+    const finalEducation = education !== undefined ? education : (qualification !== undefined ? qualification : (existing?.education || ''));
+    const finalCollege = college !== undefined ? college : (existing?.college || '');
+    const finalGradYear = graduationYear !== undefined ? graduationYear : (existing?.graduationYear || '');
+    const finalEmpStatus = employmentStatus !== undefined ? employmentStatus : (existing?.employmentStatus || '');
+    const finalExperience = experience !== undefined ? experience : (existing?.experience || '');
+    const finalName = name !== undefined ? String(name).trim() : (existing?.name || '');
+    const finalPhone = phone !== undefined ? String(phone).trim() : (existing?.phone || '');
+    const finalLocation = location !== undefined ? String(location).trim() : (existing?.location || '');
+    const finalPreferredCountry = preferredCountry !== undefined ? String(preferredCountry).trim() : (existing?.preferredCountry || '');
 
-      const targetId = candRow?.id || candidateId || `RI-CAND-${Math.floor(100 + Math.random() * 900)}`;
+    if (completeOnboarding === true) {
+      const validation = validateOnboardingFields({
+        name: finalName,
+        phone: finalPhone,
+        education: finalEducation,
+        employmentStatus: finalEmpStatus,
+        experience: finalExperience,
+        location: finalLocation,
+        preferredCountry: finalPreferredCountry
+      });
+      if (!validation.valid) {
+        return res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Please complete all required profile fields.',
+          errors: validation.errors
+        });
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const alreadyCompleted = isCandidateProfileComplete(existing);
+    const nextCompletedInt = (completeOnboarding === true || alreadyCompleted) ? 1 : 0;
+    const nextStage = (nextCompletedInt === 1 && String(existing?.stage || '').toLowerCase() === 'onboarding_pending')
+      ? 'lead'
+      : (existing?.stage || (nextCompletedInt === 1 ? 'lead' : 'onboarding_pending'));
+    const nextStep = completeOnboarding === true
+      ? 3
+      : Math.max(Number(existing?.onboardingStep || 1), Number(onboardingStep || 1));
+    const nextCompletedAt = (completeOnboarding === true && !existing?.onboardingCompletedAt)
+      ? nowIso
+      : (existing?.onboardingCompletedAt || null);
+
+    const mergedForScore = {
+      ...(existing || {}),
+      name: finalName,
+      phone: finalPhone,
+      education: finalEducation,
+      college: finalCollege,
+      graduationYear: finalGradYear,
+      employmentStatus: finalEmpStatus,
+      experience: finalExperience,
+      currentRole: finalRole,
+      location: finalLocation,
+      preferredCountry: finalPreferredCountry,
+      avatar: avatar !== undefined ? avatar : existing?.avatar,
+      resumeName: resumeName !== undefined ? resumeName : existing?.resumeName
+    };
+    const nextCompletionScore = computeCandidateProfileCompletion(mergedForScore, nextCompletedInt === 1);
+
+    await db.run('BEGIN TRANSACTION');
+    try {
+      if (!existing) {
+        await db.run(`
+          INSERT OR IGNORE INTO candidate_profiles (
+            id, userId, name, email, phone, nationality, citizenship,
+            currentRole, currentEmployer, experience, education,
+            college, graduationYear, employmentStatus,
+            currentSalary, expectedSalary, noticePeriod, skills,
+            resumeName, resumeUrl, resumeSize, dob, gender, location, preferredCountry, mohreAttested,
+            profileCompletion, profileCompleted, onboardingStep, onboardingCompletedAt, createdAt, updatedAt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          candidateId, userId, finalName || 'Candidate', email, finalPhone,
+          nationality || finalPreferredCountry || '', citizenship || '',
+          finalRole, currentEmployer || '', finalExperience, finalEducation,
+          finalCollege, finalGradYear, finalEmpStatus,
+          currentSalary || '', expectedSalary || '', noticePeriod || '',
+          skills ? JSON.stringify(Array.isArray(skills) ? skills : [skills]) : '[]',
+          resumeName || null, resumeUrl || null, resumeSize || null,
+          dob || null, gender || null, finalLocation, finalPreferredCountry,
+          mohreAttested !== undefined ? (mohreAttested ? 1 : 0) : 0,
+          nextCompletionScore, nextCompletedInt, nextStep, nextCompletedAt, nowIso, nowIso
+        ]);
+        existing = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
+      }
+
+      const targetCandId = existing.id;
+      const skillsStr = skills !== undefined ? JSON.stringify(Array.isArray(skills) ? skills : [skills]) : existing.skills;
+      const finalMohre = mohreAttested !== undefined ? (mohreAttested ? 1 : 0) : (existing.mohreAttested || 0);
+      const normPhone = finalPhone ? normalizePhone(finalPhone) : existing.normalizedPhone;
+
       await db.run(`
-        INSERT OR IGNORE INTO candidate_profiles (
-          id, userId, name, email, phone, nationality, citizenship,
-          currentRole, currentEmployer, experience, education,
-          currentSalary, expectedSalary, noticePeriod, skills,
-          resumeName, resumeUrl, resumeSize, dob, gender, location, preferredCountry, mohreAttested
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        UPDATE candidate_profiles SET
+          name = COALESCE(?, name),
+          phone = COALESCE(?, phone),
+          normalizedPhone = COALESCE(?, normalizedPhone),
+          avatar = COALESCE(?, avatar),
+          nationality = COALESCE(?, nationality),
+          citizenship = COALESCE(?, citizenship),
+          currentRole = COALESCE(?, currentRole),
+          currentEmployer = COALESCE(?, currentEmployer),
+          experience = COALESCE(?, experience),
+          education = COALESCE(?, education),
+          college = COALESCE(?, college),
+          graduationYear = COALESCE(?, graduationYear),
+          employmentStatus = COALESCE(?, employmentStatus),
+          currentSalary = COALESCE(?, currentSalary),
+          expectedSalary = COALESCE(?, expectedSalary),
+          noticePeriod = COALESCE(?, noticePeriod),
+          skills = COALESCE(?, skills),
+          resumeName = COALESCE(?, resumeName),
+          resumeUrl = COALESCE(?, resumeUrl),
+          resumeSize = COALESCE(?, resumeSize),
+          dob = COALESCE(?, dob),
+          gender = COALESCE(?, gender),
+          location = COALESCE(?, location),
+          preferredCountry = COALESCE(?, preferredCountry),
+          mohreAttested = COALESCE(?, mohreAttested),
+          profileCompletion = ?,
+          profileCompleted = ?,
+          onboardingStep = ?,
+          onboardingCompletedAt = COALESCE(?, onboardingCompletedAt),
+          stage = ?,
+          updatedAt = CURRENT_TIMESTAMP
+        WHERE id = ?
       `, [
-        targetId, targetId, name || candRow?.name || 'Candidate', email || candRow?.email || '', phone || candRow?.phone || '',
-        nationality || candRow?.nationality || 'UAE', citizenship || candRow?.citizenship || null,
-        currentRole || title || candRow?.currentRole || 'Executive Candidate',
-        currentEmployer || candRow?.currentEmployer || 'Revival International Candidate',
-        experience || candRow?.experience || '3-5 Years', education || qualification || candRow?.education || 'Bachelor Degree',
-        currentSalary || candRow?.currentSalary || '', expectedSalary || candRow?.expectedSalary || '',
-        noticePeriod || candRow?.noticePeriod || 'Immediate',
-        skills ? JSON.stringify(Array.isArray(skills) ? skills : [skills]) : (candRow?.skills || '[]'),
-        resumeName || candRow?.resumeName || null, resumeUrl || candRow?.resumeUrl || null, resumeSize || candRow?.resumeSize || null,
-        dob || candRow?.dob || null, gender || candRow?.gender || null,
-        location || candRow?.location || 'Dubai, UAE', preferredCountry || candRow?.preferredCountry || 'UAE',
-        mohreAttested !== undefined ? (mohreAttested ? 1 : 0) : (candRow?.mohreAttested || 0)
+        finalName || null, finalPhone || null, normPhone || null,
+        avatar !== undefined ? avatar : null, nationality || null, citizenship || null,
+        finalRole !== undefined ? finalRole : null, currentEmployer !== undefined ? currentEmployer : null,
+        finalExperience !== undefined ? finalExperience : null, finalEducation !== undefined ? finalEducation : null,
+        finalCollege !== undefined ? finalCollege : null, finalGradYear !== undefined ? finalGradYear : null,
+        finalEmpStatus !== undefined ? finalEmpStatus : null,
+        currentSalary !== undefined ? currentSalary : null, expectedSalary !== undefined ? expectedSalary : null,
+        noticePeriod !== undefined ? noticePeriod : null, skillsStr,
+        resumeName !== undefined ? resumeName : null, resumeUrl !== undefined ? resumeUrl : null, resumeSize !== undefined ? resumeSize : null,
+        dob !== undefined ? dob : null, gender !== undefined ? gender : null,
+        finalLocation || null, finalPreferredCountry || null, finalMohre,
+        nextCompletionScore, nextCompletedInt, nextStep, nextCompletedAt, nextStage,
+        targetCandId
       ]);
 
-      existing = await db.get('SELECT * FROM candidate_profiles WHERE id = ? OR (email IS NOT NULL AND LOWER(email) = LOWER(?))', [targetId, (email || '').trim()]);
-    }
-
-    const targetCandId = existing.id;
-    const finalRole = currentRole || title || existing.currentRole || '';
-    const finalEducation = education || qualification || existing.education || '';
-    const skillsStr = skills ? JSON.stringify(Array.isArray(skills) ? skills : [skills]) : existing.skills;
-    const finalMohre = mohreAttested !== undefined ? (mohreAttested ? 1 : 0) : (existing.mohreAttested || 0);
-
-    await db.run(`
-      UPDATE candidate_profiles SET
-        name = COALESCE(?, name),
-        phone = COALESCE(?, phone),
-        avatar = COALESCE(?, avatar),
-        nationality = COALESCE(?, nationality),
-        citizenship = COALESCE(?, citizenship),
-        currentRole = COALESCE(?, currentRole),
-        currentEmployer = COALESCE(?, currentEmployer),
-        experience = COALESCE(?, experience),
-        education = COALESCE(?, education),
-        currentSalary = COALESCE(?, currentSalary),
-        expectedSalary = COALESCE(?, expectedSalary),
-        noticePeriod = COALESCE(?, noticePeriod),
-        skills = COALESCE(?, skills),
-        resumeName = COALESCE(?, resumeName),
-        resumeUrl = COALESCE(?, resumeUrl),
-        resumeSize = COALESCE(?, resumeSize),
-        dob = COALESCE(?, dob),
-        gender = COALESCE(?, gender),
-        location = COALESCE(?, location),
-        preferredCountry = COALESCE(?, preferredCountry),
-        mohreAttested = COALESCE(?, mohreAttested),
-        updatedAt = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [
-      name || null, phone || null, avatar !== undefined ? avatar : null, nationality || null, citizenship || null,
-      finalRole || null, currentEmployer || null, experience || null, finalEducation || null,
-      currentSalary !== undefined ? currentSalary : null, expectedSalary !== undefined ? expectedSalary : null,
-      noticePeriod !== undefined ? noticePeriod : null, skillsStr, resumeName || null, resumeUrl || null, resumeSize || null,
-      dob || null, gender || null, location || null, preferredCountry || null, finalMohre,
-      targetCandId
-    ]);
-
-    // Also sync to candidates table so Recruiter CRM immediately has the latest CV and profile details!
-    try {
+      // Sync to candidates table so Recruiter CRM immediately has the latest profile details
       const existingCand = await db.get('SELECT * FROM candidates WHERE id = ? OR LOWER(email) = LOWER(?)', [targetCandId, existing.email]);
       if (existingCand) {
         await db.run(`
           UPDATE candidates SET
             name = COALESCE(?, name),
             phone = COALESCE(?, phone),
+            normalizedPhone = COALESCE(?, normalizedPhone),
             avatar = COALESCE(?, avatar),
             nationality = COALESCE(?, nationality),
             citizenship = COALESCE(?, citizenship),
@@ -2414,73 +2740,92 @@ app.put('/api/candidate/profile', async (req, res) => {
             mohreAttested = COALESCE(?, mohreAttested)
           WHERE id = ?
         `, [
-          name || null, phone || null, avatar !== undefined ? avatar : null, nationality || null, citizenship || null,
-          finalRole || null, currentEmployer || null, experience || null, finalEducation || null,
+          finalName || null, finalPhone || null, normPhone || null,
+          avatar !== undefined ? avatar : null, nationality || null, citizenship || null,
+          finalRole || null, currentEmployer || null, finalExperience || null, finalEducation || null,
           currentSalary !== undefined ? currentSalary : null, expectedSalary !== undefined ? expectedSalary : null,
-          noticePeriod !== undefined ? noticePeriod : null, skillsStr, resumeName || null, resumeUrl || null, resumeSize || null,
-          dob || null, gender || null, location || null, preferredCountry || null, finalMohre,
+          noticePeriod !== undefined ? noticePeriod : null, skillsStr,
+          resumeName || null, resumeUrl || null, resumeSize || null,
+          dob || null, gender || null, finalLocation || null, finalPreferredCountry || null, finalMohre,
           existingCand.id
         ]);
       } else {
         await db.run(`
           INSERT INTO candidates (
-            id, name, email, phone, nationality, currentEmployer, currentRole,
+            id, name, email, phone, normalizedPhone, nationality, currentEmployer, currentRole,
             currentSalary, expectedSalary, noticePeriod, score, stage, skills, source, passport,
             aiSummary, experience, avatar, resumeName, resumeUrl, resumeSize,
             citizenship, dob, gender, location, preferredCountry, education, mohreAttested
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 90, 'lead', ?, 'Candidate Portal', 'Standard (Verified)', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 90, 'lead', ?, 'Candidate Portal', 'Standard (Verified)', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
-          targetCandId, name || existing.name, existing.email, phone || existing.phone,
+          targetCandId, finalName || existing.name, existing.email, finalPhone || existing.phone, normPhone || null,
           nationality || existing.nationality || '', currentEmployer || '',
           finalRole, currentSalary || '', expectedSalary || '', noticePeriod || '',
           skillsStr, `Registered candidate (${existing.email}). CV: ${resumeName ? 'Uploaded' : 'Pending'}`,
-          experience || '', avatar || existing.avatar,
+          finalExperience || '', avatar || existing.avatar,
           resumeName || null, resumeUrl || null, resumeSize || null,
-          citizenship || null, dob || null, gender || null, location || null,
-          preferredCountry || null, finalEducation || null, finalMohre
+          citizenship || null, dob || null, gender || null, finalLocation || null,
+          finalPreferredCountry || null, finalEducation || null, finalMohre
         ]);
       }
-    } catch (syncErr) {
-      console.warn('Sync to candidates table notice:', syncErr.message);
+
+      if (existing.email) {
+        await db.run(
+          'UPDATE users SET avatar = COALESCE(?, avatar), name = COALESCE(?, name), phone = COALESCE(?, phone), normalizedPhone = COALESCE(?, normalizedPhone) WHERE LOWER(email) = LOWER(?)',
+          [avatar !== undefined ? avatar : null, finalName || null, finalPhone || null, normPhone || null, existing.email]
+        );
+      }
+
+      await db.run('COMMIT');
+    } catch (txErr) {
+      await db.run('ROLLBACK').catch(() => { });
+      throw txErr;
     }
 
-    // Also sync avatar & profile to users table and Supabase cloud
+    const updated = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [candidateId]);
+
+    // Sync to Supabase cloud (non-blocking)
     try {
-      if (existing.email) {
-        await db.run('UPDATE users SET avatar = COALESCE(?, avatar), name = COALESCE(?, name), phone = COALESCE(?, phone) WHERE LOWER(email) = LOWER(?)', [avatar !== undefined ? avatar : null, name || null, phone || null, existing.email]).catch(() => {});
+      if (updated?.email) {
         await syncUserToSupabase({
-          id: existing.userId || existing.id,
-          name: name || existing.name,
-          email: existing.email,
-          phone: phone || existing.phone,
-          avatar: avatar !== undefined ? avatar : existing.avatar,
+          id: updated.userId || updated.id,
+          name: updated.name,
+          email: updated.email,
+          phone: updated.phone,
+          avatar: updated.avatar,
           role: 'candidate'
         });
         await syncCandidateToSupabase({
-          id: targetCandId,
-          name: name || existing.name,
-          email: existing.email,
-          phone: phone || existing.phone,
-          nationality: nationality || existing.nationality || 'UAE',
-          currentEmployer: currentEmployer || existing.currentEmployer,
-          currentRole: finalRole || existing.currentRole,
-          score: existing.score || 90,
-          stage: existing.stage || 'lead',
-          skills: skillsStr,
-          experience: experience || existing.experience
+          id: updated.id,
+          name: updated.name,
+          email: updated.email,
+          phone: updated.phone,
+          nationality: updated.nationality || updated.preferredCountry || 'UAE',
+          currentEmployer: updated.currentEmployer,
+          currentRole: updated.currentRole,
+          score: updated.score || 90,
+          stage: updated.stage || 'lead',
+          skills: updated.skills,
+          experience: updated.experience
         });
       }
     } catch (sbSyncErr) {
       console.warn('[Profile Update] Supabase sync notice:', sbSyncErr.message);
     }
 
-    const updated = await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [targetCandId]);
+    const { passwordHash: _ph, passwordSalt: _ps, ...safeUpdated } = updated;
+    const profileCompleted = isCandidateProfileComplete(updated);
+
     res.json({
       success: true,
       data: {
-        ...updated,
-        skills: parseArray(updated.skills),
-        savedJobs: parseArray(updated.savedJobs)
+        ...safeUpdated,
+        qualification: safeUpdated.education || '',
+        title: safeUpdated.currentRole || '',
+        profileCompleted,
+        onboardingStep: Number(safeUpdated.onboardingStep || (profileCompleted ? 3 : 1)),
+        skills: parseArray(safeUpdated.skills),
+        savedJobs: parseArray(safeUpdated.savedJobs)
       }
     });
   } catch (error) {
@@ -2881,7 +3226,7 @@ const deleteApplicationHandler = async (req, res) => {
 
     // 2. Delete application from candidate_applications
     await db.run('DELETE FROM candidate_applications WHERE id = ?', [id]);
-    deleteApplicationFromSupabase(id).catch(() => {});
+    deleteApplicationFromSupabase(id).catch(() => { });
 
     // Also delete any matching records in email_job_applications so candidate can re-apply
     if (app && app.jobId && app.applicantEmail) {
@@ -3444,22 +3789,65 @@ app.delete('/api/candidate/documents/:id', async (req, res) => {
   }
 });
 
-// POST Change Candidate Password
-app.post('/api/candidate/change-password', async (req, res) => {
+// POST Change / Set Candidate Password (Authenticated Candidate Only)
+app.post('/api/candidate/change-password', authenticateCandidateSession, async (req, res) => {
   try {
-    const { email, newPassword } = req.body;
-    if (!newPassword || newPassword.length < 8) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 8 characters with numbers and letters' });
+    const { newPassword } = req.body || {};
+    const cleanEmail = req.candidateAuth.email;
+    const candidateId = req.candidateAuth.candidateId;
+    const userId = req.candidateAuth.userId;
+
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 8 characters long.'
+      });
     }
+    const hasUpper = /[A-Z]/.test(newPassword);
+    const hasLower = /[a-z]/.test(newPassword);
+    const hasDigit = /\d/.test(newPassword);
+    const hasSpecial = /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(newPassword);
+    if (!hasUpper || !hasLower || !hasDigit || !hasSpecial) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must include uppercase, lowercase, a number, and a special character.'
+      });
+    }
+
+    const { hash, salt } = hashPassword(newPassword);
     const db = await getDb();
-    if (email) {
-      try {
-        await db.run('UPDATE users SET password = ? WHERE LOWER(email) = LOWER(?)', [newPassword, email.trim()]);
-      } catch (err) {
-        // fallback
-      }
+
+    await db.run(
+      'UPDATE users SET passwordHash = ?, passwordSalt = ? WHERE id = ? OR LOWER(email) = LOWER(?)',
+      [hash, salt, userId, cleanEmail]
+    );
+    await db.run(
+      'UPDATE candidate_profiles SET passwordHash = ?, passwordSalt = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? OR LOWER(email) = LOWER(?)',
+      [hash, salt, candidateId, cleanEmail]
+    );
+
+    try {
+      const userRow = await db.get('SELECT * FROM users WHERE LOWER(email) = LOWER(?)', [cleanEmail]);
+      await syncUserToSupabase({
+        id: userRow?.id || userId,
+        name: userRow?.name || 'Candidate',
+        email: cleanEmail,
+        phone: userRow?.phone || '',
+        avatar: userRow?.avatar || '',
+        passwordHash: hash,
+        passwordSalt: salt,
+        authProvider: userRow?.authProvider || 'google',
+        emailVerified: 1,
+        role: 'candidate'
+      });
+    } catch (sbErr) {
+      console.warn('[Change Password] Supabase sync notice:', sbErr.message);
     }
-    res.json({ success: true, message: 'Password updated successfully' });
+
+    res.json({
+      success: true,
+      message: 'Password saved successfully! You can now sign in with your email and password as well.'
+    });
   } catch (error) {
     console.error('Failed to update password:', error);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -3868,8 +4256,8 @@ app.post('/api/jobs', requireEmployerOrAdmin, async (req, res) => {
       Array.isArray(benefits)
         ? benefits
         : (benefits
-            ? benefits.split(',').map(b => b.trim()).filter(Boolean)
-            : (isDomesticPost ? ['PF & Gratuity', 'Health Insurance'] : ['Tax-free salary', 'Visa Sponsorship']))
+          ? benefits.split(',').map(b => b.trim()).filter(Boolean)
+          : (isDomesticPost ? ['PF & Gratuity', 'Health Insurance'] : ['Tax-free salary', 'Visa Sponsorship']))
     );
 
     const todayDateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -4538,9 +4926,9 @@ app.get('/api/candidates', async (req, res) => {
       db.isSupabaseBacked
         ? Promise.resolve([])
         : Promise.race([
-            fetchSupabaseCandidates(),
-            new Promise(resolve => setTimeout(() => resolve([]), 10000))
-          ]).catch(() => []),
+          fetchSupabaseCandidates(),
+          new Promise(resolve => setTimeout(() => resolve([]), 10000))
+        ]).catch(() => []),
       db.all('SELECT id, email, avatar, phone, name, createdAt FROM users').catch(() => []),
       db.all('SELECT email FROM google_auth_accounts').catch(() => []),
       db.all('SELECT * FROM candidate_profiles').catch(() => []),
@@ -5206,7 +5594,7 @@ app.delete('/api/candidates/:id', async (req, res) => {
             if (!targetPhone && sbCand.phone) targetPhone = sbCand.phone.trim();
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // 2. Full cascade deletion across ALL tables:
@@ -5654,14 +6042,14 @@ app.put('/api/interviews/:id', async (req, res) => {
     let candidateUpdated = false;
     const isSelected = updatedResult === 'Selected' || updatedResult === 'Passed' || updatedStatus === 'Passed';
     if (isSelected && existing.candidateId) {
-      await db.run(`UPDATE candidates SET stage = 'selected' WHERE id = ?`, [existing.candidateId]).catch(() => {});
-      await db.run(`UPDATE candidate_profiles SET stage = 'selected' WHERE id = ? OR userId = ?`, [existing.candidateId, existing.candidateId]).catch(() => {});
-      await db.run(`UPDATE candidate_applications SET stage = 'Selected', status = 'Selected' WHERE candidateId = ?`, [existing.candidateId]).catch(() => {});
+      await db.run(`UPDATE candidates SET stage = 'selected' WHERE id = ?`, [existing.candidateId]).catch(() => { });
+      await db.run(`UPDATE candidate_profiles SET stage = 'selected' WHERE id = ? OR userId = ?`, [existing.candidateId, existing.candidateId]).catch(() => { });
+      await db.run(`UPDATE candidate_applications SET stage = 'Selected', status = 'Selected' WHERE candidateId = ?`, [existing.candidateId]).catch(() => { });
       candidateUpdated = true;
     } else if ((updatedResult === 'Rejected' || updatedStatus === 'Rejected') && existing.candidateId) {
-      await db.run(`UPDATE candidates SET stage = 'rejected' WHERE id = ?`, [existing.candidateId]).catch(() => {});
-      await db.run(`UPDATE candidate_profiles SET stage = 'rejected' WHERE id = ? OR userId = ?`, [existing.candidateId, existing.candidateId]).catch(() => {});
-      await db.run(`UPDATE candidate_applications SET stage = 'Rejected', status = 'Rejected' WHERE candidateId = ?`, [existing.candidateId]).catch(() => {});
+      await db.run(`UPDATE candidates SET stage = 'rejected' WHERE id = ?`, [existing.candidateId]).catch(() => { });
+      await db.run(`UPDATE candidate_profiles SET stage = 'rejected' WHERE id = ? OR userId = ?`, [existing.candidateId, existing.candidateId]).catch(() => { });
+      await db.run(`UPDATE candidate_applications SET stage = 'Rejected', status = 'Rejected' WHERE candidateId = ?`, [existing.candidateId]).catch(() => { });
     }
 
     const updated = await db.get('SELECT * FROM interviews WHERE id = ?', [id]);
@@ -5694,7 +6082,7 @@ app.post('/api/candidates/:id/issue-offer', async (req, res) => {
 
     const db = await getDb();
     const candidate = await db.get('SELECT * FROM candidates WHERE id = ?', [id]) ||
-                      await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [id]);
+      await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [id]);
 
     if (!candidate) {
       return res.status(404).json({ success: false, message: 'Candidate not found' });
@@ -5727,19 +6115,19 @@ app.post('/api/candidates/:id/issue-offer', async (req, res) => {
     await db.run(
       `UPDATE candidates SET stage = 'offer_released', offerDetails = ?, placementStatus = ? WHERE id = ?`,
       [offerDetailsJson, 'Offered', id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     // Update in candidate_profiles table
     await db.run(
       `UPDATE candidate_profiles SET stage = 'offer_released', offerDetails = ? WHERE id = ? OR userId = ?`,
       [offerDetailsJson, id, id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     // Update in candidate_applications table
     await db.run(
       `UPDATE candidate_applications SET stage = 'Offer Released', status = 'Offered', offerDetails = ? WHERE candidateId = ?`,
       [offerDetailsJson, id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     // Also sync to Supabase if client is available
     try {
@@ -5848,7 +6236,7 @@ app.post('/api/candidates/:id/respond-offer', async (req, res) => {
     const db = await getDb();
 
     const candidate = await db.get('SELECT * FROM candidates WHERE id = ?', [id]) ||
-                      await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [id]);
+      await db.get('SELECT * FROM candidate_profiles WHERE id = ?', [id]);
     if (!candidate) {
       return res.status(404).json({ success: false, message: 'Candidate not found' });
     }
@@ -5860,7 +6248,7 @@ app.post('/api/candidates/:id/respond-offer', async (req, res) => {
     let offerObj = {};
     try {
       offerObj = candidate.offerDetails ? JSON.parse(candidate.offerDetails) : {};
-    } catch (_) {}
+    } catch (_) { }
 
     offerObj.acceptanceStatus = isAccepted ? 'Accepted by Candidate' : 'Declined by Candidate';
     offerObj.respondedAt = new Date().toISOString();
@@ -5871,17 +6259,17 @@ app.post('/api/candidates/:id/respond-offer', async (req, res) => {
     await db.run(
       `UPDATE candidates SET stage = ?, offerDetails = ?, placementStatus = ? WHERE id = ?`,
       [newStage, updatedJson, newStatus, id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     await db.run(
       `UPDATE candidate_profiles SET stage = ?, offerDetails = ? WHERE id = ? OR userId = ?`,
       [newStage, updatedJson, id, id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     await db.run(
       `UPDATE candidate_applications SET stage = ?, status = ?, offerDetails = ? WHERE candidateId = ?`,
       [isAccepted ? 'Offer Accepted' : 'Offer Declined', newStatus, updatedJson, id]
-    ).catch(() => {});
+    ).catch(() => { });
 
     res.json({
       success: true,
@@ -6117,7 +6505,7 @@ app.post('/api/hr-operations/assign', async (req, res) => {
             updatedAt = ?
           WHERE id = ?`,
           [canonicalName, canonicalId, canonicalEmail, priority, instructions, now, now, currentLead.id]
-        ).catch(() => {});
+        ).catch(() => { });
 
         // Upsert into hr_task_assignments with correct canonical attributes
         const taskId = `TASK-${currentLead.id}`;
@@ -6270,7 +6658,7 @@ app.post('/api/hr-operations/assign', async (req, res) => {
                 currentApp.appliedDate || currentApp.createdAt || now,
                 now
               ]
-            ).catch(() => {});
+            ).catch(() => { });
 
             const taskId = `TASK-${enqId}`;
             await db.run(
@@ -6336,7 +6724,7 @@ app.post('/api/hr-operations/assign', async (req, res) => {
                 assignedBy,
                 now
               ]
-            ).catch(() => {});
+            ).catch(() => { });
 
             assignedTasks.push({
               id: taskId,
@@ -6471,7 +6859,7 @@ app.get(['/api/hr-operations/tasks', '/api/hr-ops/tasks'], async (req, res) => {
         db.run(
           'UPDATE hr_task_assignments SET taskStatus = ?, assignmentStatus = ?, isCompleted = 1, completedAt = ? WHERE id = ?',
           ['Completed', 'Completed', t.completedAt, t.id]
-        ).catch(() => {});
+        ).catch(() => { });
       }
     }
 
@@ -6640,7 +7028,7 @@ app.patch(['/api/hr-operations/tasks/:taskId', '/api/hr-ops/tasks/:taskId'], asy
           updatedAt = CURRENT_TIMESTAMP
          WHERE id = ? OR referenceNumber = ?`,
         [leadStatus, leadStatus, nextStatus, existing.enquiryId, existing.referenceNumber || existing.enquiryId]
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     const updatedTask = await db.get('SELECT * FROM hr_task_assignments WHERE id = ?', [existing.id]);
@@ -9420,7 +9808,7 @@ app.post('/api/translate', async (req, res) => {
                 return;
               }
             }
-          } catch {}
+          } catch { }
 
           // Individual fallback if batch endpoint unavailable
           await Promise.all(
@@ -9441,7 +9829,7 @@ app.post('/api/translate', async (req, res) => {
                     }
                   }
                 }
-              } catch {}
+              } catch { }
             })
           );
         })

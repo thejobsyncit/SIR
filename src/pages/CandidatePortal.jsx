@@ -14,7 +14,7 @@ import {
   Eye, Video, Phone, Mail, Globe, Award, Edit3, Camera, Check, Plus, Star,
   SlidersHorizontal, Paperclip, Lock, RefreshCw, ExternalLink, Filter, ArrowRight,
   ArrowLeft, CheckCheck, KeyRound, Key, FolderCheck, AlertTriangle, ShieldCheck,
-  RotateCcw
+  RotateCcw, GraduationCap, Compass, Plane, School, Languages
 
 } from 'lucide-react';
 
@@ -222,41 +222,55 @@ export const CandidatePortal = () => {
   const [resumeActionMsg, setResumeActionMsg] = useState('');
   const resumeInputRef = useRef(null);
 
-  // Profile Form state
+  // Profile Form state (populated from persisted user/DB state without hardcoded fake defaults)
   const [profileForm, setProfileForm] = useState({
     name: user?.name || '',
     email: user?.email || '',
     phone: user?.phone || '',
     dob: user?.dob || '',
     gender: user?.gender || '',
-    nationality: user?.nationality || 'Indian',
-    citizenship: user?.citizenship || 'India',
-    title: user?.title || user?.currentRole || 'Executive Candidate',
+    nationality: user?.nationality || '',
+    citizenship: user?.citizenship || '',
+    title: user?.title || user?.currentRole || '',
     currentEmployer: user?.currentEmployer || '',
-    location: user?.location || 'Dubai, UAE',
-    preferredCountry: user?.preferredCountry || 'UAE',
-    experience: user?.experience || '5-8 Years',
-    qualification: user?.qualification || user?.education || "Bachelor's Degree",
-    currentSalary: user?.currentSalary || 'AED 15,000 / Month',
-    expectedSalary: user?.expectedSalary || 'AED 20,000 / Month',
-    noticePeriod: user?.noticePeriod || '30 Days',
+    location: user?.location || '',
+    preferredCountry: user?.preferredCountry || '',
+    experience: user?.experience || '',
+    qualification: user?.qualification || user?.education || '',
+    college: user?.college || '',
+    graduationYear: user?.graduationYear || '',
+    employmentStatus: user?.employmentStatus || '',
+    currentSalary: user?.currentSalary || '',
+    expectedSalary: user?.expectedSalary || '',
+    noticePeriod: user?.noticePeriod || '',
     avatar: (user?.avatar && !user.avatar.includes('dicebear')) ? user.avatar : '',
-    resumeName: user?.resumeName || (typeof window !== 'undefined' ? localStorage.getItem('sir_active_resume_name') : null) || 'Executive_Candidate_CV.pdf',
+    resumeName: user?.resumeName || (typeof window !== 'undefined' ? localStorage.getItem('sir_active_resume_name') : null) || '',
     resumeUrl: user?.resumeUrl || (typeof window !== 'undefined' ? localStorage.getItem('sir_active_resume') : null) || '',
-    resumeSize: user?.resumeSize || '161 KB',
+    resumeSize: user?.resumeSize || '',
     mohreAttested: user?.mohreAttested || false,
-    skillsInput: Array.isArray(user?.skills) ? user.skills.join(', ') : (user?.skills || 'Project Management, Construction, Procurement, Budgeting, AutoCAD')
+    skillsInput: Array.isArray(user?.skills) ? user.skills.join(', ') : (user?.skills || '')
   });
 
   const [skillPillList, setSkillPillList] = useState(() => {
     if (user?.skills && Array.isArray(user.skills) && user.skills.length > 0) return user.skills;
-    return ['Project Management', 'Commercial PMO', 'Budget Control', 'Civil Construction', 'GCC Procurement'];
+    return [];
   });
   const [newSkillText, setNewSkillText] = useState('');
   const [profileSaveSuccess, setProfileSaveSuccess] = useState(false);
   const [profileFormError, setProfileFormError] = useState('');
   const profileAvatarInputRef = useRef(null);
   const sidebarAvatarInputRef = useRef(null);
+  const [servicesMenuOpen, setServicesMenuOpen] = useState(false);
+  const servicesMenuTimeoutRef = useRef(null);
+
+  const handleServicesMenuEnter = () => {
+    if (servicesMenuTimeoutRef.current) clearTimeout(servicesMenuTimeoutRef.current);
+    setServicesMenuOpen(true);
+  };
+  const handleServicesMenuLeave = () => {
+    if (servicesMenuTimeoutRef.current) clearTimeout(servicesMenuTimeoutRef.current);
+    servicesMenuTimeoutRef.current = setTimeout(() => setServicesMenuOpen(false), 200);
+  };
 
   // Load backend documents on mount
   useEffect(() => {
@@ -300,19 +314,44 @@ export const CandidatePortal = () => {
         })
         .catch(() => {});
 
-      // Load backend candidate profile to sync custom uploaded CV and latest details
-      fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user.email || '')}`)
+      // Load backend candidate profile to sync latest persisted details
+      fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user.email || '')}`, {
+        headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
+      })
         .then(r => r.json())
         .then(p => {
           if (p.success && p.data) {
             const prof = p.data;
+            setProfileForm(prev => ({
+              ...prev,
+              name: prof.name ?? prev.name,
+              email: prof.email ?? prev.email,
+              phone: prof.phone ?? prev.phone,
+              dob: prof.dob ?? prev.dob,
+              gender: prof.gender ?? prev.gender,
+              nationality: prof.nationality ?? prev.nationality,
+              citizenship: prof.citizenship ?? prev.citizenship,
+              title: prof.currentRole ?? prof.title ?? prev.title,
+              currentEmployer: prof.currentEmployer ?? prev.currentEmployer,
+              location: prof.location ?? prev.location,
+              preferredCountry: prof.preferredCountry ?? prev.preferredCountry,
+              experience: prof.experience ?? prev.experience,
+              qualification: prof.education ?? prof.qualification ?? prev.qualification,
+              college: prof.college ?? prev.college,
+              graduationYear: prof.graduationYear ?? prev.graduationYear,
+              employmentStatus: prof.employmentStatus ?? prev.employmentStatus,
+              currentSalary: prof.currentSalary ?? prev.currentSalary,
+              expectedSalary: prof.expectedSalary ?? prev.expectedSalary,
+              noticePeriod: prof.noticePeriod ?? prev.noticePeriod,
+              avatar: (prof.avatar && !String(prof.avatar).includes('dicebear')) ? prof.avatar : prev.avatar,
+              resumeName: prof.resumeName || prev.resumeName,
+              resumeUrl: (prof.resumeUrl && prof.resumeUrl.length > 100) ? prof.resumeUrl : prev.resumeUrl,
+              resumeSize: prof.resumeSize || prev.resumeSize
+            }));
+            if (Array.isArray(prof.skills) && prof.skills.length > 0) {
+              setSkillPillList(prof.skills);
+            }
             if (prof.resumeUrl && prof.resumeUrl.length > 100) {
-              setProfileForm(prev => ({
-                ...prev,
-                resumeName: prof.resumeName || prev.resumeName,
-                resumeUrl: prof.resumeUrl,
-                resumeSize: prof.resumeSize || prev.resumeSize
-              }));
               try {
                 sessionStorage.setItem('sir_active_resume', prof.resumeUrl);
                 if (prof.resumeName) {
@@ -519,14 +558,20 @@ export const CandidatePortal = () => {
     try {
       const updatedData = {
         name: profileForm.name.trim(),
-        email: profileForm.email.trim(),
         phone: profileForm.phone.trim(),
         title: profileForm.title.trim(),
+        currentRole: profileForm.title.trim(),
         currentEmployer: profileForm.currentEmployer.trim(),
         location: profileForm.location.trim(),
         preferredCountry: profileForm.preferredCountry.trim(),
+        nationality: profileForm.nationality.trim() || profileForm.preferredCountry.trim(),
+        citizenship: profileForm.citizenship.trim(),
         experience: profileForm.experience.trim(),
         qualification: profileForm.qualification.trim(),
+        education: profileForm.qualification.trim(),
+        college: (profileForm.college || '').trim(),
+        graduationYear: (profileForm.graduationYear || '').trim(),
+        employmentStatus: (profileForm.employmentStatus || '').trim(),
         currentSalary: profileForm.currentSalary.trim(),
         expectedSalary: profileForm.expectedSalary.trim(),
         noticePeriod: profileForm.noticePeriod.trim(),
@@ -537,18 +582,11 @@ export const CandidatePortal = () => {
         skills: skillPillList
       };
 
-      await updateUserProfile(updatedData);
-
-      // Also persist to backend API
-      await fetch('/api/candidate/profile', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          candidateId: user?.candidateId || 'REV-CAN',
-          email: user?.email,
-          ...updatedData
-        })
-      }).catch(() => {});
+      const saveRes = await updateUserProfile(updatedData);
+      if (!saveRes || !saveRes.success) {
+        setProfileFormError(saveRes?.message || 'Failed to save profile changes. Please try again.');
+        return;
+      }
 
       setProfileSaveSuccess(true);
       setTimeout(() => setProfileSaveSuccess(false), 3000);
@@ -608,15 +646,6 @@ export const CandidatePortal = () => {
 
         setProfileForm(prev => ({ ...prev, avatar: optimizedUrl }));
         updateUserProfile({ avatar: optimizedUrl });
-        fetch('/api/candidate/profile', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            candidateId: user?.candidateId || user?.email || 'REV-CAN',
-            email: user?.email,
-            avatar: optimizedUrl
-          })
-        }).catch(() => {});
       };
       img.onerror = () => {
         setProfileForm(prev => ({ ...prev, avatar: rawData }));
@@ -631,15 +660,6 @@ export const CandidatePortal = () => {
   const handleRemoveAvatar = () => {
     setProfileForm(prev => ({ ...prev, avatar: '' }));
     updateUserProfile({ avatar: '' });
-    fetch('/api/candidate/profile', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        candidateId: user?.candidateId || user?.email || 'REV-CAN',
-        email: user?.email,
-        avatar: ''
-      })
-    }).catch(() => {});
   };
 
   // Resume file upload with full Base64 persistence to backend
@@ -691,18 +711,6 @@ export const CandidatePortal = () => {
 
       // Synchronize directly to backend database so CRM receives the actual uploaded CV
       try {
-        await fetch('/api/candidate/profile', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            candidateId: user?.candidateId || user?.email || 'REV-CAN',
-            email: user?.email,
-            resumeName: file.name,
-            resumeSize: formattedSize,
-            resumeUrl: dataUrl
-          })
-        });
-
         await fetch('/api/candidate/documents', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -766,7 +774,9 @@ export const CandidatePortal = () => {
     if (!activeUrl || activeUrl.length < 100) {
       try {
         const cid = user?.candidateId || user?.email || 'REV-CAN';
-        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user?.email || '')}`);
+        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user?.email || '')}`, {
+          headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
+        });
         const data = await res.json();
         if (data?.success && data?.data?.resumeUrl) {
           activeUrl = data.data.resumeUrl;
@@ -803,7 +813,9 @@ export const CandidatePortal = () => {
     if (!activeUrl || activeUrl.length < 100) {
       try {
         const cid = user?.candidateId || user?.email || 'REV-CAN';
-        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user?.email || '')}`);
+        const res = await fetch(`/api/candidate/profile?candidateId=${encodeURIComponent(cid)}&email=${encodeURIComponent(user?.email || '')}`, {
+          headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
+        });
         const data = await res.json();
         if (data?.success && data?.data?.resumeUrl) {
           activeUrl = data.data.resumeUrl;
@@ -865,16 +877,6 @@ export const CandidatePortal = () => {
             resumeUrl: dataUrl,
             resumeUploaded: true
           });
-          await fetch('/api/candidate/profile', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              candidateId: cid,
-              email: user?.email,
-              resumeName: docFileToUpload.name,
-              resumeUrl: dataUrl
-            })
-          }).catch(() => {});
         }
 
         setDocuments(prev => [newDocObj, ...prev.filter(d => d.documentType !== selectedDocType)]);
@@ -914,16 +916,24 @@ export const CandidatePortal = () => {
       return;
     }
 
+    if (!user?.token) {
+      setPasswordMsg({ text: 'Your session has expired. Please sign in again.', type: 'error' });
+      return;
+    }
+
     setPasswordLoading(true);
     try {
       const res = await fetch('/api/candidate/change-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: user?.email, newPassword })
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        },
+        body: JSON.stringify({ newPassword })
       });
       const d = await res.json();
       if (d.success) {
-        setPasswordMsg({ text: '✓ Password updated successfully! Please use it for your next login.', type: 'success' });
+        setPasswordMsg({ text: '✓ Password saved! You can now sign in with both Google and Email & Password.', type: 'success' });
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
@@ -1058,7 +1068,7 @@ export const CandidatePortal = () => {
 
       {/* 1. TOP HEADER (Dark navy-blue with Revival International Logo) */}
       <header className="h-16 shrink-0 z-40 bg-white dark:bg-[#071526] border-b-2 border-slate-200 dark:border-navy-800 text-slate-800 dark:text-white shadow-xs transition-colors duration-200">
-        <div className="px-4 sm:px-6 h-16 flex items-center justify-between">
+        <div className="max-w-[1440px] w-full mx-auto px-3 sm:px-5 lg:px-4 xl:px-6 2xl:px-8 h-16 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-3 xl:gap-5">
           
           {/* Left: Mobile Menu Button & Brand Logo */}
           <div className="flex items-center gap-3">
@@ -1090,19 +1100,111 @@ export const CandidatePortal = () => {
             </div>
           </div>
 
-          {/* Right: Quick Vacancies, Notifications & Profile Dropdown */}
-          <div className="flex items-center gap-2.5 sm:gap-4">
-            
-            {/* Browse Jobs Shortcut */}
-            <button
-              onClick={() => navigateTo('jobs')}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-800 hover:text-slate-950 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:hover:text-white dark:bg-navy-900 dark:hover:bg-navy-800 dark:border-navy-700/80 transition shadow-xs cursor-pointer"
+          {/* Center: Main Website Navigation Links */}
+          <nav className="hidden nav:flex items-center space-x-0.5 xl:space-x-1 2xl:space-x-1.5 min-w-0">
+            <a
+              href="/"
+              onClick={(e) => { e.preventDefault(); navigateTo('home'); }}
+              className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition whitespace-nowrap cursor-pointer"
             >
-              <Briefcase className="w-3.5 h-3.5 text-gold-400" />
-              <span>Browse Vacancies</span>
-            </button>
+              Home
+            </a>
+            <a
+              href="#jobs"
+              onClick={(e) => { e.preventDefault(); navigateTo('jobs'); }}
+              className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition whitespace-nowrap cursor-pointer"
+            >
+              Jobs
+            </a>
+            <div
+              className="relative"
+              onMouseEnter={handleServicesMenuEnter}
+              onMouseLeave={handleServicesMenuLeave}
+            >
+              <a
+                href="#services"
+                onClick={(e) => { e.preventDefault(); setServicesMenuOpen(prev => !prev); }}
+                className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition flex items-center space-x-1 whitespace-nowrap cursor-pointer"
+              >
+                <span>Services</span>
+                <ChevronDown className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 transition-transform duration-200 ${servicesMenuOpen ? 'rotate-180 text-gold-500' : ''}`} />
+              </a>
 
-            
+              {servicesMenuOpen && (
+                <div
+                  onMouseEnter={handleServicesMenuEnter}
+                  onMouseLeave={handleServicesMenuLeave}
+                  className="absolute top-full pt-2 z-50 left-1/2 -translate-x-1/2 w-[500px] max-w-[95vw]"
+                >
+                  <div className="relative bg-white dark:bg-[#0a1628] rounded-2xl p-3 shadow-2xl border border-slate-200 dark:border-navy-700 overflow-hidden">
+                    <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-gold-500/20 via-gold-500 to-gold-500/20" />
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { id: 'intl-consult', title: 'International Consulting', tagline: 'Global Destination & Strategic Planning', icon: Globe, tab: 'international-consulting' },
+                        { id: 'college-adm', title: 'College Admission Assistance', tagline: 'UG & PG Institutional Placements', icon: GraduationCap, tab: 'education-college-adm' },
+                        { id: 'school-career', title: 'School Student Career Guidance', tagline: 'Aptitude Evaluation & Stream Selection', icon: Compass, tab: 'education-school-career' },
+                        { id: 'intl-adm', title: 'International Admissions', tagline: 'University Applications & Visa Filing', icon: Plane, tab: 'education-intl-adm' },
+                        { id: 'school-academy', title: 'Academy for School Students', tagline: 'Enrichment, Study Skills & Speaking', icon: School, tab: 'education-school-academy' },
+                        { id: 'exec-seminars-lang', title: 'Executive Seminars & Language Prep', tagline: 'OET, OGI, IELTS & Executive Seminars', icon: Languages, tab: 'education-exec-seminars-lang' }
+                      ].map(srv => {
+                        const SrvIcon = srv.icon;
+                        return (
+                          <button
+                            key={srv.id}
+                            type="button"
+                            onClick={() => { navigateTo(srv.tab); setServicesMenuOpen(false); }}
+                            className="p-2 rounded-xl border border-slate-200/80 dark:border-navy-800 hover:border-gold-500/50 bg-slate-50 dark:bg-navy-900 hover:bg-gold-500/10 dark:hover:bg-navy-800 transition flex items-center gap-2 cursor-pointer text-left"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-gold-500/15 border border-gold-500/25 text-gold-600 dark:text-gold-400 flex items-center justify-center shrink-0">
+                              <SrvIcon className="w-3.5 h-3.5" />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <span className="text-[11px] font-bold text-navy-950 dark:text-slate-100 block leading-tight truncate">{srv.title}</span>
+                              <p className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{srv.tagline}</p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="pt-2 mt-2 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between text-xs px-1">
+                      <button
+                        type="button"
+                        onClick={() => { navigateTo('services'); setServicesMenuOpen(false); }}
+                        className="text-[11px] font-bold text-gold-700 dark:text-gold-400 hover:text-gold-600 flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Explore All 6 Services</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <a
+              href="#visa-verification"
+              onClick={(e) => { e.preventDefault(); navigateTo('visa-verification'); }}
+              className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition whitespace-nowrap cursor-pointer"
+            >
+              Visa &amp; Verification
+            </a>
+            <a
+              href="#about"
+              onClick={(e) => { e.preventDefault(); navigateTo('about'); }}
+              className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition whitespace-nowrap cursor-pointer"
+            >
+              About Us
+            </a>
+            <a
+              href="#contact"
+              onClick={(e) => { e.preventDefault(); navigateTo('contact'); }}
+              className="px-2.5 py-1.5 rounded-xl text-[13px] font-semibold text-[#0B1B33] dark:text-slate-100 hover:text-gold-600 dark:hover:text-gold-400 hover:bg-slate-100 dark:hover:bg-navy-800 transition whitespace-nowrap cursor-pointer"
+            >
+              Contact Us
+            </a>
+          </nav>
+
+          {/* Right: Notifications & Profile Dropdown */}
+          <div className="flex items-center gap-2.5 sm:gap-4">
             {/* Theme Mode Toggle (Light / Dark) */}
             <button
               type="button"
@@ -1154,79 +1256,29 @@ export const CandidatePortal = () => {
               )}
             </div>
 
-            {/* Candidate Profile Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => { setProfileDropdownOpen(!profileDropdownOpen); setNotificationsOpen(false); }}
-                className="flex items-center gap-2.5 p-1 sm:px-2.5 sm:py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:bg-navy-900/90 dark:hover:bg-navy-800 dark:border-navy-700/80 text-left transition shadow-xs cursor-pointer"
-              >
-                <CandidateAvatar
-                  name={profileForm.name || user?.name}
-                  avatar={profileForm.avatar}
-                  size="sm"
-                  title={`${profileForm.name || user?.name || 'Candidate'}'s Profile`}
-                />
-                <div className="hidden sm:block text-left">
-                  <div className="text-xs font-bold text-slate-950 dark:text-white flex items-center gap-1 leading-tight">
-                    <span className="max-w-[120px] truncate">{user.name || 'Executive Candidate'}</span>
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                  </div>
-                  <span className="text-[10px] text-amber-700 dark:text-gold-400 font-bold block leading-none mt-0.5">
-                    {profileCompletionScore}% Completed
-                  </span>
+            {/* Candidate Profile Badge (Direct My Profile shortcut, no dropdown) */}
+            <button
+              type="button"
+              onClick={() => { setActiveTab('profile'); setNotificationsOpen(false); }}
+              className="flex items-center gap-2.5 p-1 sm:px-2.5 sm:py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:bg-navy-900/90 dark:hover:bg-navy-800 dark:border-navy-700/80 text-left transition shadow-xs cursor-pointer"
+              title="Open My Profile"
+            >
+              <CandidateAvatar
+                name={profileForm.name || user?.name}
+                avatar={profileForm.avatar}
+                size="sm"
+                title={`${profileForm.name || user?.name || 'Candidate'}'s Profile`}
+              />
+              <div className="hidden sm:block text-left">
+                <div className="text-xs font-bold text-slate-950 dark:text-white flex items-center gap-1 leading-tight">
+                  <span className="max-w-[120px] truncate">{user.name || 'Executive Candidate'}</span>
+                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
                 </div>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-
-              {/* Dropdown Menu */}
-              {profileDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-2xl shadow-2xl p-2 text-slate-800 dark:text-white z-50 animate-fade-in text-left">
-                  <div className="p-3 border-b border-slate-100 dark:border-navy-800">
-                    <p className="text-xs font-bold text-navy-950 dark:text-white truncate">{user.name || 'Executive Candidate'}</p>
-                    <p className="text-[11px] text-slate-500 truncate">{user.email || 'candidate@revival.international'}</p>
-                  </div>
-                  <div className="py-1 text-xs">
-                    <button
-                      onClick={() => { setActiveTab('profile'); setProfileDropdownOpen(false); }}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-navy-800 rounded-lg flex items-center gap-2 transition"
-                    >
-                      <User className="w-3.5 h-3.5 text-gold-500" />
-                      <span>My Profile</span>
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('resume'); setProfileDropdownOpen(false); }}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-navy-800 rounded-lg flex items-center gap-2 transition"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-gold-500" />
-                      <span>CV / Resume</span>
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('applications'); setProfileDropdownOpen(false); }}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-navy-800 rounded-lg flex items-center gap-2 transition"
-                    >
-                      <Send className="w-3.5 h-3.5 text-gold-500" />
-                      <span>My Applications</span>
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('settings'); setProfileDropdownOpen(false); }}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-navy-800 rounded-lg flex items-center gap-2 transition"
-                    >
-                      <Settings className="w-3.5 h-3.5 text-gold-500" />
-                      <span>Account Settings</span>
-                    </button>
-                  </div>
-                  <div className="pt-1 border-t border-slate-100 dark:border-navy-800">
-                    <button
-                      onClick={() => { setShowSignOutModal(true); setProfileDropdownOpen(false); }}
-                      className="w-full px-3 py-2 text-left text-rose-500 hover:bg-rose-500/10 rounded-lg flex items-center gap-2 transition text-xs font-bold"
-                    >
-                      <LogOut className="w-3.5 h-3.5 text-rose-500" />
-                      <span>Sign Out</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+                <span className="text-[10px] text-amber-700 dark:text-gold-400 font-bold block leading-none mt-0.5">
+                  {profileCompletionScore}% Completed
+                </span>
+              </div>
+            </button>
 
           </div>
 
@@ -3359,6 +3411,12 @@ export const CandidatePortal = () => {
                     {passwordMsg.type === 'success' ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
                     <span>{passwordMsg.text}</span>
                   </div>
+                )}
+
+                {user?.authProvider === 'google' && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Registered with Google? Set a password below to also enable Email &amp; Password sign-in.
+                  </p>
                 )}
 
                 <form onSubmit={handleChangePassword} className="space-y-3 text-xs">

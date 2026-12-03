@@ -2356,6 +2356,12 @@ const initDb = async (db) => {
       resumeName TEXT,
       resumeUrl TEXT,
       profileCompletion INTEGER DEFAULT 60,
+      profileCompleted INTEGER DEFAULT 0,
+      onboardingStep INTEGER DEFAULT 1,
+      onboardingCompletedAt DATETIME,
+      college TEXT,
+      graduationYear TEXT,
+      employmentStatus TEXT,
       stage TEXT DEFAULT 'lead',
       score INTEGER DEFAULT 88,
       savedJobs TEXT,
@@ -2973,7 +2979,13 @@ const initDb = async (db) => {
     { name: 'noticePeriod', type: 'TEXT' },
     { name: 'passwordHash', type: 'TEXT' },
     { name: 'passwordSalt', type: 'TEXT' },
-    { name: 'normalizedPhone', type: 'TEXT' }
+    { name: 'normalizedPhone', type: 'TEXT' },
+    { name: 'profileCompleted', type: 'INTEGER DEFAULT 0' },
+    { name: 'onboardingStep', type: 'INTEGER DEFAULT 1' },
+    { name: 'onboardingCompletedAt', type: 'DATETIME' },
+    { name: 'college', type: 'TEXT' },
+    { name: 'graduationYear', type: 'TEXT' },
+    { name: 'employmentStatus', type: 'TEXT' }
   ]);
 
   // Safe migration: Ensure users table has password hashing and normalized phone fields

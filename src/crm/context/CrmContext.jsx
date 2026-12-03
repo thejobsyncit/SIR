@@ -556,42 +556,67 @@ export const CrmProvider = ({ children }) => {
     }
   };
 
+  const candidatesInFlightRef = useRef(null);
+  const lastCandidatesFetchRef = useRef(0);
+  const applicationsInFlightRef = useRef(null);
+  const lastApplicationsFetchRef = useRef(0);
+
   const fetchCandidates = useCallback(async (forceLoading = false) => {
-    try {
-      // Only show full loading spinner if candidates are completely empty or explicitly requested
-      if (forceLoading || !candidatesRef.current || candidatesRef.current.length === 0) {
-        setLoadingCandidates(true);
-      }
-      const res = await fetch('/api/candidates');
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.success && Array.isArray(data.data)) {
-          const finalCandidates = data.data.filter(c => {
-            if (!c || isDummyCandidate(c)) return false;
-            return true;
-          });
-          // Always sort candidates descending by newest registration timestamp (#1 latest)
-          finalCandidates.sort((a, b) => {
-            const timeA = new Date(a.createdAt || a.registeredAt || a.updatedAt || 0).getTime();
-            const timeB = new Date(b.createdAt || b.registeredAt || b.updatedAt || 0).getTime();
-            return timeB - timeA;
-          });
-          setCandidates(finalCandidates);
-          safeStorageSetItem('crm_candidates', finalCandidates);
-          setLoadingCandidates(false);
-          return finalCandidates;
-        }
-      }
-      setLoadingCandidates(false);
-    } catch (err) {
-      console.warn('Network notice fetching server candidates:', err.message);
-      setLoadingCandidates(false);
+    if (candidatesInFlightRef.current) {
+      return candidatesInFlightRef.current;
     }
+    if (!forceLoading && Date.now() - lastCandidatesFetchRef.current < 5000 && candidatesRef.current?.length > 0) {
+      return candidatesRef.current;
+    }
+    const promise = (async () => {
+      try {
+        // Only show full loading spinner if candidates are completely empty or explicitly requested
+        if (forceLoading || !candidatesRef.current || candidatesRef.current.length === 0) {
+          setLoadingCandidates(true);
+        }
+        const res = await fetch('/api/candidates');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success && Array.isArray(data.data)) {
+            const finalCandidates = data.data.filter(c => {
+              if (!c || isDummyCandidate(c)) return false;
+              return true;
+            });
+            // Always sort candidates descending by newest registration timestamp (#1 latest)
+            finalCandidates.sort((a, b) => {
+              const timeA = new Date(a.createdAt || a.registeredAt || a.updatedAt || 0).getTime();
+              const timeB = new Date(b.createdAt || b.registeredAt || b.updatedAt || 0).getTime();
+              return timeB - timeA;
+            });
+            setCandidates(finalCandidates);
+            safeStorageSetItem('crm_candidates', finalCandidates);
+            lastCandidatesFetchRef.current = Date.now();
+            setLoadingCandidates(false);
+            return finalCandidates;
+          }
+        }
+        setLoadingCandidates(false);
+      } catch (err) {
+        console.warn('Network notice fetching server candidates:', err.message);
+        setLoadingCandidates(false);
+      } finally {
+        candidatesInFlightRef.current = null;
+      }
+    })();
+    candidatesInFlightRef.current = promise;
+    return promise;
   }, []);
 
   const fetchApplications = useCallback(async () => {
-    try {
-      setLoadingApplications(true);
+    if (applicationsInFlightRef.current) {
+      return applicationsInFlightRef.current;
+    }
+    if (Date.now() - lastApplicationsFetchRef.current < 5000) {
+      return;
+    }
+    const promise = (async () => {
+      try {
+        setLoadingApplications(true);
 
       const deletedAppSet = new Set();
       try {
@@ -676,11 +701,16 @@ export const CrmProvider = ({ children }) => {
           }
         } catch { }
       }
+      lastApplicationsFetchRef.current = Date.now();
     } catch (err) {
       console.error('Failed to fetch applications from backend:', err);
     } finally {
       setLoadingApplications(false);
+      applicationsInFlightRef.current = null;
     }
+    })();
+    applicationsInFlightRef.current = promise;
+    return promise;
   }, []);
 
   const updateApplicationStatus = async (appId, newStatus, stage, notes) => {
@@ -860,7 +890,7 @@ export const CrmProvider = ({ children }) => {
     window.addEventListener('candidate-registered', fetchCandidates);
     window.addEventListener('candidate-profile-updated', fetchCandidates);
     window.addEventListener('candidate-deleted', fetchCandidates);
-    let lastFocusSyncAt = 0;
+    let lastFocusSyncAt = Date.now();
     const triggerCoalescedSync = () => {
       const now = Date.now();
       if (now - lastFocusSyncAt < 15000) return;
