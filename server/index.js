@@ -3171,8 +3171,8 @@ app.post('/api/candidate/applications', async (req, res) => {
     }).catch(mailErr => console.warn('[Application Email Async Notice]:', mailErr.message));
 
     const created = await db.get('SELECT * FROM candidate_applications WHERE id = ?', [appId]);
-    if (created) {
-      syncApplicationToSupabase(created).catch(sbErr => console.warn('[Supabase Sync App Notice]:', sbErr.message));
+    if (created && !db.isSupabaseBacked) {
+      await syncApplicationToSupabase(created).catch(sbErr => console.warn('[Supabase Sync App Notice]:', sbErr.message));
     }
     res.json({ success: true, message: 'Application submitted successfully with attached CV', data: created });
   } catch (error) {

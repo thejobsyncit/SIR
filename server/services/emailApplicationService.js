@@ -461,7 +461,7 @@ export const sendCandidateWelcomeEmail = async (params = {}) => {
 
   const transporter = getTransporter();
   const fromEmail = transporter.user || 'enquiry@therevivalinternational.com';
-  const adminGmail = 'thejobsyncit@gmail.com';
+  const adminGmail = 'revivalinternational5@gmail.com';
   const officialDesk = 'enquiry@therevivalinternational.com';
 
   const displayName = (name || candidateName || fullName || '').trim() || recipientEmail.split('@')[0];
@@ -733,7 +733,7 @@ export const sendCandidateApplicationConfirmationEmail = async ({
 } = {}) => {
   const transporter = getTransporter();
   const fromEmail = transporter.user || 'enquiry@therevivalinternational.com';
-  const adminGmail = 'thejobsyncit@gmail.com';
+  const adminGmail = 'revivalinternational5@gmail.com';
   const officialDesk = 'enquiry@therevivalinternational.com';
 
   const recipientEmail = (applicantEmail || '').trim().toLowerCase();
@@ -879,7 +879,7 @@ export const sendServiceEnquiryConfirmationEmail = async ({
 } = {}) => {
   const transporter = getTransporter();
   const fromEmail = transporter.user || 'enquiry@therevivalinternational.com';
-  const adminGmail = 'thejobsyncit@gmail.com';
+  const adminGmail = 'revivalinternational5@gmail.com';
   const officialDesk = 'enquiry@therevivalinternational.com';
 
   const recipientEmail = (email || '').trim().toLowerCase();

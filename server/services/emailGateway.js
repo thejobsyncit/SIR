@@ -30,17 +30,18 @@ export const getPrimaryTransporter = () => {
 
   if (!pass) return null;
 
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   _primaryTransporter = nodemailer.createTransport({
-    pool: true,
+    pool: !isServerless,
     host,
     port,
     secure: port === 465,
     auth: { user, pass },
-    maxConnections: 1, // Zoho strictly prefers 1 concurrent connection
-    maxMessages: 100, // Re-use connection for up to 100 messages before refreshing
-    rateDelta: 2000,
-    rateLimit: 1, // Max 1 message per 2 seconds built-in
-    tls: { rejectUnauthorized: false }
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    ...(isServerless ? {} : { maxConnections: 1, maxMessages: 100, rateDelta: 2000, rateLimit: 1 }),
+    tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' }
   });
 
   return _primaryTransporter;
@@ -114,7 +115,7 @@ export const safeSendMail = async (options = {}) => {
   const toList = sanitizeRecipients(options.to, senderEmail);
   if (toList.length === 0) {
     // If 'to' was only the sender itself (e.g. an admin alert), send to admin gmail instead
-    toList.push('thejobsyncit@gmail.com');
+    toList.push('revivalinternational5@gmail.com');
   }
 
   // 2. Sanitize 'bcc' recipients
@@ -148,7 +149,7 @@ export const safeSendMail = async (options = {}) => {
   // 4. Rate-limited execution
   await throttleDispatch();
 
-  // 5. Try Primary Transporter (Pooled Zoho)
+  // 5. Try Primary Transporter (Zoho) with transient socket retry
   const primary = getPrimaryTransporter();
   if (primary) {
     try {
@@ -160,6 +161,23 @@ export const safeSendMail = async (options = {}) => {
       };
     } catch (primaryErr) {
       console.warn('[Mail Gateway] Primary dispatch notice:', primaryErr.message);
+
+      if (/socket disconnected|ECONNRESET|ETIMEDOUT|EPIPE/i.test(primaryErr.message || '')) {
+        _primaryTransporter = null;
+        try {
+          const freshPrimary = getPrimaryTransporter();
+          if (freshPrimary) {
+            const retryResult = await freshPrimary.sendMail(finalMailOptions);
+            return {
+              success: true,
+              messageId: retryResult.messageId || messageId,
+              provider: 'zoho-retry'
+            };
+          }
+        } catch (retryErr) {
+          console.warn('[Mail Gateway] Primary retry failed:', retryErr.message);
+        }
+      }
 
       if (primaryErr.message && primaryErr.message.includes('UnblockMe')) {
         console.error('[CRITICAL ZOHO BLOCK]: Zoho outgoing SMTP is locked due to unusual sending activity. The admin MUST unblock at https://mail.zoho.in/UnblockMe');
