@@ -61,7 +61,7 @@ export const Navbar = () => {
   const navItems = [
     { id: 'home', label: t('nav.home') },
     { id: 'jobs', label: t('nav.jobs') },
-    { id: 'services', label: t('nav.services'), hasMega: 'services' },
+    { id: 'services', label: t('nav.services') },
     { id: 'visa-verification', label: 'Visa & Verification' },
     { id: 'about', label: t('nav.about') },
     { id: 'contact', label: t('nav.contact') }
@@ -134,7 +134,7 @@ export const Navbar = () => {
                 </a>
 
                 {/* Mega Menu Dropdown - Original High-Contrast Design */}
-                {megaMenuType === item.hasMega && (
+                {item.hasMega && megaMenuType === item.hasMega && (
                   <div
                     onMouseEnter={() => handleMenuEnter(item.hasMega)}
                     onMouseLeave={() => handleMenuLeave()}

@@ -310,17 +310,33 @@ const [user, setUser] = useState(() => {
 const [profileLoading, setProfileLoading] = useState(false);
 const [profileResolved, setProfileResolved] = useState(() => !(user && user.role === 'candidate'));
 const [profileError, setProfileError] = useState('');
-// Onboarding wizard is shown only right after a fresh registration.
-// Returning (already registered) users who sign in go straight to Home.
-const [onboardingRequired, setOnboardingRequiredState] = useState(() => {
-  try { return sessionStorage.getItem('sir_onboarding_required') === '1'; } catch { return false; }
-});
+// Onboarding wizard is shown only when an incomplete candidate attempts to apply for a job or submit an enquiry.
+const [onboardingRequired, setOnboardingRequiredState] = useState(false);
+const [pendingProfileAction, setPendingProfileAction] = useState(null);
 const setOnboardingRequired = (val) => {
   setOnboardingRequiredState(Boolean(val));
   try {
-    if (val) sessionStorage.setItem('sir_onboarding_required', '1');
-    else sessionStorage.removeItem('sir_onboarding_required');
+    sessionStorage.removeItem('sir_onboarding_required');
   } catch { }
+};
+const requireProfileCompletion = (action = null) => {
+  setPendingProfileAction(action || null);
+  setOnboardingRequired(true);
+};
+const dismissProfileCompletion = () => {
+  setOnboardingRequired(false);
+  setPendingProfileAction(null);
+};
+const completeProfileAndContinue = () => {
+  const action = pendingProfileAction;
+  setOnboardingRequired(false);
+  setPendingProfileAction(null);
+  if (action?.type === 'job-apply' && action?.job && typeof action?.onComplete !== 'function') {
+    setPendingJobToApply(action.job);
+  }
+  if (typeof action?.onComplete === 'function') {
+    setTimeout(() => action.onComplete(action.job), 0);
+  }
 };
 const profileFetchInFlightRef = useRef(null);
 const lastProfileResolvedKeyRef = useRef('');
@@ -731,10 +747,9 @@ const loginWithGoogle = async (googleUser) => {
     } catch { }
   }
 
-  // Google sign-in of a registered user goes straight to Home; only a fresh Google sign-up starts onboarding
-  const needsOnboarding = mode === 'register' && !candidateUser.profileCompleted;
-  setOnboardingRequired(needsOnboarding);
-  const nextTab = needsOnboarding ? 'profile-setup' : 'home';
+  // 3-step onboarding wizard disabled: always route directly to Home
+  setOnboardingRequired(false);
+  const nextTab = 'home';
   setActiveTab(nextTab);
   if (typeof window !== 'undefined') {
     window.location.hash = nextTab;
@@ -848,8 +863,8 @@ const registerCandidate = async (data) => {
     setProfileResolved(true);
     setProfileError('');
     if (candidateUser?.candidateId) lastProfileResolvedKeyRef.current = `${candidateUser.candidateId}:${candidateUser.token || ''}`;
-    setOnboardingRequired(!candidateUser?.profileCompleted);
-    const nextTab = candidateUser?.profileCompleted ? 'home' : 'profile-setup';
+    setOnboardingRequired(false);
+    const nextTab = 'home';
     setActiveTab(nextTab);
     if (typeof window !== 'undefined') {
       window.location.hash = nextTab;
@@ -944,6 +959,17 @@ const fetchCandidateProfile = useCallback(async ({ force = false } = {}) => {
       }
 
       const data = await res.json().catch(() => null);
+      if (res.status === 404 || data?.code === 'PROFILE_NOT_FOUND') {
+        // Stale or deleted candidate session: clear it cleanly instead of blocking the app
+        saveUserSession(null);
+        try {
+          sessionStorage.removeItem('sir_user_session');
+          localStorage.removeItem('sir_user_session');
+        } catch { }
+        setProfileError('');
+        setProfileResolved(true);
+        return null;
+      }
       if (!res.ok || !data?.success || !data?.data) {
         setProfileError(data?.message || 'Unable to load your profile from the server. Please retry.');
         setProfileResolved(true);
@@ -1134,6 +1160,7 @@ const loginEmployer = (companyEmail, accountId, password) => {
 
 const logout = () => {
   setOnboardingRequired(false);
+  setPendingProfileAction(null);
   saveUserSession(null);
   setSavedJobs([]);
   setApplications([]);
@@ -1823,6 +1850,10 @@ return (
       profileError,
       onboardingRequired,
       setOnboardingRequired,
+      pendingProfileAction,
+      requireProfileCompletion,
+      dismissProfileCompletion,
+      completeProfileAndContinue,
       fetchCandidateProfile,
       updateUserProfile,
       loginCandidate,

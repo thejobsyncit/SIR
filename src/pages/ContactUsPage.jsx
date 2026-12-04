@@ -11,7 +11,7 @@ import { trackEnquiryStart, trackEnquiryValidationFailure, trackEnquiryConversio
 import { getAttributionData } from '../utils/attribution';
 
 export const ContactUsPage = () => {
-  const { selectedServiceId, setSelectedServiceId, navigateTo } = useApp();
+  const { selectedServiceId, setSelectedServiceId, navigateTo, user, requireProfileCompletion } = useApp();
   const [submitted, setSubmitted] = useState(false);
   const [submittedRef, setSubmittedRef] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -116,52 +116,9 @@ export const ContactUsPage = () => {
 
   const [lastSubmittedKey, setLastSubmittedKey] = useState('');
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-
-    setSubmitError(null);
-    const errors = validate();
-    if (Object.keys(errors).length > 0) {
-      setFormErrors(errors);
-      trackEnquiryValidationFailure('contact_page', activeService?.id || 'general', Object.keys(errors));
-      return;
-    }
-
-    const fullName = `${formData.firstName.trim()} ${formData.lastName.trim()}`.trim();
-    const submissionKey = `${formData.email.trim().toLowerCase()}::${formData.purpose}::${formData.message.trim()}`;
-    if (submissionKey === lastSubmittedKey) {
-      setSubmitError('This exact enquiry was already submitted. Please modify your message if you need to send a new request.');
-      return;
-    }
-
-    setFormErrors({});
+  const submitContactEnquiry = async (payload, submissionKey) => {
     setIsSubmitting(true);
-
-    const attribution = getAttributionData();
-
-    const payload = {
-      name: fullName,
-      email: formData.email.trim(),
-      phone: phone.trim(),
-      serviceId: activeService ? activeService.id : 'contact_us',
-      serviceTitle: activeService ? activeService.title : formData.purpose,
-      preferredContactMethod: 'Mobile / Email',
-      company: formData.company.trim(),
-      message: `[Reason for Contact: ${formData.purpose}]\n\n${formData.message.trim() || 'Requested consultation / callback.'}`,
-      customFields: {
-        source: 'Contact Us Page',
-        firstName: formData.firstName.trim(),
-        lastName: formData.lastName.trim(),
-        company: formData.company.trim(),
-        reasonForContact: formData.purpose
-      },
-      utmSource: attribution.utmSource,
-      utmMedium: attribution.utmMedium,
-      utmCampaign: attribution.utmCampaign,
-      referrer: attribution.referrer
-    };
-
+    setSubmitError(null);
     try {
       const res = await fetch('/api/leads', {
         method: 'POST',
@@ -209,6 +166,62 @@ export const ContactUsPage = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+
+    setSubmitError(null);
+    const errors = validate();
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      trackEnquiryValidationFailure('contact_page', activeService?.id || 'general', Object.keys(errors));
+      return;
+    }
+
+    const fullName = `${formData.firstName.trim()} ${formData.lastName.trim()}`.trim();
+    const submissionKey = `${formData.email.trim().toLowerCase()}::${formData.purpose}::${formData.message.trim()}`;
+    if (submissionKey === lastSubmittedKey) {
+      setSubmitError('This exact enquiry was already submitted. Please modify your message if you need to send a new request.');
+      return;
+    }
+
+    setFormErrors({});
+
+    const attribution = getAttributionData();
+
+    const payload = {
+      name: fullName,
+      email: formData.email.trim(),
+      phone: phone.trim(),
+      serviceId: activeService ? activeService.id : 'contact_us',
+      serviceTitle: activeService ? activeService.title : formData.purpose,
+      preferredContactMethod: 'Mobile / Email',
+      company: formData.company.trim(),
+      message: `[Reason for Contact: ${formData.purpose}]\n\n${formData.message.trim() || 'Requested consultation / callback.'}`,
+      customFields: {
+        source: 'Contact Us Page',
+        firstName: formData.firstName.trim(),
+        lastName: formData.lastName.trim(),
+        company: formData.company.trim(),
+        reasonForContact: formData.purpose
+      },
+      utmSource: attribution.utmSource,
+      utmMedium: attribution.utmMedium,
+      utmCampaign: attribution.utmCampaign,
+      referrer: attribution.referrer
+    };
+
+    if (user && user.role === 'candidate' && !user.profileCompleted && requireProfileCompletion) {
+      requireProfileCompletion({
+        type: 'enquiry',
+        onComplete: () => submitContactEnquiry(payload, submissionKey)
+      });
+      return;
+    }
+
+    await submitContactEnquiry(payload, submissionKey);
   };
 
   return (

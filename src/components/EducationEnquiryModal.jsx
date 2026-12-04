@@ -233,6 +233,49 @@ export const EducationEnquiryModal = ({
     return errors;
   };
 
+  const submitEducationEnquiry = async (payload, applicantName, courseName, streamName) => {
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const { ok, data: result } = await submitLeadWithFallback(payload);
+
+      if (!ok || !result?.success) {
+        throw new Error(result?.message || 'Server was unable to record your inquiry. Please try again.');
+      }
+
+      const generatedRef = result.data?.referenceNumber || result.referenceNumber || result.data?.id || `REV-CAR-${Date.now().toString().slice(-6)}`;
+
+      setSubmittedLead({
+        id: generatedRef,
+        name: applicantName,
+        serviceTitle: isCareerGuidance ? (courseName ? `Career Guidance | ${courseName}` : 'Career Guidance') : activeService.title,
+        courseName: courseName,
+        streamName: streamName,
+        programLevel,
+        countryInterest: countryInterest || 'India',
+        consultationDate: isCareerGuidance ? null : consultationDate,
+        consultationTime: isCareerGuidance ? null : consultationTime,
+        consultationMode: isCareerGuidance ? null : consultationMode
+      });
+
+      // Fire confirmed conversion event (deduplicated by referenceNumber)
+      trackEnquiryConversion(
+        generatedRef,
+        isCareerGuidance ? 'school-career' : activeService.id,
+        isCareerGuidance ? 'Career Guidance' : activeService.title,
+        isCareerGuidance ? 'Career' : activeService.category,
+        'education_modal'
+      );
+
+      setPhone('');
+    } catch (err) {
+      console.error('Failed to submit education inquiry:', err);
+      setSubmitError(err.message || 'Unable to submit your inquiry at this moment. Please check your network and try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
@@ -249,7 +292,6 @@ export const EducationEnquiryModal = ({
     }
 
     setFormErrors({});
-    setIsSubmitting(true);
 
     const attribution = getAttributionData();
     const subDetail = subProgram ? ` | Sub-Track: ${subProgram}` : '';
@@ -330,44 +372,15 @@ export const EducationEnquiryModal = ({
       referrer: attribution.referrer
     };
 
-    try {
-      const { ok, data: result } = await submitLeadWithFallback(payload);
-
-      if (!ok || !result?.success) {
-        throw new Error(result?.message || 'Server was unable to record your inquiry. Please try again.');
-      }
-
-      const generatedRef = result.data?.referenceNumber || result.referenceNumber || result.data?.id || `REV-CAR-${Date.now().toString().slice(-6)}`;
-
-      setSubmittedLead({
-        id: generatedRef,
-        name: data.name.trim(),
-        serviceTitle: isCareerGuidance ? (courseName ? `Career Guidance | ${courseName}` : 'Career Guidance') : activeService.title,
-        courseName: courseName,
-        streamName: streamName,
-        programLevel,
-        countryInterest: countryInterest || 'India',
-        consultationDate: isCareerGuidance ? null : consultationDate,
-        consultationTime: isCareerGuidance ? null : consultationTime,
-        consultationMode: isCareerGuidance ? null : consultationMode
+    if (user && user.role === 'candidate' && !user.profileCompleted && appContext?.requireProfileCompletion) {
+      appContext.requireProfileCompletion({
+        type: 'enquiry',
+        onComplete: () => submitEducationEnquiry(payload, data.name.trim(), courseName, streamName)
       });
-
-      // Fire confirmed conversion event (deduplicated by referenceNumber)
-      trackEnquiryConversion(
-        generatedRef,
-        isCareerGuidance ? 'school-career' : activeService.id,
-        isCareerGuidance ? 'Career Guidance' : activeService.title,
-        isCareerGuidance ? 'Career' : activeService.category,
-        'education_modal'
-      );
-
-      setPhone('');
-    } catch (err) {
-      console.error('Failed to submit education inquiry:', err);
-      setSubmitError(err.message || 'Unable to submit your inquiry at this moment. Please check your network and try again.');
-    } finally {
-      setIsSubmitting(false);
+      return;
     }
+
+    await submitEducationEnquiry(payload, data.name.trim(), courseName, streamName);
   };
 
   return (

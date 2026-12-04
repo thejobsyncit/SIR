@@ -173,25 +173,6 @@ export const Services = () => {
         <h1 className="font-serif text-3xl sm:text-5xl font-extrabold text-navy-900 dark:text-white tracking-tight">
           Academic Advisory & International Consulting Services
         </h1>
-
-        <p className="text-xs sm:text-sm font-bold text-gold-600 dark:text-gold-400 max-w-xl mx-auto uppercase tracking-wide">
-          6 Certified International Education & Professional Development Pathways
-        </p>
-
-        <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-medium max-w-2xl mx-auto leading-relaxed">
-          From strategic overseas study consulting and institutional admissions to student career aptitude guidance, enrichment academy workshops, and specialized language test preparation (IELTS, OET, DET), Revival International delivers end-to-end global advisory.
-        </p>
-
-        <div className="pt-2 flex flex-wrap justify-center gap-3">
-          <button
-            onClick={() => navigateTo('contact')}
-            className="px-4 py-2 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 cursor-pointer"
-            aria-label="Direct Consultation Request"
-          >
-            <span>Direct Consultation Request</span>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-          </button>
-        </div>
       </div>
 
       {/* Services Grid or Empty State */}
@@ -228,17 +209,12 @@ export const Services = () => {
           >
             {filteredServices.map((srv) => {
               const ServiceIcon = serviceIconMap[srv.icon] || GraduationCap;
-              const isSelected = selectedServiceId === srv.id;
 
               return (
                 <div 
                   key={srv.id}
                   id={`service-${srv.id}`}
-                  className={`glass-card bg-white dark:bg-navy-900 border p-6 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:border-gold-500/60 hover:shadow-luxury hover:-translate-y-1 relative group ${
-                    isSelected 
-                      ? 'ring-2 ring-gold-500 border-gold-500 shadow-gold-glow' 
-                      : 'border-slate-200/90 dark:border-navy-800/90'
-                  }`}
+                  className="glass-card bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800/90 p-6 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:border-gold-500/60 hover:shadow-luxury hover:-translate-y-1 relative group"
                 >
                   {/* Card Top Information */}
                   <div className="space-y-4">
@@ -293,17 +269,21 @@ export const Services = () => {
                   </div>
 
                   {/* Card Actions Bottom Bar */}
-                  <div className="mt-5 pt-4 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between gap-3">
+                  <div className="mt-5 pt-4 border-t border-slate-100 dark:border-navy-800 flex items-center justify-end">
                     <button 
                       onClick={() => {
                         trackServiceDetailClick(srv.id, srv.title);
                         navigateTo(getServiceTab(srv.id));
                       }}
-                      className="text-xs font-bold text-navy-900 dark:text-gold-400 hover:text-gold-600 dark:hover:text-gold-300 flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 rounded py-1 transition group/btn cursor-pointer"
+                      className="text-xs font-bold text-navy-900 dark:text-gold-400 hover:text-gold-600 dark:hover:text-gold-300 flex items-center gap-1.5 py-1 transition group/btn focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 rounded cursor-pointer"
                       aria-label={`View full details for ${srv.title}`}
                     >
                       <span>Service Details</span>
+<<<<<<< HEAD
                       <ChevronRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition" />
+=======
+                      <ArrowRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition" />
+>>>>>>> 00d41757 (3 step profile setup at the enquiry and b apply)
                     </button>
                   </div>
                 </div>

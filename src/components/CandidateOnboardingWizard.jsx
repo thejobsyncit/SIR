@@ -72,7 +72,7 @@ const DESTINATION_COUNTRIES = [
 ];
 
 export const CandidateOnboardingWizard = () => {
-  const { user, updateUserProfile, navigateTo, logout } = useApp();
+  const { user, updateUserProfile, logout, pendingProfileAction, dismissProfileCompletion, completeProfileAndContinue } = useApp();
 
   const [step, setStep] = useState(() => {
     const saved = Number(user?.onboardingStep || 1);
@@ -187,17 +187,20 @@ export const CandidateOnboardingWizard = () => {
       if (!form.education || !form.education.trim()) {
         nextErrors.education = 'Please select your highest qualification.';
       }
+      if (!form.graduationYear || !/^\d{4}$/.test(form.graduationYear.trim())) {
+        nextErrors.graduationYear = 'Please enter a valid 4-digit graduation year (e.g. 2021).';
+      }
+      if (!form.college || !form.college.trim()) {
+        nextErrors.college = 'Please enter your college, university, or institution name.';
+      }
       if (!form.employmentStatus || !form.employmentStatus.trim()) {
         nextErrors.employmentStatus = 'Please select your current employment status.';
       }
-      if (
-        (form.employmentStatus === 'Employed' || form.employmentStatus === 'Self-Employed') &&
-        (!form.experience || !form.experience.trim())
-      ) {
-        nextErrors.experience = 'Please select your years of experience.';
+      if (!form.experience || !form.experience.trim()) {
+        nextErrors.experience = 'Please select your work experience.';
       }
-      if (form.graduationYear && !/^\d{4}$/.test(form.graduationYear.trim())) {
-        nextErrors.graduationYear = 'Please enter a valid 4-digit year (e.g. 2021).';
+      if (!form.currentRole || !form.currentRole.trim()) {
+        nextErrors.currentRole = 'Please enter your current or target job title.';
       }
     }
 
@@ -207,6 +210,15 @@ export const CandidateOnboardingWizard = () => {
       }
       if (!form.preferredCountry || !form.preferredCountry.trim()) {
         nextErrors.preferredCountry = 'Please select your preferred destination country.';
+      }
+      if (!form.expectedSalary || !form.expectedSalary.trim()) {
+        nextErrors.expectedSalary = 'Please enter your expected monthly salary.';
+      }
+      if (!form.noticePeriod || !form.noticePeriod.trim()) {
+        nextErrors.noticePeriod = 'Please select your notice period.';
+      }
+      if (!form.skillsText || !form.skillsText.trim()) {
+        nextErrors.skillsText = 'Please enter at least one key skill.';
       }
     }
 
@@ -311,10 +323,9 @@ export const CandidateOnboardingWizard = () => {
         return;
       }
 
-      navigateTo('home');
-      if (typeof window !== 'undefined') {
-        window.location.hash = 'home';
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+      setSaving(false);
+      if (completeProfileAndContinue) {
+        completeProfileAndContinue();
       }
     } catch {
       setSubmitError('Network error while saving your profile. Please try again.');
@@ -347,20 +358,38 @@ export const CandidateOnboardingWizard = () => {
     { num: 3, title: 'Preferences' }
   ];
 
+  const actionSubtitle = pendingProfileAction?.type === 'job-apply'
+    ? 'Complete your 3-step profile to continue with your job application.'
+    : pendingProfileAction?.type === 'enquiry'
+    ? 'Complete your 3-step profile to submit your enquiry.'
+    : 'Complete these 3 quick steps to unlock applications and enquiries.';
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-navy-950 py-8 px-4 sm:px-6 flex items-center justify-center">
-      <div className="w-full max-w-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/30 rounded-3xl shadow-xl overflow-visible">
+    <div className="fixed inset-0 z-[100] bg-navy-950/75 backdrop-blur-sm overflow-y-auto py-8 px-4 sm:px-6 flex items-start sm:items-center justify-center">
+      <div className="w-full max-w-2xl my-auto bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/30 rounded-3xl shadow-2xl overflow-visible">
         {/* Top Header */}
         <div className="px-6 py-5 bg-gradient-to-r from-navy-950 to-navy-900 text-white border-b border-gold-500/30 rounded-t-3xl flex items-center justify-between gap-4">
           <div>
             <h1 className="font-serif text-xl sm:text-2xl font-bold">
               Complete Your Candidate Profile
             </h1>
+            <p className="text-xs text-slate-300 mt-1">{actionSubtitle}</p>
           </div>
-          <div className="text-right shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span className="text-gold-300 text-xs font-bold">
               Step {step} of 3
             </span>
+            {dismissProfileCompletion && (
+              <button
+                type="button"
+                onClick={dismissProfileCompletion}
+                disabled={saving}
+                aria-label="Close profile completion"
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -609,7 +638,7 @@ export const CandidateOnboardingWizard = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    Graduation Year
+                    Graduation Year <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -625,7 +654,7 @@ export const CandidateOnboardingWizard = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  College / University / Institution
+                  College / University / Institution <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -634,6 +663,7 @@ export const CandidateOnboardingWizard = () => {
                   placeholder="Enter your college or institution name"
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
+                {errors.college && <p className="text-[11px] text-rose-600 font-semibold mt-1">{errors.college}</p>}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -656,7 +686,7 @@ export const CandidateOnboardingWizard = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    Work Experience {(form.employmentStatus === 'Employed' || form.employmentStatus === 'Self-Employed') && <span className="text-rose-500">*</span>}
+                    Work Experience <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={form.experience}
@@ -674,7 +704,7 @@ export const CandidateOnboardingWizard = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  Current / Target Job Title
+                  Current / Target Job Title <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <Briefcase className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -686,6 +716,7 @@ export const CandidateOnboardingWizard = () => {
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
+                {errors.currentRole && <p className="text-[11px] text-rose-600 font-semibold mt-1">{errors.currentRole}</p>}
               </div>
             </div>
           )}
@@ -735,7 +766,7 @@ export const CandidateOnboardingWizard = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    Expected Monthly Salary
+                    Expected Monthly Salary <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -744,11 +775,12 @@ export const CandidateOnboardingWizard = () => {
                     placeholder="e.g. AED 12,000 / Month"
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                   />
+                  {errors.expectedSalary && <p className="text-[11px] text-rose-600 font-semibold mt-1">{errors.expectedSalary}</p>}
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    Notice Period
+                    Notice Period <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={form.noticePeriod}
@@ -762,12 +794,13 @@ export const CandidateOnboardingWizard = () => {
                     <option value="60 Days">60 Days</option>
                     <option value="90 Days">90 Days</option>
                   </select>
+                  {errors.noticePeriod && <p className="text-[11px] text-rose-600 font-semibold mt-1">{errors.noticePeriod}</p>}
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  Key Skills (comma separated)
+                  Key Skills (comma separated) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -776,6 +809,7 @@ export const CandidateOnboardingWizard = () => {
                   placeholder="e.g. AutoCAD, Project Management, QA/QC"
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
+                {errors.skillsText && <p className="text-[11px] text-rose-600 font-semibold mt-1">{errors.skillsText}</p>}
               </div>
             </div>
           )}

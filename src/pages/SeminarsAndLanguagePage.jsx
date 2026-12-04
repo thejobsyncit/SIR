@@ -967,45 +967,6 @@ export const SeminarsAndLanguagePage = () => {
         </div>
       </section>
 
-      {/* SECTION 10: FINAL CTA */}
-      <section className="py-20 bg-[#102A43] text-white relative overflow-hidden">
-        <div className="absolute top-1/2 -right-24 w-80 h-80 rounded-full bg-[#C6A45C]/10 blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -left-24 w-80 h-80 rounded-full bg-[#C6A45C]/10 blur-3xl pointer-events-none" />
-
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center relative z-10">
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-serif font-extrabold text-white mb-4 tracking-tight">
-            Take the Next Step Towards Professional Excellence.
-          </h2>
-
-          <p className="text-gray-200 text-base sm:text-lg max-w-2xl mx-auto mb-8 font-normal leading-relaxed">
-            Whether you are preparing for an international language examination or developing professional capabilities, The Revival International can help you plan your next step.
-          </p>
-
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <button
-              onClick={() => {
-                trackCtaClick('final_cta_book_free_consultation', 'Seminars & Language');
-                scrollToSection('seminars-language-consultation');
-              }}
-              className="w-full sm:w-auto px-8 py-4 rounded-xl bg-[#C6A45C] hover:bg-[#b5934b] text-[#102A43] font-bold text-base shadow-lg hover:shadow-xl transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span>Book Free Consultation</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-
-            <a
-              href="https://wa.me/919003475405?text=Hello%20The%20Revival%20International,%20I%20am%20interested%20in%20Seminars%20and%20Language%20Preparation."
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full sm:w-auto px-8 py-4 rounded-xl bg-transparent hover:bg-white/10 text-white border border-[#C6A45C] hover:border-white font-semibold text-base transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Phone className="w-4 h-4 text-[#C6A45C]" />
-              <span>Contact Us on WhatsApp</span>
-            </a>
-          </div>
-        </div>
-      </section>
-
     </div>
   );
 };

@@ -38,12 +38,8 @@ export const CountryPhoneInput = ({
   // Sync initial incoming value if passed
   useEffect(() => {
     if (value) {
-      // If value is a mock/dummy placeholder number, do not prefill it
-      if (value.includes('123 4567') || value.includes('1234567') || value.includes('9876543210')) {
-        setNationalNumber('');
-        return;
-      }
-      const match = SUPPORTED_COUNTRY_CODES.find(c => value.startsWith(c.dialCode));
+      const sortedCodes = [...SUPPORTED_COUNTRY_CODES].sort((a, b) => b.dialCode.length - a.dialCode.length);
+      const match = sortedCodes.find(c => value.startsWith(c.dialCode));
       if (match) {
         setSelectedDialCode(match.dialCode);
         const rest = cleanDigits(value.slice(match.dialCode.length)).slice(0, match.digitsLength || 10);

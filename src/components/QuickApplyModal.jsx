@@ -17,39 +17,21 @@ import CountryPhoneInput from './common/CountryPhoneInput';
 import SITE_CONFIG from '../config/siteConfig';
 
 export const QuickApplyModal = ({ job, isOpen, onClose, onSuccess }) => {
-  const { user, applyForJob, navigateTo, openAuthModal, setPendingJobToApply } = useApp();
+  const { user, applyForJob, navigateTo, openAuthModal, setPendingJobToApply, requireProfileCompletion } = useApp();
 
   // Candidate Form State
   const [fullName, setFullName] = useState(user?.name || '');
   const [email, setEmail] = useState(user?.email || '');
-  const [phone, setPhone] = useState(() => {
-    if (user?.phone && !user.phone.includes('123 4567') && !user.phone.includes('1234567') && !user.phone.includes('9876543210')) {
-      return user.phone;
-    }
-    return '';
-  });
+  const [phone, setPhone] = useState(user?.phone || '');
 
   useEffect(() => {
     if (user?.name) setFullName(user.name);
     if (user?.email) setEmail(user.email);
-    if (user?.phone && !user.phone.includes('123 4567') && !user.phone.includes('1234567') && !user.phone.includes('9876543210')) {
-      setPhone(user.phone);
-    }
-  }, [user]);
+    if (user?.phone) setPhone(user.phone);
+  }, [user, user?.phone]);
   const [phoneValidation, setPhoneValidation] = useState({ isValid: false, error: null });
   const [resumeFile, setResumeFile] = useState(null);
   const [consentAgreed, setConsentAgreed] = useState(false);
-
-  // Sync state if user logs in while modal is active
-  useEffect(() => {
-    if (user) {
-      if (user.name) setFullName(user.name);
-      if (user.email) setEmail(user.email);
-      if (user.phone && !user.phone.includes('123 4567') && !user.phone.includes('1234567')) {
-        setPhone(user.phone);
-      }
-    }
-  }, [user]);
 
   // Submission State
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -71,14 +53,10 @@ export const QuickApplyModal = ({ job, isOpen, onClose, onSuccess }) => {
       if (user) {
         if (user.name) setFullName(user.name);
         if (user.email) setEmail(user.email);
-        if (user.phone && !user.phone.includes('123 4567') && !user.phone.includes('1234567') && !user.phone.includes('9876543210')) {
-          setPhone(user.phone);
-        } else {
-          setPhone('');
-        }
+        setPhone(user.phone || '');
       }
     }
-  }, [isOpen, job?.id]);
+  }, [isOpen, job?.id, user?.phone]);
 
   const handleModalClose = () => {
     setIsSuccess(false);
@@ -136,14 +114,15 @@ export const QuickApplyModal = ({ job, isOpen, onClose, onSuccess }) => {
     setErrorCode('');
 
     if (!user || !user.email) {
-      setErrorMsg('Candidate registration is required before submitting an application.');
-      return;
-    }
-
-    if (!user || !user.email) {
       if (setPendingJobToApply) setPendingJobToApply(job);
       if (onClose) onClose();
       if (openAuthModal) openAuthModal('register', 'candidate');
+      return;
+    }
+
+    if (user.role === 'candidate' && !user.profileCompleted && requireProfileCompletion) {
+      if (onClose) onClose();
+      requireProfileCompletion({ type: 'job-apply', job });
       return;
     }
 

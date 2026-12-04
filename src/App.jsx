@@ -42,15 +42,16 @@ import { CrmApp } from './crm/CrmApp';
 import { ErpApp } from './erp/ErpApp';
 
 export function App() {
-  const { activeTab, user, profileLoading, profileResolved, profileError, onboardingRequired, fetchCandidateProfile, logout } = useApp();
+  const { activeTab, user, onboardingRequired } = useApp();
+  const showOnboardingOverlay = Boolean(user && user.role === 'candidate' && onboardingRequired && !user.profileCompleted);
 
-  const isCrmRoute = activeTab === 'crm' || 
+  const isCrmRoute = activeTab === 'crm' ||
     (typeof window !== 'undefined' && (window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('crm') || window.location.hash === '#crm'));
 
-  const isErpRoute = activeTab === 'superadmin-erp' || activeTab === 'erp' || 
+  const isErpRoute = activeTab === 'superadmin-erp' || activeTab === 'erp' ||
     (typeof window !== 'undefined' && (
-      window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('superadmin-erp') || 
-      window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('erp') || 
+      window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('superadmin-erp') ||
+      window.location.pathname.replace(/^\/+|\/+$/g, '').startsWith('erp') ||
       window.location.hash === '#erp' ||
       window.location.hash === '#superadmin-erp'
     ));
@@ -61,57 +62,6 @@ export function App() {
 
   if (isCrmRoute) {
     return <CrmApp />;
-  }
-
-  // Wait for candidate profile resolution before deciding onboarding vs home/dashboard
-  if (user && user.role === 'candidate') {
-    if (!profileResolved && profileLoading) {
-      return (
-        <div className="min-h-screen bg-slate-50 dark:bg-navy-950 flex items-center justify-center p-6">
-          <div className="text-center space-y-3">
-            <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto" />
-            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-              Verifying your profile...
-            </p>
-          </div>
-        </div>
-      );
-    }
-
-    if (profileError) {
-      return (
-        <div className="min-h-screen bg-slate-50 dark:bg-navy-950 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-2xl p-6 shadow-lg text-center space-y-4">
-            <h2 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
-              Unable to Verify Profile
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {profileError}
-            </p>
-            <div className="flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => fetchCandidateProfile && fetchCandidateProfile({ force: true })}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-navy-950 text-xs font-bold cursor-pointer"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => logout && logout()}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-navy-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
-              >
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    if (profileResolved && !user.profileCompleted && onboardingRequired) {
-      return <CandidateOnboardingWizard />;
-    }
   }
 
   const isCandidatePortalRoute = (
@@ -134,6 +84,7 @@ export function App() {
         <CandidatePortal />
         <AIResumeAnalyzerModal />
         <ResumeBuilderModal />
+        {showOnboardingOverlay && <CandidateOnboardingWizard />}
       </div>
     );
   }
@@ -396,7 +347,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-white dark:bg-navy-950 flex flex-col justify-between selection:bg-gold-500 selection:text-white">
       <Navbar />
-      
+
       <main className={`flex-grow bg-white dark:bg-navy-950 ${isJobsPage ? 'pb-2' : 'pb-6 sm:pb-8'}`}>
         {renderCurrentPage()}
       </main>
@@ -405,11 +356,6 @@ export function App() {
 
       {/* Global Interactive Modals & Floating Widgets */}
       <UnifiedAuthModal />
-      <EducationEnquiryModal
-        isOpen={activeModal === 'education-enquiry'}
-        onClose={() => setActiveModal(null)}
-        preselectedServiceId={selectedServiceId}
-      />
       <AIResumeAnalyzerModal />
       <PaymentGatewayModal />
       <ResumeBuilderModal />

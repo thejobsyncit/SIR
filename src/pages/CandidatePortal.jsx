@@ -112,7 +112,7 @@ export const CandidateAvatar = ({ name, avatar, size = 'md', className = '', onC
 };
 
 export const CandidatePortal = () => {
-  const { user, updateUserProfile, applications, savedJobs, toggleSaveJob, applyForJob, postedJobs, deleteApplication, withdrawApplication, respondToOffer, setActiveModal, navigateTo, logout, darkMode, toggleDarkMode } = useApp();
+  const { user, updateUserProfile, applications, savedJobs, toggleSaveJob, applyForJob, postedJobs, deleteApplication, withdrawApplication, respondToOffer, setActiveModal, navigateTo, logout, darkMode, toggleDarkMode, requireProfileCompletion } = useApp();
 
   // Navigation tab state: 'dashboard' | 'profile' | 'resume' | 'saved-jobs' | 'applications' | 'application-status' | 'interviews' | 'offers' | 'visa-verification' | 'documents' | 'settings'
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -425,9 +425,13 @@ export const CandidatePortal = () => {
         title: user.title || user.currentRole || prev.title,
         currentEmployer: user.currentEmployer || prev.currentEmployer,
         location: user.location || prev.location,
+        nationality: user.nationality || prev.nationality,
         preferredCountry: user.preferredCountry || prev.preferredCountry,
         experience: user.experience || prev.experience,
         qualification: user.qualification || user.education || prev.qualification,
+        college: user.college || prev.college,
+        graduationYear: user.graduationYear || prev.graduationYear,
+        employmentStatus: user.employmentStatus || prev.employmentStatus,
         currentSalary: user.currentSalary || prev.currentSalary,
         expectedSalary: user.expectedSalary || prev.expectedSalary,
         noticePeriod: user.noticePeriod || prev.noticePeriod,
@@ -1022,7 +1026,7 @@ export const CandidatePortal = () => {
   };
 
   // Quick Apply Handler
-  const openApplyModal = (job) => {
+  const openApplyModalNow = (job) => {
     setApplyModalJob(job);
     setApplyCvChoice('profile');
     setApplyCustomCv({ name: '', size: '', url: '' });
@@ -1030,6 +1034,18 @@ export const CandidatePortal = () => {
     setApplyExpectedSalary(job.salary || user?.expectedSalary || 'Market Standard');
     setApplyNoticePeriod('Immediate (Ready to Join)');
     setApplyModalError('');
+  };
+
+  const openApplyModal = (job) => {
+    if (user?.role === 'candidate' && !user?.profileCompleted && requireProfileCompletion) {
+      requireProfileCompletion({
+        type: 'job-apply',
+        job,
+        onComplete: (targetJob) => openApplyModalNow(targetJob || job)
+      });
+      return;
+    }
+    openApplyModalNow(job);
   };
 
   const handleQuickSubmitApplication = async (e) => {
@@ -2073,6 +2089,52 @@ export const CandidatePortal = () => {
                         onChange={e => setProfileForm({ ...profileForm, qualification: e.target.value })}
                         className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white outline-none focus:border-gold-500"
                         placeholder="B.Sc. Civil Engineering / MBA"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">College / University / Institution</label>
+                      <input
+                        type="text"
+                        value={profileForm.college}
+                        onChange={e => setProfileForm({ ...profileForm, college: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white outline-none focus:border-gold-500"
+                        placeholder="Enter your college or institution name"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Graduation Year</label>
+                      <input
+                        type="text"
+                        maxLength={4}
+                        value={profileForm.graduationYear}
+                        onChange={e => setProfileForm({ ...profileForm, graduationYear: e.target.value.replace(/\D/g, '') })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white outline-none focus:border-gold-500"
+                        placeholder="e.g. 2021"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Employment Status</label>
+                      <select
+                        value={profileForm.employmentStatus}
+                        onChange={e => setProfileForm({ ...profileForm, employmentStatus: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white outline-none focus:border-gold-500"
+                      >
+                        <option value="">Select status</option>
+                        <option value="Fresher">Fresher</option>
+                        <option value="Employed">Employed</option>
+                        <option value="Self-Employed">Self-Employed</option>
+                        <option value="Student">Student</option>
+                        <option value="Between Opportunities">Between Opportunities</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Preferred Destination Country</label>
+                      <input
+                        type="text"
+                        value={profileForm.preferredCountry}
+                        onChange={e => setProfileForm({ ...profileForm, preferredCountry: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white outline-none focus:border-gold-500"
+                        placeholder="UAE / Saudi Arabia / United Kingdom"
                       />
                     </div>
                     <div>

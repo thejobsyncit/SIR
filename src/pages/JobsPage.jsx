@@ -569,6 +569,7 @@ export const JobsPage = () => {
     openAuthModal,
     pendingJobToApply,
     setPendingJobToApply,
+    requireProfileCompletion,
     setSelectedJob,
     applyForJob,
     applications,
@@ -1622,6 +1623,10 @@ export const JobsPage = () => {
     if (user && user.email && pendingJobToApply) {
       const targetJob = pendingJobToApply;
       setPendingJobToApply(null);
+      if (user.role === 'candidate' && !user.profileCompleted && requireProfileCompletion) {
+        requireProfileCompletion({ type: 'job-apply', job: targetJob });
+        return;
+      }
       setApplyJob(targetJob);
       setAppliedSuccess(false);
     }
@@ -1632,6 +1637,10 @@ export const JobsPage = () => {
     if (!user || !user.email) {
       setPendingJobToApply(job);
       openAuthModal('register', 'candidate');
+      return;
+    }
+    if (user.role === 'candidate' && !user.profileCompleted && requireProfileCompletion) {
+      requireProfileCompletion({ type: 'job-apply', job });
       return;
     }
     setApplyJob(job);
@@ -3082,6 +3091,10 @@ export const JobsPage = () => {
                       if (!user || !user.email) {
                         setPendingJobToApply(j);
                         openAuthModal('register', 'candidate');
+                        return;
+                      }
+                      if (user.role === 'candidate' && !user.profileCompleted && requireProfileCompletion) {
+                        requireProfileCompletion({ type: 'job-apply', job: j });
                         return;
                       }
                       setApplyJob(j);
