@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { SERVICES_LIST } from '../data/mockData';
-import { 
+import {
   Building2, Globe, UserCheck, Briefcase, Clock, Users,
   Plane, FileText, Award, ShieldCheck, PieChart, CreditCard,
   Layers, Calendar, CheckCircle2, FileCode, Compass, Sparkles,
@@ -45,10 +45,10 @@ export const Services = () => {
   const [enquiryModalService, setEnquiryModalService] = useState(null);
 
   const categories = [
-    'All', 
-    'Admissions & Placements', 
-    'Consulting & Pathways', 
-    'School & Career Guidance', 
+    'All',
+    'Admissions & Placements',
+    'Consulting & Pathways',
+    'School & Career Guidance',
     'Language & Seminars'
   ];
 
@@ -77,7 +77,7 @@ export const Services = () => {
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
-      list = list.filter(s => 
+      list = list.filter(s =>
         s.title.toLowerCase().includes(q) ||
         s.description.toLowerCase().includes(q) ||
         (s.tagline && s.tagline.toLowerCase().includes(q)) ||
@@ -167,7 +167,7 @@ export const Services = () => {
         ]}
         structuredData={structuredData}
       />
-      
+
       {/* Header Section */}
       <div className="text-center space-y-3 max-w-3xl mx-auto">
         <h1 className="font-serif text-3xl sm:text-5xl font-extrabold text-navy-900 dark:text-white tracking-tight">
@@ -201,7 +201,7 @@ export const Services = () => {
             </button>
           </div>
         ) : (
-          <div 
+          <div
             id="services-grid"
             role="tabpanel"
             aria-labelledby={`tab-${selectedCategory.toLowerCase().replace(/[^a-z0-9]/g, '-')}`}
@@ -211,7 +211,7 @@ export const Services = () => {
               const ServiceIcon = serviceIconMap[srv.icon] || GraduationCap;
 
               return (
-                <div 
+                <div
                   key={srv.id}
                   id={`service-${srv.id}`}
                   className="glass-card bg-white dark:bg-navy-900 border border-slate-200/90 dark:border-navy-800/90 p-6 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:border-gold-500/60 hover:shadow-luxury hover:-translate-y-1 relative group"
@@ -224,7 +224,7 @@ export const Services = () => {
                         <ServiceIcon className="w-6 h-6" />
                       </div>
                     </div>
-                    
+
                     {/* Title & Description */}
                     <div>
                       <h2 className="font-serif text-lg sm:text-xl font-bold text-navy-900 dark:text-white leading-snug group-hover:text-gold-600 dark:group-hover:text-gold-400 transition min-h-[3rem] flex items-center">
@@ -236,7 +236,7 @@ export const Services = () => {
                           {srv.tagline}
                         </p>
                       )}
-                      
+
                       <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-normal min-h-[2.75rem] line-clamp-2 mt-1.5">
                         {srv.description}
                       </p>
@@ -270,7 +270,7 @@ export const Services = () => {
 
                   {/* Card Actions Bottom Bar */}
                   <div className="mt-5 pt-4 border-t border-slate-100 dark:border-navy-800 flex items-center justify-end">
-                    <button 
+                    <button
                       onClick={() => {
                         trackServiceDetailClick(srv.id, srv.title);
                         navigateTo(getServiceTab(srv.id));
@@ -295,12 +295,12 @@ export const Services = () => {
 
       {/* Professional Service Detail Modal */}
       {selectedService && (
-        <div 
+        <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 dark:bg-navy-950/80 backdrop-blur-sm animate-in fade-in duration-200"
           onClick={() => setSelectedService(null)}
           role="presentation"
         >
-          <div 
+          <div
             className="glass-card bg-white dark:bg-navy-900 border border-slate-200 dark:border-gold-500/40 p-6 sm:p-7 rounded-2xl max-w-lg w-full max-h-[85vh] overflow-y-auto space-y-4 shadow-luxury"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
@@ -321,7 +321,7 @@ export const Services = () => {
                   </span>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={() => setSelectedService(null)}
                 className="text-slate-400 hover:text-slate-600 dark:hover:text-white transition p-1 cursor-pointer"
                 aria-label="Close modal"
