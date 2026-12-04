@@ -1780,6 +1780,102 @@ export const createSupabaseDb = async (client) => {
       'id,caseid,candidatekey,enquiryid,docname,doctype,fileurl,mimetype,filesize,submittedat,verificationstatus,reviewerid,reviewername,remarks,missingorcorrectionnote,reviewedat,updatedat'
   };
 
+  // EGRESS FIX: columns holding base64 avatars/resumes/files. Bulk table loads skip these
+  // ("light" rows); blob values are fetched on demand only for the rows a query actually
+  // returns, then remembered per row until that row's updatedat changes.
+  const BLOB_COLUMNS = {
+    users: ['avatar'],
+    employees: ['avatar'],
+    candidates: ['avatar', 'resumeurl'],
+    candidate_profiles: ['avatar', 'resumeurl'],
+    candidate_applications: ['resumeurl'],
+    candidate_documents: ['fileurl'],
+    compliance_documents: ['fileurl'],
+    client_messages: ['attachmenturl'],
+    client_accounts: ['avatarurl']
+  };
+  const deferredBlobTables = new Set(); // tables whose cached rows currently lack blob columns
+  const blobState = {}; // table -> Map(id -> { updatedAt, values: { lowercaseCol: value } })
+
+  const blobColsFor = (tbl) => {
+    const cols = BLOB_COLUMNS[tbl] || [];
+    const known = schemaCols[tbl];
+    return known ? cols.filter(c => known.has(c)) : cols;
+  };
+
+  const lightSelectFor = (tbl) => {
+    const known = schemaCols[tbl];
+    const blobs = blobColsFor(tbl);
+    if (!known || !known.has('id') || blobs.length === 0) return null;
+    const light = [...known].filter(c => !blobs.includes(c));
+    return light.length > 0 ? light.join(',') : null;
+  };
+
+  const rowUpdatedAt = (row) => String(getRowFieldCi(row, 'updatedat') ?? '');
+
+  const setBlobOnRow = (row, col, value) => {
+    row[col] = value;
+    const camel = SUPABASE_KEY_MAP[col];
+    if (camel) row[camel] = value;
+  };
+
+  // Remember blob values written on this instance so a later light reload keeps them.
+  const noteBlobWrite = (tbl, row, writtenKeysLower) => {
+    const blobs = blobColsFor(tbl);
+    if (!row || !row.id || blobs.length === 0) return;
+    if (!blobState[tbl]) blobState[tbl] = new Map();
+    const prev = blobState[tbl].get(row.id);
+    const values = { ...(prev?.values || {}) };
+    for (const c of blobs) {
+      if (writtenKeysLower.has(c)) values[c] = getRowFieldCi(row, c) ?? null;
+    }
+    // Only treat the row as hydrated once every blob column value is known
+    if (blobs.every(c => Object.prototype.hasOwnProperty.call(values, c))) {
+      blobState[tbl].set(row.id, { updatedAt: rowUpdatedAt(row), values });
+    } else if (prev) {
+      blobState[tbl].delete(row.id);
+    }
+  };
+
+  // Fetch blob columns only for the given rows that do not have them yet.
+  const hydrateBlobs = async (tbl, rows) => {
+    if (!deferredBlobTables.has(tbl) || !rows || rows.length === 0) return;
+    const blobs = blobColsFor(tbl);
+    if (blobs.length === 0) return;
+    if (!blobState[tbl]) blobState[tbl] = new Map();
+    const state = blobState[tbl];
+    const missingIds = [...new Set(rows.map(r => r && r.id).filter(id => id && !state.has(id)))];
+    if (missingIds.length === 0) return;
+
+    const byId = new Map((store[tbl] || []).filter(r => r && r.id).map(r => [r.id, r]));
+    const CHUNK = 100;
+    for (let i = 0; i < missingIds.length; i += CHUNK) {
+      const chunk = missingIds.slice(i, i + CHUNK);
+      try {
+        const { data, error } = await client.from(tbl).select(['id', ...blobs].join(',')).in('id', chunk);
+        if (error || !Array.isArray(data)) continue;
+        for (const d of data) {
+          const target = byId.get(d.id);
+          const values = {};
+          for (const c of blobs) values[c] = d[c] ?? null;
+          if (target) {
+            for (const c of blobs) setBlobOnRow(target, c, values[c]);
+            state.set(d.id, { updatedAt: rowUpdatedAt(target), values });
+          }
+        }
+      } catch (_) { }
+    }
+  };
+
+  // Does this SELECT need blob columns? (SELECT * or an explicit blob column)
+  const selectNeedsBlobs = (sql, tbl) => {
+    const m = String(sql || '').match(/^\s*SELECT\s+([\s\S]+?)\s+FROM\s/i);
+    if (!m) return false;
+    const list = m[1].toLowerCase();
+    if (/(^|[\s,.])\*/.test(list)) return true;
+    return blobColsFor(tbl).some(c => new RegExp(`\\b${c}\\b`).test(list));
+  };
+
   const loadTableFromSupabase = async (table, { force = false, maxAgeMs = 30000 } = {}) => {
     const tbl = String(table || '').toLowerCase();
     if (!tbl || missingTablesSet.has(tbl)) return;
@@ -1795,18 +1891,70 @@ export const createSupabaseDb = async (client) => {
 
     const job = (async () => {
       try {
-        let query = client.from(tbl).select(EXPLICIT_SELECT_COLUMNS[tbl] || '*');
-        if (tbl === 'attendance_audit_logs') {
-          query = query.order('createdat', { ascending: false }).limit(200);
-        } else {
-          query = query.limit(1000);
+        let selectCols = EXPLICIT_SELECT_COLUMNS[tbl] || '*';
+        let deferBlobs = false;
+        if (!EXPLICIT_SELECT_COLUMNS[tbl] && BLOB_COLUMNS[tbl]) {
+          // Learn the column list with a 1-row probe (serverless skips the OpenAPI spec)
+          if (!schemaCols[tbl]) {
+            const probe = await client.from(tbl).select('*').limit(1);
+            if (probe.error && probe.error.code === 'PGRST205') {
+              missingTablesSet.add(tbl);
+              return;
+            }
+            if (!probe.error && Array.isArray(probe.data) && probe.data[0]) {
+              schemaCols[tbl] = new Set(Object.keys(probe.data[0]).map(c => c.toLowerCase()));
+            }
+          }
+          const light = lightSelectFor(tbl);
+          if (light) {
+            selectCols = light;
+            deferBlobs = true;
+          }
         }
-        const { data, error } = await query;
+
+        const buildQuery = (cols) => {
+          let q = client.from(tbl).select(cols);
+          return tbl === 'attendance_audit_logs'
+            ? q.order('createdat', { ascending: false }).limit(200)
+            : q.limit(1000);
+        };
+
+        let { data, error } = await buildQuery(selectCols);
+        if (error && deferBlobs && error.code !== 'PGRST205') {
+          // Light column list rejected (e.g. schema drift) -> fall back to full rows
+          ({ data, error } = await buildQuery('*'));
+          deferBlobs = false;
+        }
         if (!error && Array.isArray(data)) {
-          store[tbl] = data.map(r => normalizeSupabaseRow(r));
+          const rows = data.map(r => normalizeSupabaseRow(r));
+          if (deferBlobs) {
+            deferredBlobTables.add(tbl);
+            // Without updatedat we cannot tell if a blob changed elsewhere -> forget cached blobs
+            if (!schemaCols[tbl]?.has('updatedat')) delete blobState[tbl];
+            const state = blobState[tbl];
+            if (state) {
+              const seen = new Set();
+              for (const row of rows) {
+                const entry = row.id ? state.get(row.id) : null;
+                if (!entry) continue;
+                seen.add(row.id);
+                if (entry.updatedAt === rowUpdatedAt(row)) {
+                  for (const [c, v] of Object.entries(entry.values)) setBlobOnRow(row, c, v);
+                } else {
+                  state.delete(row.id); // row changed elsewhere -> re-fetch blobs on next read
+                }
+              }
+              for (const id of [...state.keys()]) if (!seen.has(id)) state.delete(id);
+            }
+          } else {
+            deferredBlobTables.delete(tbl);
+            delete blobState[tbl];
+          }
+          store[tbl] = rows;
           loadedTables.add(tbl);
           lastRefreshedAt[tbl] = Date.now();
-          if (!schemaCols[tbl] && data[0]) {
+          // Never learn the schema from light rows (it would drop blob columns from writes)
+          if (!schemaCols[tbl] && data[0] && !deferBlobs) {
             schemaCols[tbl] = new Set(Object.keys(data[0]).map(c => c.toLowerCase()));
           }
         } else if (error && error.code === 'PGRST205') {
@@ -1822,23 +1970,15 @@ export const createSupabaseDb = async (client) => {
     return job;
   };
 
-  // On serverless (Vercel), load tables lazily on first query so cold starts never hit 68-table timeout.
-  // In persistent local/server mode, preload in modest batches when OpenAPI responded.
+  // EGRESS FIX: every table is loaded lazily on its first query (local server and serverless alike).
+  // Previously a persistent server downloaded all ~68 tables on every restart.
+  // Only the tiny core auth/shift tables are warmed up front.
   const activeTables = tablesToLoad.filter(t => !missingTablesSet.has(t));
-  if (!isServerlessEnv() && openApiReachable) {
-    const PRELOAD_BATCH = 8;
-    for (let i = 0; i < activeTables.length; i += PRELOAD_BATCH) {
-      const chunk = activeTables.slice(i, i + PRELOAD_BATCH);
-      await Promise.all(chunk.map(t => loadTableFromSupabase(t, { force: true })));
-    }
-  } else {
-    // Only warm tiny core auth/shift tables on serverless cold start if OpenAPI is reachable
-    if (openApiReachable) {
-      await Promise.all([
-        loadTableFromSupabase('employees', { force: true }),
-        loadTableFromSupabase('shift_configs', { force: true })
-      ]);
-    }
+  if (openApiReachable) {
+    await Promise.all([
+      loadTableFromSupabase('employees', { force: true }),
+      loadTableFromSupabase('shift_configs', { force: true })
+    ]);
   }
 
   if (missingTablesSet.size > 0) {
@@ -1973,6 +2113,76 @@ export const createSupabaseDb = async (client) => {
     return [...names];
   };
 
+  // Single-row lookup straight from Supabase for an uncached table.
+  // Only handles `SELECT <cols> FROM t WHERE a = ? [AND LOWER(b) = LOWER(?) ...] [LIMIT 1]`.
+  // The Supabase filter is always a superset of the SQL semantics used by the cache
+  // (case-folded/trimmed compares use ilike '%v%'); the exact match is then re-checked
+  // in JS with evalWhereClause, so results are identical to the old full-table path.
+  // Returns { handled: false } whenever the query shape is not safe -> caller falls back.
+  const fetchSingleRowDirect = async (sql, params = []) => {
+    const NOT_HANDLED = { handled: false };
+    const s = String(sql || '').replace(/\s+/g, ' ').trim().replace(/;$/, '');
+    const m = s.match(/^SELECT (.+?) FROM ([a-zA-Z0-9_]+) WHERE (.+?)(?: LIMIT 1)?$/i);
+    if (!m) return NOT_HANDLED;
+    const [, selectList, rawTable, whereClause] = m;
+    const tbl = rawTable.toLowerCase();
+    if (loadedTables.has(tbl) || missingTablesSet.has(tbl)) return NOT_HANDLED;
+    if (selectList.includes('(') || /\b(JOIN|UNION|GROUP BY|ORDER BY|LIMIT|OR|IN|LIKE|IS)\b/i.test(whereClause)) {
+      return NOT_HANDLED;
+    }
+
+    const preds = splitSqlKeywordTopLevel(whereClause, 'AND');
+    if (preds.length === 0 || countQuestionMarksOutsideQuotes(whereClause) !== preds.length) return NOT_HANDLED;
+    if (params.length < preds.length) return NOT_HANDLED;
+
+    const filters = [];
+    const pRef = { list: params, idx: 0 };
+    for (const pred of preds) {
+      const pm = pred.trim().match(
+        /^(LOWER\(\s*)?([a-zA-Z_][a-zA-Z0-9_]*\.)?([a-zA-Z_][a-zA-Z0-9_]*)(\s*\))?\s*=\s*((?:(?:LOWER|TRIM)\(\s*)*\?(?:\s*\))*)$/i
+      );
+      if (!pm || Boolean(pm[1]) !== Boolean(pm[4])) return NOT_HANDLED;
+      const col = pm[3].toLowerCase();
+      const rhs = pm[5];
+      const val = unwrapSqlExprToValue(rhs, {}, pRef);
+      if (val === undefined || val === null || typeof val === 'object') return NOT_HANDLED;
+      const caseFold = Boolean(pm[1]) || /LOWER\(/i.test(rhs) || /email/i.test(col);
+      if (caseFold) {
+        const needle = String(val).toLowerCase().trim();
+        if (!needle) return NOT_HANDLED;
+        filters.push({ col, op: 'ilike', value: `%${needle.replace(/\\/g, '\\\\')}%` });
+      } else {
+        filters.push({ col, op: 'eq', value: val });
+      }
+    }
+
+    try {
+      const LIMIT = 25;
+      let q = client.from(tbl).select('*');
+      for (const f of filters) q = f.op === 'eq' ? q.eq(f.col, f.value) : q.ilike(f.col, f.value);
+      const { data, error } = await q.limit(LIMIT);
+      if (error) {
+        if (error.code === 'PGRST205') {
+          missingTablesSet.add(tbl);
+          return { handled: true, row: null };
+        }
+        return NOT_HANDLED; // unknown column / type mismatch -> old path
+      }
+      if (!Array.isArray(data)) return NOT_HANDLED;
+      if (!schemaCols[tbl] && data[0]) {
+        schemaCols[tbl] = new Set(Object.keys(data[0]).map(c => c.toLowerCase()));
+      }
+      const rows = data.map(r => normalizeSupabaseRow(r));
+      const match = rows.find(r => evalWhereClause(r, whereClause, params));
+      if (match) return { handled: true, row: match };
+      // Result may have been truncated by the superset filter -> let the full path decide
+      if (data.length >= LIMIT) return NOT_HANDLED;
+      return { handled: true, row: null };
+    } catch (_) {
+      return NOT_HANDLED;
+    }
+  };
+
   return {
     isSupabaseBacked: true,
     exec: async () => { },
@@ -1981,9 +2191,25 @@ export const createSupabaseDb = async (client) => {
       const tbl = String(table || '').toLowerCase();
       // Guard against tight polling loops bypassing cache on every HTTP request;
       // local db.run() writes already keep in-memory store[tbl] up-to-date.
-      const minCooldown = SLOW_REFRESH_TABLES.has(tbl) ? 60000 : HEAVY_EGRESS_TABLES.has(tbl) ? 30000 : HOT_TABLES.has(tbl) ? 10000 : 60000;
-      const effectiveMaxAge = Math.max(Number(maxAgeMs) || 0, minCooldown);
-      await loadTableFromSupabase(tbl, { force: false, maxAgeMs: effectiveMaxAge });
+
+      const minCooldown = SLOW_REFRESH_TABLES.has(tbl)
+        ? 5 * 60 * 1000       // Large tables: 5 minutes
+        : HEAVY_EGRESS_TABLES.has(tbl)
+          ? 2 * 60 * 1000     // Heavy tables: 2 minutes
+          : HOT_TABLES.has(tbl)
+            ? 30 * 1000       // Attendance tables: 30 seconds
+            : 2 * 60 * 1000;  // Other tables: 2 minutes
+
+      const effectiveMaxAge = Math.max(
+        Number(maxAgeMs) || 0,
+        minCooldown
+      );
+
+      await loadTableFromSupabase(tbl, {
+        force: false,
+        maxAgeMs: effectiveMaxAge
+      });
+
     },
     run: async (sql, params = []) => {
       const s = sql.trim();
@@ -2045,6 +2271,10 @@ export const createSupabaseDb = async (client) => {
         } else {
           store[table].unshift(normalizeSupabaseRow(row));
         }
+        if (BLOB_COLUMNS[table]) {
+          const written = new Set(Object.keys(row).map(k => k.toLowerCase()));
+          noteBlobWrite(table, store[table][existingIndex !== -1 ? existingIndex : 0], written);
+        }
         return { changes: 1, lastID: row.id || row.candidateId };
       }
 
@@ -2056,6 +2286,7 @@ export const createSupabaseDb = async (client) => {
           const whereParams = params.slice(consumedParams);
 
           let count = 0;
+          const updatedRowsForBlobs = [];
           const nextRows = store[table].map(r => {
             if (!evalWhereClause(r, whereCondition, whereParams)) return r;
             count++;
@@ -2072,9 +2303,15 @@ export const createSupabaseDb = async (client) => {
               merged[dyn.col] = nextVal;
               merged[dyn.col.toLowerCase()] = nextVal;
             }
-            return normalizeSupabaseRow(merged);
+            const updatedRow = normalizeSupabaseRow(merged);
+            updatedRowsForBlobs.push(updatedRow);
+            return updatedRow;
           });
           store[table] = nextRows;
+          if (BLOB_COLUMNS[table]) {
+            const written = new Set(Object.keys(updates).map(k => k.toLowerCase()));
+            for (const ur of updatedRowsForBlobs) noteBlobWrite(table, ur, written);
+          }
 
           if (!missingTablesSet.has(table)) {
             const firstMatch = nextRows.find(r => evalWhereClause(r, whereCondition, whereParams));
@@ -2130,11 +2367,30 @@ export const createSupabaseDb = async (client) => {
       return { changes: 0 };
     },
     get: async (sql, params = []) => {
+      // EGRESS FIX: a simple single-row lookup on a table that is not cached yet
+      // (e.g. login: SELECT * FROM users WHERE LOWER(email) = LOWER(?)) fetches just
+      // the matching row instead of downloading the whole table.
+      const direct = await fetchSingleRowDirect(sql, params);
+      if (direct.handled) return direct.row;
+
       const sqlTables = extractAllSqlTableNames(sql);
       await Promise.all(
         sqlTables.filter(t => !loadedTables.has(t)).map(t => loadTableFromSupabase(t, { force: true }))
       );
-      return findRowInStore(store, sql, params, normalizeSupabaseRow);
+      let result = findRowInStore(store, sql, params, normalizeSupabaseRow);
+      const blobTables = sqlTables.filter(t => deferredBlobTables.has(t) && selectNeedsBlobs(sql, t));
+      if (result && result.id && blobTables.length > 0) {
+        let hydrated = false;
+        for (const t of blobTables) {
+          const src = (store[t] || []).find(r => r.id === result.id);
+          if (src && !(blobState[t] && blobState[t].has(src.id))) {
+            await hydrateBlobs(t, [src]);
+            hydrated = true;
+          }
+        }
+        if (hydrated) result = findRowInStore(store, sql, params, normalizeSupabaseRow);
+      }
+      return result;
     },
     all: async (sql, params = []) => {
       const s = sql.trim();
@@ -2153,6 +2409,11 @@ export const createSupabaseDb = async (client) => {
       const table = getTableName(s)?.toLowerCase();
       if (!table) return [];
       if (!store[table]) store[table] = [];
+      if (deferredBlobTables.has(table) && selectNeedsBlobs(s, table)) {
+        // Fetch blobs only for the rows this query returns (not the whole table)
+        const matching = filterAndSortSqlRows(store[table], s, params);
+        await hydrateBlobs(table, matching);
+      }
       return filterAndSortSqlRows(store[table], s, params, normalizeSupabaseRow);
     }
   };
@@ -2819,7 +3080,7 @@ const initDb = async (db) => {
 
   await db.run(
     `UPDATE company_announcements SET was_published = 1 WHERE COALESCE(was_published, 0) = 0 AND (published_at IS NOT NULL OR status IN ('Published', 'Scheduled', 'Expired'))`
-  ).catch(() => {});
+  ).catch(() => { });
 
   // Ensure new international job details columns exist on jobs table
   await ensureColumns('jobs', [

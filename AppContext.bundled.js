@@ -1,4 +1,4 @@
-﻿import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/src/context/AppContext.jsx");import __vite__cjsImport0_react_jsxDevRuntime from "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=e03d7169"; const jsxDEV = __vite__cjsImport0_react_jsxDevRuntime["jsxDEV"];
+﻿import { createHotContext as __vite__createHotContext } from "/@vite/client"; import.meta.hot = __vite__createHotContext("/src/context/AppContext.jsx"); import __vite__cjsImport0_react_jsxDevRuntime from "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=e03d7169"; const jsxDEV = __vite__cjsImport0_react_jsxDevRuntime["jsxDEV"];
 import * as RefreshRuntime from "/@react-refresh";
 const inWebWorker = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
 let prevRefreshReg;
@@ -65,7 +65,11 @@ export const AppProvider = ({ children }) => {
     const fetchInitialData = async () => {
       setLoadingInitialData(true);
       try {
-        const { data: jobsData, error: jobsError } = await supabase.from("jobs").select("*").order("created_at", { ascending: false });
+        const { data: jobsData, error: jobsError } = await supabase
+          .from("jobs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .range(0, 49);
         if (!jobsError && jobsData) {
           setPostedJobs(jobsData);
         }
@@ -78,7 +82,7 @@ export const AppProvider = ({ children }) => {
               const fullUser = { ...savedUser, ...profileData };
               setUser(fullUser);
               if (fullUser.role === "candidate") {
-                const { data: appsData, error: appsError } = await supabase.from("applications").select("*").eq("userEmail", fullUser.email);
+                const { data: appsData, error: appsError } = await supabase.from("applications").select("*").eq("userEmail", fullUser.email).limit(50);
                 if (!appsError && appsData) setApplications(appsData);
               }
             } else {
@@ -117,8 +121,15 @@ export const AppProvider = ({ children }) => {
       if (!insertError && newProfile) candidateUser = newProfile;
     }
     saveUserSession(candidateUser);
-    const { data: appsData } = await supabase.from("applications").select("*").eq("userEmail", normalizedEmail);
-    if (appsData) setApplications(appsData);
+    const { data: appsData, error: appsError } = await supabase
+      .from("applications")
+      .select("*")
+      .eq("userEmail", normalizedEmail)
+      .limit(50);
+
+    if (!appsError && appsData) {
+      setApplications(appsData);
+    }
     setActiveTab("candidates");
     return candidateUser;
   };
@@ -371,7 +382,7 @@ export const AppProvider = ({ children }) => {
     this
   );
 };
-_s(AppProvider, "Z24t6L8GqEdlI9u6GPINpIsZSFI=", false, function() {
+_s(AppProvider, "Z24t6L8GqEdlI9u6GPINpIsZSFI=", false, function () {
   return [useCrm];
 });
 _c = AppProvider;
