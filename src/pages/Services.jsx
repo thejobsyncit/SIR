@@ -279,11 +279,7 @@ export const Services = () => {
                       aria-label={`View full details for ${srv.title}`}
                     >
                       <span>Service Details</span>
-<<<<<<< HEAD
-                      <ChevronRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition" />
-=======
                       <ArrowRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition" />
->>>>>>> 00d41757 (3 step profile setup at the enquiry and b apply)
                     </button>
                   </div>
                 </div>
